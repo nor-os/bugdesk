@@ -370,8 +370,8 @@ them up, and the **tasks** under a story (and, above epics, optional
 **Progress per epic** (its stories and tasks, stacked by status
 category). Change it and it is saved in the project's
 \`.bugdesk/project.json\` for everyone; **Reset to default** puts the
-built-in back. The rail has **Home**, the builtin views, your own
-filters, and the work packages; the **Backlog** view opens the board,
+built-in back. The rail has **Home**, the builtin views, the project's
+and your personal views, and the work packages; the **Backlog** view opens the board,
 which draws the items as a tree: fold a branch with its arrow.
 
 ## Statuses
@@ -473,11 +473,11 @@ it off for the whole machine, underneath anyone's own choice.
 A dashboard is a grid of chart, KPI, list and people tiles over your records. Each
 page (Bugs, Backlog, Tracker) lists its dashboards at the top of its
 left rail; click one to open it in the main area, under the same chip.
-**New dashboard** there creates one listed on that page. The pencil on
-a row, or a right-click, renames it and chooses where it is **listed
-in**: one page, or **All sections**; the bin deletes it. A dashboard
-made before dashboards moved into the rails is listed on every page, and
-so is one listed under a page this project does not have.
+**New dashboard** there creates one listed on that page, and it stays
+there. The pencil on a row, or a right-click, renames it; the bin
+deletes it. A dashboard made before dashboards moved into the rails is
+listed on every page, and so is one listed under a page this project
+does not have.
 
 Add,
 remove, move and resize tiles, and configure each one:
@@ -513,7 +513,9 @@ dashboard.
 \`.bugdesk/project.json\`, so a change shows in the Changes panel and
 reaches everyone who pulls. **Personal** dashboards are listed under
 them and stay with your profile, out of git, in every project and the
-tracker alike.
+tracker alike. **Copy to personal** and **Copy to project** (on the
+dashboard, or on its row in the rail) copy one to the other list; the
+original stays, and the copy opens.
 `,
     },
 
@@ -615,11 +617,24 @@ is fine, or has the other problem, the warning can come back.
         category: 'records',
         keywords: ['filter', 'rail', 'queue', 'builtin', 'custom filter', 'view',
                    'filter editor', 'needs my reply', 'active', 'snoozed', 'expression',
-                   'save as filter'],
-        markdown: `# Filters
+                   'save as filter', 'save as view', 'project view', 'personal view',
+                   'my filters', 'copy to project', 'shared'],
+        markdown: `# Filters and views
 
-The left rail lists the **Filters** (builtin) and **My filters** (your
-own), each with a live count.
+A view is a saved filter. The left rail lists three kinds, each with a
+live count:
+
+- **Views**: the builtins, below.
+- **Project views**: shared with everyone on the repo. They are saved in
+  the project's committed \`.bugdesk/project.json\`, so a change shows in
+  the Changes panel and reaches everyone who pulls.
+- **Personal views**: your own (what used to be *My filters*). They stay
+  with your profile, out of git.
+
+A personal view can be copied to the project's views, and a project view
+to your own (**Copy to project views** / **Copy to personal views**, on
+the row or by right-click). It is a copy: the original stays where it
+is, and the copy gets a name of its own if the name is taken there.
 
 ## Builtin filters on Bugs
 
@@ -642,12 +657,14 @@ project has one, the filter says how to add it.
 Backlog *(default)*, Snoozed, Everything, Needs refinement, Ready to
 start, In progress, In review, Epics, On me, On \\<agent\\>, Done.
 
-Builtins can't be changed. Right-click one for **Duplicate as custom
-filter** (an editable copy) or **Copy definition**.
+Builtins can't be changed. Right-click one for **Duplicate as a
+personal view** (an editable copy), **Copy to project views** or **Copy
+definition**.
 
 ## The filter editor
 
-**New filter**, at the bottom of the rail, opens the editor: a name, an
+**New project view** and **New personal view**, at the end of their
+sections in the rail, open the editor: a name, an
 icon, and an expression of conditions in AND / OR groups (each group
 can be negated), with a **live preview** of what it matches. Every
 field can be used, custom fields included, each with the comparisons
@@ -655,13 +672,15 @@ its type supports: is, contains, starts with, one of, all of, is empty,
 before / after, in the last N days, greater than, and so on. A filter
 that names a field the project has since removed is marked ⚠.
 
-Your own filters can be opened, edited, duplicated, deleted and copied.
+Project and personal views can be opened, edited, duplicated, copied to
+the other kind and deleted. A project view you change or delete is
+changed for everyone once project.json is committed.
 
 ## A filter from what you are looking at
 
 Right-click a cell for **"Filter by \\<field\\> '\\<value\\>'"** (opens
 it right away) or **"Save as filter…"** (opens the editor with it). The
-list's **Save as filter** button seeds a filter from the current filter
+list's **Save as view** button seeds a personal view from the current filter
 plus every column filter box with text in it; with rows selected, it
 saves those rows instead. Filters are also what alert rules and
 dashboard tiles are built from.

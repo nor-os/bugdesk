@@ -55,17 +55,22 @@ const hitHtml = (r) => `
  *                               the bug shape; the backlog passes its own.
  * @param {Function?} o.onSaved  called with the persisted filter after Save.
  * @param {Function?} o.onDeleted called with the id after Delete.
+ * @param {string?} o.place     where a NEW view is kept: 'personal' (the
+ *                               default) or 'project'. An existing one stays
+ *                               where it is (its own `place`).
  * @param {Function?} o.onPick   a CONDITION for something else (an alert rule):
  *                               Save hands back `{label, expr}` and stores nothing
  *                               in the user's filters.
  */
 export async function openFilterEditor({
-    model, scope = 'bugs', filter = null, seedExpr = null, items = [],
+    model, scope = 'bugs', filter = null, seedExpr = null, items = [], place = null,
     rowLabel = bugRowLabel, onSaved = null, onDeleted = null, onPick = null,
 } = {}) {
     if (!model) throw new Error('openFilterEditor needs a filter model');
     const id = filter && !filter.builtin ? (filter.id || null) : null;
     const label = filter?.label || '';
+    const where = place || (filter && !filter.builtin && filter.place) || 'personal';
+    const what = onPick ? 'filter' : (where === 'project' ? 'project view' : 'personal view');
     const noun = model.noun;
     let saved = null;
 
@@ -89,7 +94,7 @@ export async function openFilterEditor({
     const onSubmit = async ({ name, icon, expr }) => {
         if (onPick) return;
         try {
-            saved = await saveFilter({ id, scope, label: name, icon, expr, builtin: false }, scope);
+            saved = await saveFilter({ id, scope, place: where, label: name, icon, expr, builtin: false }, scope);
         } catch (err) {
             throw new Error(`Save failed: ${err?.message ?? err}`);
         }
@@ -106,7 +111,7 @@ export async function openFilterEditor({
     const result = await openFilterDialog({
         model,
         value: filter ? filter.expr : seedExpr,
-        title: id ? 'Edit filter' : 'New filter',
+        title: `${id ? 'Edit' : 'New'} ${what}`,
         name: { value: label, placeholder: 'e.g. Crashers on me' },
         iconChoice: { value: filter?.icon || FILTER_ICONS[0], options: FILTER_ICONS },
         confirmDiscard: true,
@@ -119,8 +124,10 @@ export async function openFilterEditor({
             value: 'delete',
             danger: true,
             confirm: {
-                title: 'Delete this filter?',
-                message: ({ name }) => `"${name || label}" will be removed from the filter rail. This cannot be undone.`,
+                title: `Delete this ${what}?`,
+                message: ({ name }) => (where === 'project'
+                    ? `"${name || label}" will be removed from the project views, for everyone on this project once project.json is committed.`
+                    : `"${name || label}" will be removed from your personal views. This cannot be undone.`),
                 confirmLabel: 'Delete',
                 danger: true,
             },

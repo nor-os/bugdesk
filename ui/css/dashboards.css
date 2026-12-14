@@ -99,3 +99,10 @@
 .bd-dash__grid .js-plotly-plot .main-svg path {
     pointer-events: inherit;
 }
+
+/* A list or people tile's rows scroll under FlexDesk's overlay scrollbar, which
+   hides itself wherever something else covers its track. The tile's resize grip
+   (24px, bottom right) did: FlexDesk pulls the list 6px into the tile's padding,
+   so the rows ran under the grip and their bar never showed. The list stops
+   above the grip instead. */
+.tile-content > .fd-list-tile { margin-bottom: calc(26px - var(--space-lg, 12px)); }

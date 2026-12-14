@@ -7,6 +7,14 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **"My filters" are personal views, and dashboards copy instead of moving.** The
+  rail's sections are **Views** (the builtins), **Project views** and **Personal
+  views**, the same three places dashboards have. A personal dashboard is copied
+  to the project with **Copy to project** (it was **Share**, which moved it); the
+  personal one stays. The rename dialog of a dashboard asks for the name only: the
+  **Listed in** choice is gone, and a dashboard stays in the section it was made
+  in. The queue's **Save as filter** button is **Save as view**.
+
 - **The project switcher is back in the status bar, and the top bar is search.** The
   project field sits beside your name at the bottom left (Ctrl+P still opens it
   and it still reads *n/a* in the Tracker). The centre of the top bar is a search
@@ -71,6 +79,17 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unchanged.
 
 ### Added
+
+- **Project views.** A view (a saved filter) can be shared with everyone on the
+  repo: **New project view** in the rail, or **Copy to project views** on a
+  personal view or a builtin. They are kept under `views` in the committed
+  `.bugdesk/project.json` (`GET`/`POST /api/project/views`,
+  `DELETE /api/project/views/{id}`), one at a time like the project dashboards,
+  and are read again when project.json changes on disk. A project view is copied
+  to your personal views the same way. Dashboard tiles offer both kinds.
+- **Dashboards are copied both ways from the rail.** A row's copy button and its
+  right-click menu copy a project dashboard to your personal ones, or a personal
+  one to the project, and open the copy.
 
 - **A host can require a shared secret on every request** (STORY-0059).
   With `BUGDESK_HOST_SECRET` set, BugDesk answers only requests carrying the
@@ -613,6 +632,12 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   was opened on. An unprefixed `/api/…` call reaches the default project.
 
 ### Fixed
+
+- **A dashboard list tile scrolls with BugDesk's own scrollbar again, and its rows
+  show the pointing hand.** The tile's resize grip covered the bottom of the
+  list's scrollbar track, which hides the overlay bar; the list now stops above
+  the grip. The rows had the grab cursor of a draggable record; they open the
+  record on a click, so they show the pointer (dragging them still works).
 
 - On Windows the Changes pane read a record's committed text in the console's code
   page, so `·` arrived as `┬╖` and every line with a non-ASCII character showed as

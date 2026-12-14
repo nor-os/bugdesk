@@ -33,9 +33,10 @@
  *
  * PERSONAL DASHBOARDS (STORY-0035) are listed under the shared ones in the
  * Navigator, marked with their own heading and icon, and here with a badge, and stored per profile in a
- * git-ignored file (store.js). A shared one can be copied to a personal one;
- * a personal one can be shared, which moves it into project.json under a new
- * id and a name no shared dashboard has, so it never replaces one.
+ * git-ignored file (store.js). Either can be copied to the other list (a
+ * project one to a personal one, a personal one into project.json); the copy
+ * gets a new id and a name no dashboard there has, so it never replaces one,
+ * and the original stays (library.js `copyDashboard`).
  *
  * WHAT A TILE SHOWS (STORY-0036) is its `config.binding`, set in its settings
  * dialog (tile_editor.js) and turned into the tile's data by resolve.js over
@@ -53,18 +54,18 @@
  * A SECTION'S HOME (STORY-0047) is this page too, opened with `home`: the
  * Tracker chip's page. It shows the built-in home, or the override that
  * replaces it once anything on it is changed (homes.js), and offers Reset to
- * default instead of Rename, Share and Delete.
+ * default instead of Rename, Copy to project and Delete.
  */
 
 import { makeLoadingOverlay, mountTileBreadcrumb } from '@flexdesk/wm';
 import { openConfirm } from '@flexdesk/widgets';
-import { loadShared, saveShared, deleteShared, savePersonal, deletePersonal } from './store.js';
-import { TILE_KIND, freeName, homeOf, newId, readEntry, sectionOf, toEntry, withSection } from './model.js';
+import { saveShared, deleteShared, savePersonal, deletePersonal } from './store.js';
+import { TILE_KIND, newId, readEntry, toEntry } from './model.js';
 import {
-    SCOPES, askDetails, askName, entryFor, firstKey, keyOf, lists, loadLibrary, notifyLibrary,
-    onLibraryChanged, readable, selectedKey, setSelectedKey, trackWrite,
+    SCOPES, askName, copyDashboard, entryFor, firstKey, keyOf, lists, loadLibrary, notifyLibrary,
+    onLibraryChanged, selectedKey, setSelectedKey, trackWrite,
 } from './library.js';
-import { DASHBOARD_KIND, DASHBOARD_SECTIONS, dashboardSectionOf, taxonomy } from '../tiling/kind_taxonomy.js';
+import { DASHBOARD_KIND, dashboardSectionOf, taxonomy } from '../tiling/kind_taxonomy.js';
 import { SCOPES as BOARD_SCOPES, drillExpr, resolveTile, scopeHint, scopeOf } from './resolve.js';
 import { openTileSettings } from './tile_editor.js';
 import { builtinHome, homeFile, loadHome, resetHome, saveHome } from './homes.js';
@@ -312,13 +313,13 @@ function mountDashboards(host, props, ctx, eventBus, kind = 'dashboards', home =
         const buttons = place === 'home' ? [
             ...adds,
             ['Reset to default', 'restart_alt', () => resetToDefault(), 'reset', disabled],
-            ['Copy to personal', 'content_copy', () => copyToPersonal(), 'copy-personal', !!lists.personal.broken],
+            ['Copy to personal', 'content_copy', () => copyOpen('personal'), 'copy-personal', !!lists.personal.broken],
         ] : [
             ...adds,
             ['Rename', 'edit', () => rename(), 'rename', disabled],
             place === 'shared'
-                ? ['Copy to personal', 'content_copy', () => copyToPersonal(), 'copy-personal', !!lists.personal.broken]
-                : ['Share', 'group_add', () => share(), 'share', disabled || !!lists.shared.broken],
+                ? ['Copy to personal', 'content_copy', () => copyOpen('personal'), 'copy-personal', !!lists.personal.broken]
+                : ['Copy to project', 'group_add', () => copyOpen('shared'), 'copy-project', !!lists.shared.broken],
             ['Delete', 'delete', () => remove(entry, place), 'delete', disabled],
         ];
         for (const [label, icon, fn, action, off] of buttons) {
@@ -482,25 +483,15 @@ function mountDashboards(host, props, ctx, eventBus, kind = 'dashboards', home =
 
     /* ── dashboards ─────────────────────────────────────────────── */
 
-    /** Store a new raw entry in `scope` and open it. */
-    async function add(scope, raw) {
-        await trackWrite(store[scope].save(raw));
-        const entry = readEntry(raw);
-        lists[scope].entries.push(entry);
-        notifyLibrary();
-        await select(keyOf(scope, entry), { remember: true });
-    }
-
+    /** Rename it. Where it is listed stays as it is. */
     async function rename() {
         if (!current) return;
-        const r = await askDetails('Rename dashboard', currentScope, {
-            name: current.name, section: sectionOf(current), sections: DASHBOARD_SECTIONS, exceptId: current.id,
-        });
-        if (!r || disposed || !current || (r.name === current.name && r.section === sectionOf(current))) return;
-        current = { ...current, name: r.name, raw: withSection(current.raw, r.section) };
+        const name = await askName('Rename dashboard', currentScope, { name: current.name, exceptId: current.id });
+        if (!name || disposed || !current || name === current.name) return;
+        current = { ...current, name, raw: { ...current.raw, name } };
         await flush();
-        main.querySelector('.bd-dash__title').textContent = r.name;
-        nameTile(r.name);
+        main.querySelector('.bd-dash__title').textContent = name;
+        nameTile(name);
     }
 
     /**
@@ -530,28 +521,29 @@ function mountDashboards(host, props, ctx, eventBus, kind = 'dashboards', home =
     }
     const unfollow = onLibraryChanged(followLibrary);
 
-    /** A copy of the open shared dashboard (or of the home), as a new personal one. */
-    async function copyToPersonal() {
-        if (!current || (currentScope !== 'shared' && currentScope !== 'home')) return;
+    /**
+     * A copy of the open dashboard in the other list: a project one (or the
+     * home) as a new personal one, a personal one as a new project one. The
+     * open one stays as it is and the copy opens; a copy of the home opens
+     * beside it, in the section's own dashboards page, since the home stays the
+     * home.
+     */
+    async function copyOpen(to) {
+        if (!current || !['shared', 'home', 'personal'].includes(currentScope)) return;
         await flush();
-        const { home: _home, ...rest } = JSON.parse(JSON.stringify(current.raw));
-        const raw = { ...rest, id: newId('p'), name: freeName(current.name, readable('personal')) };
+        if (disposed) return;
+        let entry;
+        try { entry = await copyDashboard(current.raw, to); }
+        catch (err) { setStatus(`Not copied: ${err.message}`, true); return; }
+        const where = to === 'shared' ? 'the project dashboards — commit project.json to share it' : 'your personal dashboards';
         if (currentScope === 'home') {
-            // The home stays the home: the copy opens beside it, in the
-            // section's own dashboards page, and is listed in its rail.
-            try {
-                await trackWrite(store.personal.save(raw));
-                const entry = readEntry(raw);
-                lists.personal.entries.push(entry);
-                notifyLibrary();
-                ctx.wm?.navigate?.(DASHBOARD_KIND[section] || 'dashboards', { dashboard: keyOf('personal', entry), label: raw.name },
-                    { ctx, dest: 'origin', newTab: true });
-                setStatus(`Copied to your personal dashboards as "${raw.name}"`);
-            } catch (err) { setStatus(`Not copied: ${err.message}`, true); }
+            ctx.wm?.navigate?.(DASHBOARD_KIND[section] || 'dashboards', { dashboard: keyOf(to, entry), label: entry.name },
+                { ctx, dest: 'origin', newTab: true });
+            setStatus(`Copied to ${where} as "${entry.name}"`);
             return;
         }
-        try { await add('personal', raw); }
-        catch (err) { setStatus(`Not copied: ${err.message}`, true); }
+        await select(keyOf(to, entry), { remember: true });
+        setStatus(`Copied to ${where} as "${entry.name}"`);
     }
 
     /** Put the built-in home back: delete the override (homes.js). */
@@ -573,42 +565,6 @@ function mountDashboards(host, props, ctx, eventBus, kind = 'dashboards', home =
         if (disposed) return;
         await renderMain();
         setStatus('Back to the default');
-    }
-
-    /**
-     * Move the open personal dashboard into the shared ones. It gets a new id, so
-     * it can never replace a shared dashboard, and a name no shared one has: the
-     * shared list is read again first, and a taken name is asked for again.
-     */
-    async function share() {
-        if (!current || currentScope !== 'personal') return;
-        await flush();
-        const mine = current;
-        try {
-            const fresh = await loadShared();
-            Object.assign(lists.shared, { ...fresh, entries: fresh.entries.filter((e) => !homeOf(e)) });
-            notifyLibrary();
-        } catch (err) { setStatus(`Not shared: ${err.message}`, true); return; }
-        if (lists.shared.broken) { setStatus(`Not shared: shared dashboards cannot be read (${lists.shared.broken})`, true); return; }
-        const name = await askName('Share dashboard', 'shared', {
-            name: mine.name, submitLabel: 'Share',
-            hint: 'It moves to the shared dashboards in project.json, for everyone on the repo once committed, and is no longer personal.',
-        });
-        if (!name || disposed) return;
-        const raw = { ...JSON.parse(JSON.stringify(mine.raw)), id: newId('d'), name };
-        try { await store.shared.save(raw); }
-        catch (err) { setStatus(`Not shared: ${err.message}`, true); return; }
-        // It is shared now: drop the personal grid, or select() below would flush
-        // an unsaved change back into the personal file after it is removed.
-        disposeGrid();
-        let kept = null;
-        try { await deletePersonal(mine.id); } catch (err) { kept = err; }
-        if (!kept) lists.personal.entries = lists.personal.entries.filter((e) => e !== mine && !(e.ok && e.id === mine.id));
-        const entry = readEntry(raw);
-        lists.shared.entries.push(entry);
-        notifyLibrary();
-        await select(keyOf('shared', entry), { remember: true });
-        if (kept) setStatus(`Shared, but the personal copy could not be removed: ${kept.message}`, true);
     }
 
     async function remove(entry, scope) {

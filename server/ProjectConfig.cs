@@ -251,50 +251,75 @@ class ProjectConfig
     /// rest as broken. <c>Broken</c> says why the whole key cannot be read (the
     /// file does not parse, or the key is not a list); it is null otherwise.
     /// </summary>
-    public (JsonArray List, string? Broken) Dashboards()
+    public (JsonArray List, string? Broken) Dashboards() => Entries("dashboards");
+
+    /// <summary>Add or replace ONE dashboard (see <see cref="UpsertEntry"/>).</summary>
+    public string? UpsertDashboard(JsonObject entry) => UpsertEntry("dashboards", entry);
+
+    /// <summary>Remove the dashboard with this id (see <see cref="RemoveEntry"/>).</summary>
+    public string? RemoveDashboard(string id) => RemoveEntry("dashboards", id);
+
+    /// <summary>
+    /// The project views: saved filters everyone on the repo shares, beside each
+    /// person's own (the personal views, in the profile). The raw <c>views</c>
+    /// array, kept exactly like the dashboards.
+    /// </summary>
+    public (JsonArray List, string? Broken) Views() => Entries("views");
+
+    public string? UpsertView(JsonObject entry) => UpsertEntry("views", entry);
+
+    public string? RemoveView(string id) => RemoveEntry("views", id);
+
+    /// <summary>
+    /// A top-level list of entries with a string <c>id</c> each, as the UI wrote
+    /// it. <c>Broken</c> says why the whole key cannot be read (the file does not
+    /// parse, or the key is not a list); it is null otherwise.
+    /// </summary>
+    (JsonArray List, string? Broken) Entries(string key)
     {
         if (!TryReadStrict(out var doc, out var why)) return (new JsonArray(), why);
-        var node = doc?["dashboards"];
+        var node = doc?[key];
         if (node is null) return (new JsonArray(), null);
-        if (node is not JsonArray arr) return (new JsonArray(), "`dashboards` in project.json is not a list");
+        if (node is not JsonArray arr) return (new JsonArray(), $"`{key}` in project.json is not a list");
         return ((JsonArray)arr.DeepClone(), null);
     }
 
     /// <summary>
-    /// Add or replace ONE dashboard, matched on its string <c>id</c>. Every other
-    /// element — including ones nobody can read — is written back untouched, so a
-    /// hand edit gone wrong is never dropped by somebody else's save. Refuses
-    /// (returns the reason) rather than writing when the file or the key cannot
-    /// be read: overwriting would lose whatever is in them.
+    /// Add or replace ONE entry of <paramref name="key"/>, matched on its string
+    /// <c>id</c>. Every other element — including ones nobody can read — is
+    /// written back untouched, so a hand edit gone wrong is never dropped by
+    /// somebody else's save. Refuses (returns the reason) rather than writing
+    /// when the file or the key cannot be read: overwriting would lose whatever
+    /// is in them.
     /// </summary>
-    public string? UpsertDashboard(JsonObject entry)
+    string? UpsertEntry(string key, JsonObject entry)
     {
         lock (_gate)
         {
             if (!TryReadStrict(out var doc, out var why)) return why;
             doc ??= new JsonObject();
-            var node = doc["dashboards"];
-            if (node is not null && node is not JsonArray) return "`dashboards` in project.json is not a list";
+            var node = doc[key];
+            if (node is not null && node is not JsonArray) return $"`{key}` in project.json is not a list";
             var list = node as JsonArray ?? new JsonArray();
             var id = entry["id"]?.GetValue<string>();
-            var at = IndexOfDashboard(list, id);
+            var at = IndexOfId(list, id);
             if (at >= 0) list[at] = entry.DeepClone();
             else list.Add(entry.DeepClone());
-            doc["dashboards"] = list;
+            doc[key] = list;
             Write(doc);
             return null;
         }
     }
 
-    /// <summary>Remove the dashboard with this id. Null on success (also when
-    /// there was none), else why the file could not be changed.</summary>
-    public string? RemoveDashboard(string id)
+    /// <summary>Remove the entry of <paramref name="key"/> with this id. Null on
+    /// success (also when there was none), else why the file could not be changed.</summary>
+    string? RemoveEntry(string key, string id)
     {
         lock (_gate)
         {
             if (!TryReadStrict(out var doc, out var why)) return why;
-            if (doc?["dashboards"] is not JsonArray list) return doc?["dashboards"] is null ? null : "`dashboards` in project.json is not a list";
-            var at = IndexOfDashboard(list, id);
+            if (doc?[key] is not JsonArray list) return doc?[key] is null ? null : $"`{key}` in project.json is not a list";
+            var at = IndexOfId(list, id);
             if (at < 0) return null;
             list.RemoveAt(at);
             Write(doc!);
@@ -302,7 +327,7 @@ class ProjectConfig
         }
     }
 
-    static int IndexOfDashboard(JsonArray list, string? id)
+    static int IndexOfId(JsonArray list, string? id)
     {
         if (string.IsNullOrEmpty(id)) return -1;
         for (var i = 0; i < list.Count; i++)

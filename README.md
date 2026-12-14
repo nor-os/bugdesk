@@ -707,9 +707,16 @@ backlog, so the tracker's rail leads with Overdue and drops "Needs refinement"
 — but the **field catalogue does not**, so a filter saved in one mode keeps
 resolving in the other.
 
-Saved filters carry a **scope**, so the two rails never list each other's. They
-live in your per-user profile, because two people on one repo have different
-questions to ask of the same records.
+A saved filter is a **view**, and there are three kinds, as there are for
+dashboards: the **builtin** views above, **project views** and **personal
+views**. Project views are shared: they live under `views` in the committed
+`.bugdesk/project.json` (`/api/project/views`), saved one at a time like the
+project dashboards, so a change shows in the Changes pane and reaches everyone
+who pulls. Personal views (once "My filters") live in your per-user profile,
+because two people on one repo have different questions to ask of the same
+records. Either can be **copied** to the other kind; the original stays, and
+the copy gets a new id and a name nobody there has. Every view carries a
+**scope**, so the two rails never list each other's.
 
 ## The left rail
 
@@ -720,7 +727,8 @@ competing answer to a question the top bar has already answered, free to
 contradict it (BACKLOG lit above, bug filters below). The chip and the rail read
 the same `activeTopNavKind(wm)`, so they cannot disagree.
 
-The Backlog side carries **Views** (the builtins), **My filters**, and **Work
+Both sides carry **Views** (the builtins), **Project views** and **Personal
+views** (`ui/js/ticketdesk/view_rail.js`); the Backlog side adds **Work
 packages** — phases and their epics as a navigable tree. In tracker mode that
 last section is **Projects** instead, each with its overdue count: one section
 either way, because the store's shape is what you navigate there and the shape
@@ -736,8 +744,10 @@ chip and no F-key for one: a dashboard belongs to a section, through its
 `section` key (`bugs`, `backlog`, `tracker`, or `all`), and opens in the main
 area under that section's chip. A dashboard is listed in the section it was
 created in; one without a `section`, saved before the key existed, is listed in
-all of them. Create, rename, move to another section and delete them from the
-rail; the tiles are edited on the dashboard itself.
+all of them. Create, rename, copy to the other list (project ↔ personal) and
+delete them from the rail; the tiles are edited on the dashboard itself. A
+dashboard stays in the section it was created in: there is nothing to move
+between a project's dashboards and the tracker's.
 
 Above them sits **Home**: the section's home dashboard (STORY-0048), the page
 its chip opens. Bugs and Backlog land on a home rather than on the queue or the
@@ -782,7 +792,7 @@ thing is, and that decides which store it lands in. Two per-store buttons asked
 you to choose a store before saying what you were filing, which is backwards:
 the store is a property of the thing.
 
-Each page also files its own kind, next to **Save as filter**, so the button
+Each page also files its own kind, next to **Save as view**, so the button
 sits beside the list the new record will appear in:
 
 | page | buttons |

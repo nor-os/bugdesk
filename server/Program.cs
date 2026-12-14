@@ -2321,6 +2321,39 @@ app.MapDelete("/api/project/dashboards/{id}", (string id) =>
         ? Results.Json(new { ok = true }, json)
         : Results.Json(new { ok = false, error = refused }, json, statusCode: 409);
 });
+// The project views: saved filters shared through the committed project.json,
+// beside each person's own (/api/filters, in the profile). Kept like the
+// dashboards, one view at a time; the expression is the UI's business, so only
+// what makes a view listable is checked here.
+app.MapGet("/api/project/views", () =>
+{
+    var (list, broken) = Req.Store.Project.Views();
+    return Results.Json(new { ok = true, views = list, broken }, json);
+});
+app.MapPost("/api/project/views", async (HttpRequest req) =>
+{
+    var body = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body, json) ?? new();
+    if (!body.TryGetValue("view", out var vv) || vv.ValueKind != JsonValueKind.Object)
+        return Results.Json(new { ok = false, error = "view object required" }, json, statusCode: 400);
+    var entry = JsonNode.Parse(vv.GetRawText())!.AsObject();
+    var id = entry["id"] is JsonValue iv && iv.TryGetValue<string>(out var s) ? s : "";
+    var label = entry["label"] is JsonValue lv && lv.TryGetValue<string>(out var l) ? l.Trim() : "";
+    var scope = entry["scope"] is JsonValue sv && sv.TryGetValue<string>(out var sc) ? sc : "";
+    if (!System.Text.RegularExpressions.Regex.IsMatch(id, "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$") || label.Length == 0
+        || (scope != "bugs" && scope != "backlog") || entry["expr"] is not JsonObject)
+        return Results.Json(new { ok = false, error = "a view needs an id, a label, a scope (bugs or backlog) and an expression" }, json, statusCode: 400);
+    var refused = Req.Store.Project.UpsertView(entry);
+    if (refused is not null) return Results.Json(new { ok = false, error = refused }, json, statusCode: 409);
+    var (list, broken) = Req.Store.Project.Views();
+    return Results.Json(new { ok = true, view = entry, views = list, broken }, json);
+});
+app.MapDelete("/api/project/views/{id}", (string id) =>
+{
+    var refused = Req.Store.Project.RemoveView(id);
+    if (refused is not null) return Results.Json(new { ok = false, error = refused }, json, statusCode: 409);
+    var (list, broken) = Req.Store.Project.Views();
+    return Results.Json(new { ok = true, views = list, broken }, json);
+});
 // Every record's status changes (its History section), by id — what a dashboard
 // tile needs to say WHEN something was finished. One request for the store
 // rather than one per record; the summaries carry only a count.

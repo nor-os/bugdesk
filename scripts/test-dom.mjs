@@ -4622,5 +4622,150 @@ console.log('\nThe filter editor');
     });
 }
 
+console.log('\nProject and personal views');
+{
+    const store = await import(pathToFileURL(join(UI, 'ticketdesk', 'filter_store.js')).href);
+    const viewRail = await import(pathToFileURL(join(UI, 'ticketdesk', 'view_rail.js')).href);
+    const { openFilterEditor } = await import(pathToFileURL(join(UI, 'ticketdesk', 'filter_editor.js')).href);
+    const { createFilterModel } = await import(pathToFileURL(join(UI, 'ticketdesk', 'filter_engine.js')).href);
+    const expr = { kind: 'group', op: 'AND', children: [{ kind: 'clause', field: 'severity', op: 'is', value: 'high' }] };
+    // A fake server: the profile's whole-list /filters, and project.json's `views`
+    // kept one view at a time like /api/project/views.
+    const server = {
+        personal: [{ id: 'f-mine', scope: 'bugs', label: 'Mine', icon: 'person', expr }],
+        project: [{ id: 'v-team', scope: 'bugs', label: 'Team', icon: 'group', expr },
+            { id: 'v-plan', scope: 'backlog', label: 'Plan', icon: 'flag', expr }],
+        broken: null, calls: [],
+    };
+    const realFetchLocal = globalThis.fetch;
+    put('fetch', async (url, opts = {}) => {
+        const path = String(url).replace(/^.*?api(?=\/)/, '');
+        const method = opts.method || 'GET';
+        const body = opts.body ? JSON.parse(opts.body) : undefined;
+        server.calls.push({ method, path, body });
+        const reply = (j, status = 200) => ({ ok: status < 400, status, json: async () => j });
+        const views = () => ({ ok: true, views: JSON.parse(JSON.stringify(server.project)), broken: server.broken });
+        if (path === '/filters' && method === 'GET') return reply({ ok: true, filters: server.personal });
+        if (path === '/filters' && method === 'POST') { server.personal = body.filters; return reply({ ok: true, filters: server.personal }); }
+        if (path === '/project/views' && method === 'GET') return reply(views());
+        if (path === '/project/views' && method === 'POST') {
+            if (server.broken) return reply({ ok: false, error: server.broken }, 409);
+            const at = server.project.findIndex((v) => v.id === body.view.id);
+            if (at >= 0) server.project[at] = body.view; else server.project.push(body.view);
+            return reply(views());
+        }
+        if (path.startsWith('/project/views/') && method === 'DELETE') {
+            const id = decodeURIComponent(path.slice('/project/views/'.length));
+            server.project = server.project.filter((v) => v.id !== id);
+            return reply(views());
+        }
+        return reply({ ok: false, error: `no route ${method} ${path}` }, 404);
+    });
+    const writes = (path) => server.calls.filter((c) => c.method !== 'GET' && c.path.startsWith(path));
+
+    await t('both places are read; the project views come first, each tagged with its place', async () => {
+        await store.loadFilters();
+        assert.deepEqual(store.listFilters('bugs').map((f) => [f.id, f.place]), [['v-team', 'project'], ['f-mine', 'personal']]);
+        assert.deepEqual(store.listFilters('bugs', 'project').map((f) => f.id), ['v-team']);
+        assert.deepEqual(store.listFilters('backlog', 'project').map((f) => f.id), ['v-plan']);
+        assert.equal(store.getFilter('v-team').label, 'Team');
+        assert.equal(store.projectBroken(), null);
+    });
+
+    await t('a project view is saved to project.json alone, never into the profile', async () => {
+        const before = writes('/filters').length;
+        const saved = await store.saveFilter({ scope: 'bugs', place: 'project', label: 'Crashers', icon: 'bolt', expr }, 'bugs');
+        assert.match(saved.id, /^v/);
+        assert.equal(saved.place, 'project');
+        assert.equal(writes('/filters').length, before, 'the profile was written');
+        const sent = writes('/project/views').at(-1).body.view;
+        assert.deepEqual(Object.keys(sent).sort(), ['expr', 'icon', 'id', 'label', 'scope']);
+        // An edit stays where the view is.
+        await store.saveFilter({ ...saved, place: undefined, label: 'Crashers!' }, 'bugs');
+        assert.equal(server.project.find((v) => v.id === saved.id).label, 'Crashers!');
+        assert.ok(!server.personal.some((f) => f.id === saved.id));
+    });
+
+    await t('a personal view is copied to the project under a free name, and stays personal', async () => {
+        await store.saveFilter({ scope: 'bugs', place: 'project', label: 'Mine', icon: 'person', expr }, 'bugs');
+        const copy = await store.copyFilter('f-mine', 'project');
+        assert.match(copy.id, /^v/);
+        assert.equal(copy.label, 'Mine (copy)');
+        assert.deepEqual(copy.expr, expr);
+        assert.ok(server.personal.some((f) => f.id === 'f-mine'), 'the personal one was moved, not copied');
+        assert.ok(server.project.some((v) => v.id === copy.id));
+    });
+
+    await t('a project view is copied to your own, and a builtin to either', async () => {
+        const copy = await store.copyFilter('v-team', 'personal');
+        assert.match(copy.id, /^f/);
+        assert.equal(copy.label, 'Team');
+        assert.ok(server.personal.some((f) => f.id === copy.id));
+        assert.ok(server.project.some((v) => v.id === 'v-team'));
+        const builtin = { key: 'active', label: 'Active', icon: 'pending', builtin: true, expr };
+        const fromBuiltin = await store.copyFilter('active', 'project', [builtin]);
+        assert.equal(fromBuiltin.place, 'project');
+        assert.equal(fromBuiltin.label, 'Active');
+    });
+
+    await t('deleting a project view deletes it from project.json only', async () => {
+        const personalBefore = writes('/filters').length;
+        await store.deleteFilter('v-team');
+        assert.deepEqual(writes('/project/views').at(-1), { method: 'DELETE', path: '/project/views/v-team', body: undefined });
+        assert.equal(writes('/filters').length, personalBefore);
+        assert.equal(store.getFilter('v-team'), undefined);
+    });
+
+    await t('the rail has Views, Project views and Personal views, each with its New row', () => {
+        const row = (f) => `<div ${viewRail.rowData(f)}>${f.label}</div>`;
+        const host = document.createElement('div');
+        host.innerHTML = viewRail.sectionsHtml({
+            builtins: [{ key: 'active', label: 'Active', builtin: true, expr }],
+            saved: (place) => store.listFilters('bugs', place), row,
+        });
+        assert.deepEqual([...host.querySelectorAll('.td-nav__section')].map((e) => e.textContent), ['Views', 'Project views', 'Personal views']);
+        assert.deepEqual([...host.querySelectorAll('[data-new]')].map((e) => e.dataset.new), ['project', 'personal']);
+        assert.equal(host.querySelector('[data-filter="active"]').dataset.custom, '');
+        const mine = host.querySelector('[data-filter="f-mine"]');
+        assert.equal(mine.dataset.place, 'personal');
+        assert.ok(viewRail.menuItems(store.getFilter('f-mine')).some((i) => i.action === 'copy-project'));
+        assert.ok(viewRail.menuItems(store.getFilter(store.listFilters('bugs', 'project')[0].id)).some((i) => i.action === 'copy-personal'));
+        assert.ok(viewRail.menuItems({ key: 'active', builtin: true }).some((i) => i.action === 'copy-project'));
+    });
+
+    await t('a New project view from the editor is saved to the project', async () => {
+        const model = createFilterModel({ noun: 'bug', fields: [
+            { key: 'severity', label: 'Severity', type: 'enum', options: ['high', 'low'], get: (r) => r.severity }] });
+        const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 30)); };
+        let saved = null;
+        const closed = openFilterEditor({ model, scope: 'bugs', place: 'project', seedExpr: expr, items: [], onSaved: (f) => { saved = f; } });
+        await settle();
+        assert.match(document.body.textContent, /New project view/);
+        const name = document.querySelector('.twm-filter-dialog__name input');
+        name.value = 'From the editor';
+        name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+        await settle();
+        [...document.querySelectorAll('button')].find((b) => b.textContent.trim().toLowerCase() === 'save').click();
+        await closed;
+        assert.equal(saved.place, 'project');
+        assert.ok(server.project.some((v) => v.label === 'From the editor'));
+    });
+
+    await t('unreadable project views are said in the rail, and nothing is saved to them', async () => {
+        server.broken = 'project.json does not parse';
+        await store.loadProjectViews();
+        assert.equal(store.projectBroken(), 'project.json does not parse');
+        const host = document.createElement('div');
+        host.innerHTML = viewRail.sectionsHtml({ builtins: [], saved: (place) => store.listFilters('bugs', place), row: () => '' });
+        assert.match(host.textContent, /Project views cannot be read: project\.json does not parse/);
+        assert.deepEqual([...host.querySelectorAll('[data-new]')].map((e) => e.dataset.new), ['personal']);
+        await assert.rejects(store.copyFilter('f-mine', 'project'), /nothing is saved to them/);
+        server.broken = null;
+        await store.loadProjectViews();
+    });
+
+    put('fetch', realFetchLocal);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

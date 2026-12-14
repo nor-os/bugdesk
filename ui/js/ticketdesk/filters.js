@@ -17,7 +17,7 @@ import {
 import { emptyFilter } from '@flexdesk/widgets';
 import { createFilterModel } from './filter_engine.js';
 import {
-    deleteFilter as storeDelete, duplicateFilter as storeDuplicate,
+    copyFilter as storeCopy, deleteFilter as storeDelete, duplicateFilter as storeDuplicate,
     getFilter as storeGet, listFilters as storeList,
     loadFilters, onFiltersChanged, saveFilter as storeSave,
 } from './filter_store.js';
@@ -204,8 +204,11 @@ export const assigneeExpr = (name) => ({
     ],
 });
 
-export const listFilters = () => storeList(SCOPE);
+/** The saved views: the project's, then your own; `place` keeps one of them. */
+export const listFilters = (place = null) => storeList(SCOPE, place);
 export const getFilter = (id) => storeGet(id, BUILTIN_FILTERS);
 export const saveFilter = (filter) => storeSave(filter, SCOPE);
 export const deleteFilter = (id) => storeDelete(id);
 export const duplicateFilter = (keyOrId) => storeDuplicate(keyOrId, BUILTIN_FILTERS, SCOPE);
+/** Copy a view (a builtin too) into the project's views or your own. */
+export const copyFilter = (keyOrId, place) => storeCopy(keyOrId, place, BUILTIN_FILTERS);

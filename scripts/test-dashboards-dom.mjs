@@ -391,45 +391,50 @@ await t('a shared dashboard is copied to a personal one, unreadable tiles and al
     assert.equal(personalFile().dashboards.at(-1).name, 'Bugs (copy)');
 });
 
-await t('sharing under a taken name asks for another, and never overwrites the shared one', async () => {
-    const copy = personalFile().dashboards.find((d) => d.name === 'Bugs');
+await t('a personal dashboard is copied to the project under a free name, and stays personal', async () => {
+    const mine = personalFile().dashboards.find((d) => d.name === 'Bugs');
     await pick(m, section(m.host, 'personal').find((r) => rowName(r) === 'Bugs'));
+    assert.ok(!m.host.querySelector('[data-action="share"]'), 'Share (a move) is still offered');
     const shared = JSON.parse(JSON.stringify(server.list[0]));
     const before = projectWrites().length;
-    m.host.querySelector('[data-action="share"]').click();
-    await answerForm({});                                   // the name as offered: "Bugs"
-    assert.equal(projectWrites().length, before, 'shared under a taken name');
-    const dialog = [...document.querySelectorAll('form.twm-modal__form')].at(-1);
-    assert.match(dialog.textContent, /A project dashboard is already called "Bugs"/);
-    assert.ok(dialog.querySelector('.twm-is-invalid'), 'no inline error');
-    await answerForm({ name: 'Bugs by component' });
+    m.host.querySelector('[data-action="copy-project"]').click();
     await tick(10);
+    await m.page.ready; await tick(10);
     assert.equal(projectWrites().length, before + 1);
     assert.deepEqual(server.list[0], shared, 'the shared dashboard was overwritten');
-    const added = server.list.find((e) => e && e.name === 'Bugs by component');
-    assert.ok(added, 'not added to the shared ones');
-    assert.notEqual(added.id, copy.id);
-    assert.deepEqual(added.tiles, copy.tiles);
-    assert.ok(!personalFile().dashboards.some((d) => d.id === copy.id), 'still personal too');
+    const added = server.list.find((e) => e && e.name === 'Bugs (copy)');
+    assert.ok(added, 'not added to the project dashboards under a free name');
+    assert.notEqual(added.id, mine.id);
+    assert.deepEqual(added.tiles, mine.tiles);
+    assert.ok(personalFile().dashboards.some((d) => d.id === mine.id), 'the personal one is gone: a copy must not move it');
     assert.equal(props.at(-1).patch.dashboard, added.id);
     assert.ok(m.nav.querySelector('.bd-dash-nav__item.is-selected[data-scope="shared"]'));
 });
 
-await t('a share after failed personal saves does not leave a personal copy behind', async () => {
+await t('a copy to the project after failed personal saves carries the grid as shown', async () => {
     m.nav.querySelector('[data-new="personal"]').click();
     await answerForm({ name: 'Flaky' });
     await m.page.ready; await tick(10);
-    const id = personalFile().dashboards.find((d) => d.name === 'Flaky').id;
-    server.failStateWrites = 2;                       // the autosave and the flush before sharing
+    server.failStateWrites = 2;                       // the autosave and the flush before copying
     m.host.querySelector('[data-action="add-kpi"]').click();
     await settle();
     assert.match(m.host.querySelector('.bd-dash__status').textContent, /Not saved/);
-    m.host.querySelector('[data-action="share"]').click();
-    await answerForm({});
+    m.host.querySelector('[data-action="copy-project"]').click();
     await tick(10);
     const added = server.list.find((e) => e && e.name === 'Flaky');
-    assert.deepEqual(added?.tiles.map((x) => x.type), ['flexdesk.kpi'], 'the grid as shown was not shared');
-    assert.ok(!personalFile().dashboards.some((d) => d.id === id), 'the personal one was written back after the share');
+    assert.deepEqual(added?.tiles.map((x) => x.type), ['flexdesk.kpi'], 'the grid as shown was not copied');
+});
+
+await t('the rail copies a dashboard to the other list too', async () => {
+    const row = section(m.host, 'shared').find((r) => rowName(r) === 'Flaky');
+    const before = personalFile().dashboards.filter((d) => d.name.startsWith('Flaky')).length;
+    row.querySelector('.td-nav__action[data-act="copy"]').click();
+    await tick(10);
+    await m.page.ready; await tick(10);
+    assert.equal(personalFile().dashboards.filter((d) => d.name.startsWith('Flaky')).length, before + 1);
+    assert.ok(server.list.some((e) => e && e.name === 'Flaky'), 'the project one is gone');
+    assert.match(m.host.querySelector('.bd-dash__title').textContent, /^Flaky/);
+    assert.ok(m.host.querySelector('.bd-dash__scope--personal'), 'the copy is not the one opened');
 });
 
 await t('a personal file that does not parse is shown as broken and never written over', async () => {
@@ -545,21 +550,17 @@ await t('renaming the open dashboard from the rail renames it on the page, and i
     assert.equal(again.tiles.length, 2);
 });
 
-await t('moving a dashboard to another section takes it out of this rail', async () => {
+await t('renaming asks for the name only, and the dashboard stays in its section', async () => {
     const row = section(k.host, 'shared').find((r) => rowName(r) === 'Sprint 12');
     row.querySelector('.td-nav__action[data-act="rename"]').click();
     await tick(); await tick();
-    const select = [...document.querySelectorAll('form.twm-modal__form')].at(-1).querySelector('[name="section"]');
-    assert.deepEqual([...select.options].map((o) => o.value), ['bugs', 'backlog', 'all']);
-    assert.equal(select.value, 'backlog');
-    await answerForm({ section: 'bugs' });
+    const form = [...document.querySelectorAll('form.twm-modal__form')].at(-1);
+    assert.ok(!form.querySelector('[name="section"]'), 'the rename dialog still asks where it is listed');
+    assert.doesNotMatch(form.textContent, /Listed in/);
+    await answerForm({ name: 'Sprint 13' });
     await tick(10);
-    assert.equal(server.list.find((e) => e && e.name === 'Sprint 12').section, 'bugs');
-    assert.ok(!names(k.host, 'shared').includes('Sprint 12'));
-    const b = mount({}, { section: 'bugs' });
-    await b.page.ready;
-    assert.ok(names(b.host, 'shared').includes('Sprint 12'));
-    b.destroy();
+    assert.equal(server.list.find((e) => e && e.name === 'Sprint 13').section, 'backlog');
+    assert.ok(names(k.host, 'shared').includes('Sprint 13'));
 });
 
 await t('the right-click menu opens, renames and deletes', async () => {
@@ -568,7 +569,7 @@ await t('the right-click menu opens, renames and deletes', async () => {
     await tick();
     const menu = document.querySelector('.twm-context-menu');
     assert.ok(menu, 'no menu');
-    assert.match(menu.textContent, /Open[\s\S]*Rename or move…[\s\S]*Delete dashboard/);
+    assert.match(menu.textContent, /Open[\s\S]*Rename…[\s\S]*Copy to personal[\s\S]*Delete dashboard/);
     menu.remove();
 });
 
@@ -591,7 +592,7 @@ await t('deleting the open dashboard from the rail asks first, then the page mov
     delete server.state['alice/dashboards.json'];
 });
 
-await t('a rename alone keeps a section BugDesk does not know; a move replaces it', async () => {
+await t('a rename keeps a section BugDesk does not know', async () => {
     server.list.push({ id: 'weird', name: 'Weird', version: 1, section: 'reports', tiles: [] });
     const b = mount({}, { section: 'bugs' });
     await b.page.ready;
@@ -599,14 +600,9 @@ await t('a rename alone keeps a section BugDesk does not know; a move replaces i
     row().querySelector('.td-nav__action[data-act="rename"]').click();
     await answerForm({ name: 'Weird 2' });
     await tick(10);
-    let saved = server.list.find((e) => e && e.id === 'weird');
+    const saved = server.list.find((e) => e && e.id === 'weird');
     assert.equal(saved.name, 'Weird 2');
     assert.equal(saved.section, 'reports', 'the unknown section was overwritten');
-    row().querySelector('.td-nav__action[data-act="rename"]').click();
-    await answerForm({ section: 'backlog' });
-    await tick(10);
-    saved = server.list.find((e) => e && e.id === 'weird');
-    assert.equal(saved.section, 'backlog');
     b.destroy();
     server.list = SEED();
 });

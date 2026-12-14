@@ -46,10 +46,12 @@ import { createTable, fileSlug } from './bd_table.js';
 import { openConfirm, showContextMenu } from '@flexdesk/widgets';
 import {
     BUILTIN_FILTERS, FILTER_FIELDS, MODEL, SCOPE,
-    describeFilter, deleteFilter, duplicateFilter, getFilter,
+    copyFilter, describeFilter, deleteFilter, duplicateFilter, getFilter,
     listFilters, loadFilters, matcherFor, onFiltersChanged,
 } from './filters.js';
+import { loadProjectViews } from './filter_store.js';
 import { openFilterEditor } from './filter_editor.js';
+import * as viewRail from './view_rail.js';
 import { renderMarkdown } from './markdown.js';
 import { attachMarkdownEditor } from './md_editor.js';
 import {
@@ -348,7 +350,7 @@ function mountQueues(host, props, ctx) {
                 : 'Ctrl+K quick-searches bugs'}</span>
             <span class="td-spacer"></span>
             <button class="ea-btn" data-a="select" aria-pressed="false" hidden></button>
-            <button class="ea-btn" data-a="savefilter">${icon('filter_alt')} Save as filter</button>
+            <button class="ea-btn" data-a="savefilter" title="Save this filter as one of your personal views">${icon('filter_alt')} Save as view</button>
             <span class="bd-newgroup">
                 <span class="td-dim">New</span>
                 <button class="ea-btn" data-a="newbug"
@@ -584,7 +586,7 @@ function mountQueues(host, props, ctx) {
     host.querySelector('[data-a="savefilter"]').addEventListener('click', () => {
         const { expr, skipped } = seedExprFromQueue(table, resolved);
         if (skipped.length)
-            statusLine(`Save as filter: column filter${skipped.length === 1 ? '' : 's'} ${skipped.join(', ')} could not be expressed and ${skipped.length === 1 ? 'was' : 'were'} left out.`);
+            statusLine(`Save as view: column filter${skipped.length === 1 ? '' : 's'} ${skipped.join(', ')} could not be expressed and ${skipped.length === 1 ? 'was' : 'were'} left out.`);
         openFilterEditor({ model: MODEL, scope: SCOPE, seedExpr: expr, items: TICKETS, onSaved: openSavedFilter });
     });
 
@@ -1851,12 +1853,13 @@ function mountTicket(host, props, ctx) {
 
 /* ── panel:left — the queue filter rail ─────────────────────────────
  *
- * Two sections over one row template:
- *   "Filters"     BUILTIN_FILTERS, in store order (that IS the rail order).
- *                 Not editable, not deletable — a builtin can only be
- *                 duplicated into a custom filter or copied as text.
- *   "My filters"  the user's own, with the full Open/Edit/Duplicate/Delete
- *                 set, plus a "New filter" row.
+ * Three sections over one row template (./view_rail.js):
+ *   "Views"           BUILTIN_FILTERS, in store order (that IS the rail order).
+ *                     Not editable, not deletable — a builtin can only be
+ *                     duplicated, copied to the project's views or copied as text.
+ *   "Project views"   shared through project.json, and
+ *   "Personal views"  your own: each with Open/Edit/Duplicate/Copy to the
+ *                     other place/Delete, plus a "New … view" row.
  *
  * Every row carries hover-revealed <button> actions (`.td-nav__actions`,
  * ticketdesk_filters.css) AND the same commands on right-click. The buttons
@@ -1870,25 +1873,20 @@ const navAction = (act, glyph, label, danger = false) =>
     `<button type="button" class="td-nav__action${danger ? ' td-nav__action--danger' : ''}"
              data-act="${act}" title="${esc(label)}" aria-label="${esc(label)}">${icon(glyph)}</button>`;
 
-/** A filter row. `f` is a builtin ({key}) or a custom filter ({id}). */
-function navFilterRow(f, custom) {
-    const key = custom ? f.id : f.key;
+/** A view's row. `f` is a builtin ({key}) or a saved view ({id, place}). */
+function navFilterRow(f) {
+    const place = viewRail.placeOf(f);
     return `
-        <div class="td-nav__item${custom ? ' td-nav__item--custom' : ''}" data-filter="${esc(key)}"
-             data-custom="${custom ? '1' : ''}" role="button" tabindex="0"
-             title="${esc(describeFilter(f.expr))}">
+        <div class="td-nav__item${place ? ` td-nav__item--custom td-nav__item--${place}` : ''}" ${viewRail.rowData(f)}
+             role="button" tabindex="0"
+             title="${esc(viewRail.rowTip(f, describeFilter(f.expr)))}">
             ${icon(esc(f.icon || 'filter_alt'))}
             <span>${esc(f.label)}</span>
             ${MODEL.unknownFields(f.expr).length
                 ? `<span class="td-nav__warn" title="Names a field this project no longer has: ${esc(MODEL.unknownFields(f.expr).join(', '))}">${icon('warning')}</span>`
                 : ''}
-            <span class="td-nav__actions">
-                ${custom ? navAction('edit', 'edit', `Edit filter ${f.label}`) : ''}
-                ${navAction('duplicate', 'content_copy', custom ? `Duplicate filter ${f.label}` : `Duplicate ${f.label} as a custom filter`)}
-                ${navAction('copydef', 'notes', `Copy the definition of ${f.label}`)}
-                ${custom ? navAction('delete', 'delete', `Delete filter ${f.label}`, true) : ''}
-            </span>
-            <span class="td-nav__badge ${key === 'needs-reply' ? 'td-breach' : ''}">${countFor(f.expr)}</span>
+            <span class="td-nav__actions">${viewRail.rowActions(f, navAction)}</span>
+            <span class="td-nav__badge ${f.key === 'needs-reply' ? 'td-breach' : ''}">${countFor(f.expr)}</span>
         </div>`;
 }
 
@@ -1993,18 +1991,9 @@ function mountTicketNav(host, props, ctx) {
         show(panelSection(topNav));
     };
     const renderFilters = () => {
-        const custom = listFilters();
         body.innerHTML = `
         <div class="td-nav">
-            <div class="td-nav__section">Filters</div>
-            ${BUILTIN_FILTERS.map((f) => navFilterRow(f, false)).join('')}
-            <div class="td-nav__section">My filters</div>
-            ${custom.length
-                ? custom.map((f) => navFilterRow(f, true)).join('')
-                : '<div class="td-nav__item"><span class="td-dim">No custom filters yet</span></div>'}
-            <div class="td-nav__item" data-new="1" role="button" tabindex="0">
-                ${icon('add')}<span class="td-dim">New filter</span>
-            </div>
+            ${viewRail.sectionsHtml({ builtins: BUILTIN_FILTERS, saved: listFilters, row: navFilterRow })}
         </div>`;
     };
     // Subscribe only once `renderFilters` is initialised — `show()` calls it,
@@ -2019,19 +2008,23 @@ function mountTicketNav(host, props, ctx) {
     // filters.
     const unsub = onFiltersChanged(() => { if (shown === 'bugs') renderFilters(); });
 
-    const newFilter = () => openFilterEditor({
-        model: MODEL, scope: SCOPE, items: TICKETS, onSaved: openFilter });
+    const newFilter = (place) => openFilterEditor({
+        model: MODEL, scope: SCOPE, place, items: TICKETS, onSaved: openFilter });
 
     /** The one command table behind both the buttons and the menu. */
-    const runAction = (act, key, custom) => {
+    const runAction = async (act, key, custom) => {
         const f = getFilter(key);
-        if (!f) { statusLine(`Filter "${key}" no longer exists.`); return; }
+        if (!f) { statusLine(`View "${key}" no longer exists.`); return; }
         switch (act) {
             case 'open': openFilter(f); break;
             case 'edit':
                 // Builtins have no editor path — they are duplicated instead.
                 if (custom) openFilterEditor({
                     model: MODEL, scope: SCOPE, filter: f, items: TICKETS, onSaved: openFilter });
+                break;
+            case 'copy-project':
+            case 'copy-personal':
+                viewRail.copyTo(f, act.slice(5), { copyFilter, statusLine });
                 break;
             case 'duplicate': {
                 const draft = duplicateFilter(key); // id-less draft → editor opens as "New filter"
@@ -2045,7 +2038,10 @@ function mountTicketNav(host, props, ctx) {
                 break;
             }
             case 'delete':
-                if (custom && window.confirm(`Delete filter "${f.label}"?`)) deleteFilter(f.id);
+                if (custom && await viewRail.confirmDelete(f)) {
+                    try { await deleteFilter(f.id); }
+                    catch (err) { statusLine(`Not deleted: ${err?.message || err}`); }
+                }
                 break;
         }
     };
@@ -2057,7 +2053,8 @@ function mountTicketNav(host, props, ctx) {
     // against the BUG builtins and navigated to Queues.
     const onBugRailClick = (e) => {
         if (shown !== 'bugs') return;
-        if (e.target.closest('[data-new]')) { newFilter(); return; }
+        const add = e.target.closest('[data-new]');
+        if (add) { newFilter(add.dataset.new); return; }
         const row = e.target.closest('[data-filter]');
         if (!row) return;
         const btn = e.target.closest('.td-nav__action');
@@ -2072,7 +2069,7 @@ function mountTicketNav(host, props, ctx) {
         if (shown !== 'bugs') return;
         if (e.key !== 'Enter' && e.key !== ' ') return;
         if (e.target.closest('.td-nav__action')) return;
-        if (e.target.matches('[data-new]')) { e.preventDefault(); newFilter(); return; }
+        if (e.target.matches('[data-new]')) { e.preventDefault(); newFilter(e.target.dataset.new); return; }
         const row = e.target.closest('[data-filter]');
         if (!row) return;
         e.preventDefault();
@@ -2085,21 +2082,9 @@ function mountTicketNav(host, props, ctx) {
         if (!row) return;
         e.preventDefault();
         const custom = !!row.dataset.custom;
-        const items = custom
-            ? [
-                { label: 'Open', icon: 'open_in_new', action: 'open' },
-                { label: 'Edit filter…', icon: 'edit', action: 'edit' },
-                { label: 'Duplicate', icon: 'content_copy', action: 'duplicate' },
-                { label: 'Copy definition', icon: 'notes', action: 'copydef' },
-                { separator: true },
-                { label: 'Delete filter', icon: 'delete', action: 'delete', danger: true },
-            ]
-            : [
-                { label: 'Open', icon: 'open_in_new', action: 'open' },
-                { label: 'Duplicate as custom filter', icon: 'content_copy', action: 'duplicate' },
-                { label: 'Copy definition', icon: 'notes', action: 'copydef' },
-            ];
-        showContextMenu(e.clientX, e.clientY, items,
+        const f = getFilter(row.dataset.filter);
+        if (!f) return;
+        showContextMenu(e.clientX, e.clientY, viewRail.menuItems(f),
             (action) => runAction(action, row.dataset.filter, custom));
     };
 
@@ -2471,6 +2456,10 @@ export function createTicketDeskContent({ eventBus, kindPrefix } = {}) {
     // then re-renders the rail and every open queue through their
     // onFiltersChanged subscription.
     _filtersLoaded = loadFilters().catch((err) => console.warn('[bugdesk] filter store load failed', err));
+    // The project views are in project.json: a pull, or a hand edit, changes them.
+    _eventBus?.on?.(ev('project:changed'), () => {
+        loadProjectViews().catch((err) => console.warn('[bugdesk] project views reload failed', err));
+    });
 
     const content = {};
     const register = (kind, factory) => { content[kind] = factory; };

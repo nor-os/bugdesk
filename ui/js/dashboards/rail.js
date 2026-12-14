@@ -8,8 +8,11 @@
  * ones listed in all sections. A row opens that dashboard in the primary tile,
  * under the same chip, the way a filter row opens the queue; "New dashboard"
  * asks for a name, saves an empty one listed in this section and opens it.
- * A row's hover buttons and its right-click menu rename it, move it to another
- * section and delete it; the page (page.js) has the rest (tiles, copy, share).
+ * A row's hover buttons and its right-click menu rename it, copy it to the
+ * other list (project → personal, personal → project) and delete it; the page
+ * (page.js) has the rest (the tiles, and the same rename and copy). A dashboard
+ * stays in the section it was created in: a project's dashboards and the
+ * tracker's are different stores, so there is nothing to move between them.
  *
  * The section's HOME (STORY-0048), the dashboard its chip opens (homes.js),
  * is the first of the project dashboards: it is shared like them, kept in
@@ -19,10 +22,10 @@
 
 import { openConfirm, showContextMenu } from '@flexdesk/widgets';
 import { saveShared, savePersonal, deleteShared, deletePersonal } from './store.js';
-import { SECTION_LABEL, listedIn, newEntry, newId, readEntry, sectionOf, withSection } from './model.js';
+import { SECTION_LABEL, listedIn, newEntry, newId, readEntry, sectionOf } from './model.js';
 import {
-    SCOPES, askDetails, askName, entryFor, keyOf, lists, loadLibrary, notifyLibrary, onLibraryChanged, selectedKey,
-    trackWrite,
+    COPY_TO, SCOPES, askName, copyDashboard, entryFor, keyOf, lists, loadLibrary, notifyLibrary, onLibraryChanged,
+    selectedKey, trackWrite,
 } from './library.js';
 import { DASHBOARD_KIND, DASHBOARD_SECTIONS, HOME_KIND, LANDING_SECTION } from '../tiling/kind_taxonomy.js';
 import { localKind } from '../core/page_config.js';
@@ -113,7 +116,8 @@ export function mountDashboardsRail(host, ctx, { section = DASHBOARD_SECTIONS[0]
                  title="${esc(tip)}">
                 ${icon(e.ok ? s.icon : 'warning')}<span>${esc(name)}</span>
                 ${broken || !e.id ? '' : `<span class="td-nav__actions">
-                    ${e.ok ? navAction('rename', 'edit', `Rename or move ${name}`) : ''}
+                    ${e.ok ? navAction('rename', 'edit', `Rename ${name}`) : ''}
+                    ${e.ok ? navAction('copy', COPY_TO[scope].icon, `${COPY_TO[scope].label}: ${name}`) : ''}
                     ${navAction('delete', 'delete', `Delete ${name}`, true)}
                 </span>`}
             </div>`;
@@ -141,7 +145,7 @@ export function mountDashboardsRail(host, ctx, { section = DASHBOARD_SECTIONS[0]
 
     async function create(scope) {
         const name = await askName(scope === 'shared' ? 'New dashboard' : 'New personal dashboard', scope, {
-            hint: DASHBOARD_SECTIONS.length > 1 ? `Listed under ${SECTION_LABEL[section]}. Rename it to list it somewhere else.` : undefined,
+            hint: DASHBOARD_SECTIONS.length > 1 ? `Listed under ${SECTION_LABEL[section]}.` : undefined,
         });
         if (!name) return;
         const raw = newEntry(name, newId(scope === 'shared' ? 'd' : 'p'), section).raw;
@@ -157,23 +161,32 @@ export function mountDashboardsRail(host, ctx, { section = DASHBOARD_SECTIONS[0]
     /** The row's entry, looked up again: the lists may have been re-read since it was drawn. */
     const entryAt = (scope, key) => lists[scope].entries.find((e, i) => keyOf(scope, e, i) === key) || null;
 
-    /** Rename it and choose where it is listed. The page showing it follows (page.js). */
+    /** Rename it. Where it is listed stays as it is. The page showing it follows (page.js). */
     async function rename(scope, key) {
         const entry = entryAt(scope, key);
         if (!entry?.ok) return;
-        const r = await askDetails('Rename dashboard', scope, {
-            name: entry.name, section: sectionOf(entry), sections: DASHBOARD_SECTIONS, exceptId: entry.id,
-        });
+        const name = await askName('Rename dashboard', scope, { name: entry.name, exceptId: entry.id });
         const now = entryAt(scope, key);
-        if (!r || !now?.ok) return;
-        if (r.name === now.name && r.section === sectionOf(now)) return;
-        const raw = { ...withSection(now.raw, r.section), name: r.name };
+        if (!name || !now?.ok || name === now.name) return;
+        const raw = { ...now.raw, name };
         try { await trackWrite(STORE[scope].save(raw)); }
         catch (err) { fail('Not saved', err); return; }
         error = '';
         const saved = readEntry(raw);
         lists[scope].entries = lists[scope].entries.map((e) => (e === now ? saved : e));
         notifyLibrary();
+    }
+
+    /** Copy it to the other list, and open the copy. */
+    async function copy(scope, key) {
+        const entry = entryAt(scope, key);
+        if (!entry?.ok) return;
+        const to = COPY_TO[scope].to;
+        let made;
+        try { made = await copyDashboard(entry.raw, to); }
+        catch (err) { fail('Not copied', err); return; }
+        error = '';
+        open(keyOf(to, made));
     }
 
     async function remove(scope, key) {
@@ -195,6 +208,7 @@ export function mountDashboardsRail(host, ctx, { section = DASHBOARD_SECTIONS[0]
         const { scope, dashboard: key } = row.dataset;
         if (act === 'open') open(key);
         else if (act === 'rename') rename(scope, key);
+        else if (act === 'copy') copy(scope, key);
         else if (act === 'delete') remove(scope, key);
     };
 
@@ -221,7 +235,9 @@ export function mountDashboardsRail(host, ctx, { section = DASHBOARD_SECTIONS[0]
         const editable = entry?.id && !lists[row.dataset.scope].broken;
         const items = [
             { label: 'Open', icon: 'open_in_new', action: 'open' },
-            ...(editable && entry.ok ? [{ label: 'Rename or move…', icon: 'edit', action: 'rename' }] : []),
+            ...(editable && entry.ok ? [{ label: 'Rename…', icon: 'edit', action: 'rename' }] : []),
+            ...(entry?.ok ? [{ label: COPY_TO[row.dataset.scope].label, icon: COPY_TO[row.dataset.scope].icon, action: 'copy',
+                disabled: !!lists[COPY_TO[row.dataset.scope].to].broken }] : []),
             ...(editable ? [{ separator: true }, { label: 'Delete dashboard', icon: 'delete', action: 'delete', danger: true }] : []),
         ];
         showContextMenu(e.clientX, e.clientY, items, (action) => run(action, row));

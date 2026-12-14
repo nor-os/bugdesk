@@ -49,6 +49,7 @@ import { openNewItem } from './new_item.js';
 import { itemRecord, massActionBar } from './mass_actions.js';
 import { paintRecordCount, publishRecordCount } from './record_count.js';
 import { onFiltersChanged } from './filter_store.js';
+import * as viewRail from './view_rail.js';
 import { shell, statusLine } from './pages.js';
 import { esc, formatStamp, initials, HUMAN_AUTHOR, TICKETS, assigneeChoices, loadData, rememberAssignee } from './data.js';
 import {
@@ -59,7 +60,7 @@ import { allRows, canonRef, findRow, openRow, storesAvailable } from './records.
 import { renderHistory } from './history.js';
 import {
     BUILTIN_FILTERS, DEFAULT_FILTER, FILTER_FIELDS, MODEL, SCOPE,
-    adhocFilter, deleteFilter, describeFilter, duplicateFilter, epicExpr,
+    adhocFilter, copyFilter, deleteFilter, describeFilter, duplicateFilter, epicExpr,
     getFilter, listFilters, matcherFor, projectExpr, resolveFilter,
 } from './backlog_filters.js';
 import {
@@ -328,7 +329,7 @@ function mountBacklogBoard(host, props, ctx) {
             <button class="ea-btn" data-a="expand" title="Expand every item">${icon('unfold_more')}</button>
             <button class="ea-btn" data-a="collapse" title="Collapse every item">${icon('unfold_less')}</button>`}
             <button class="ea-btn" data-a="select" aria-pressed="false" hidden></button>
-            <button class="ea-btn" data-a="savefilter">${icon('filter_alt')} Save as filter</button>
+            <button class="ea-btn" data-a="savefilter" title="Save this filter as one of your personal views">${icon('filter_alt')} Save as view</button>
             <span class="bd-newgroup">
                 <span class="td-dim">New</span>
                 ${TYPES.map((t) => `<button class="ea-btn" data-a="new-${t}"
@@ -2000,10 +2001,11 @@ function mountItem(host, props, ctx) {
 
 /* ── the Backlog half of the left rail ───────────────────────────────
  *
- * Three sections:
- *   "Views"       BUILTIN_FILTERS, in store order (that IS the rail order)
- *   "My filters"  the user's own backlog filters, with the same
- *                 Open/Edit/Duplicate/Delete set the bug rail has
+ * Four sections:
+ *   "Views"           BUILTIN_FILTERS, in store order (that IS the rail order)
+ *   "Project views"   the backlog views shared through project.json, and
+ *   "Personal views"  your own, with the same Open/Edit/Duplicate/Copy/Delete
+ *                     set the bug rail has (./view_rail.js)
  *   "Work packages"  phases → their epics, as a navigable tree
  *                    (TRACKER mode: "Projects" instead — see trackerSection)
  *
@@ -2096,23 +2098,18 @@ export function mountBacklogRail(host, ctx) {
         return { total: inside.length, late: inside.filter((i) => i.dueState === 'overdue').length };
     };
 
-    const filterRow = (f, custom) => {
-        const key = custom ? f.id : f.key;
+    const filterRow = (f) => {
+        const place = viewRail.placeOf(f);
         return `
-        <div class="td-nav__item${custom ? ' td-nav__item--custom' : ''}" data-filter="${esc(key)}"
-             data-custom="${custom ? '1' : ''}" role="button" tabindex="0"
-             title="${esc(describeFilter(f.expr))}">
+        <div class="td-nav__item${place ? ` td-nav__item--custom td-nav__item--${place}` : ''}" ${viewRail.rowData(f)}
+             role="button" tabindex="0"
+             title="${esc(viewRail.rowTip(f, describeFilter(f.expr)))}">
             ${icon(esc(f.icon || 'filter_alt'))}
             <span>${esc(f.label)}</span>
             ${MODEL.unknownFields(f.expr).length
                 ? `<span class="td-nav__warn" title="Names a field this project no longer has: ${esc(MODEL.unknownFields(f.expr).join(', '))}">${icon('warning')}</span>`
                 : ''}
-            <span class="td-nav__actions">
-                ${custom ? navAction('edit', 'edit', `Edit filter ${f.label}`) : ''}
-                ${navAction('duplicate', 'content_copy', custom ? `Duplicate filter ${f.label}` : `Duplicate ${f.label} as a filter of your own`)}
-                ${navAction('copydef', 'notes', `Copy the definition of ${f.label}`)}
-                ${custom ? navAction('delete', 'delete', `Delete filter ${f.label}`, true) : ''}
-            </span>
+            <span class="td-nav__actions">${viewRail.rowActions(f, navAction)}</span>
             <span class="td-nav__badge">${countFor(f.expr)}</span>
         </div>`;
     };
@@ -2144,20 +2141,10 @@ export function mountBacklogRail(host, ctx) {
                 : ''}`;
     };
     const render = () => {
-        const custom = listFilters();
         const packages = workPackages();
         host.innerHTML = `
         <div class="td-nav">
-            <div class="td-nav__section">Views</div>
-            ${BUILTIN_FILTERS.map((f) => filterRow(f, false)).join('')}
-
-            <div class="td-nav__section">My filters</div>
-            ${custom.length
-                ? custom.map((f) => filterRow(f, true)).join('')
-                : '<div class="td-nav__item"><span class="td-dim">No backlog filters yet</span></div>'}
-            <div class="td-nav__item" data-new="1" role="button" tabindex="0">
-                ${icon('add')}<span class="td-dim">New filter</span>
-            </div>
+            ${viewRail.sectionsHtml({ builtins: BUILTIN_FILTERS, saved: listFilters, row: filterRow })}
 
             ${TRACKER ? trackerSection() : `
             <div class="td-nav__section">Work packages</div>
@@ -2183,16 +2170,16 @@ export function mountBacklogRail(host, ctx) {
 
     render();
 
-    const newFilter = () => openFilterEditor({
-        model: MODEL, scope: SCOPE, items: ITEMS,
+    const newFilter = (place) => openFilterEditor({
+        model: MODEL, scope: SCOPE, place, items: ITEMS,
         rowLabel: (i) => ({ id: i.ref, title: i.title, status: i.statusLabel, dot: i.type }),
         onSaved: openFilter,
     });
 
     /** The one command table behind both the buttons and the context menu. */
-    const runAction = (act, key, custom) => {
+    const runAction = async (act, key, custom) => {
         const f = getFilter(key);
-        if (!f) { statusLine(`Filter "${key}" no longer exists.`); return; }
+        if (!f) { statusLine(`View "${key}" no longer exists.`); return; }
         switch (act) {
             case 'open': openFilter(f); break;
             case 'edit':
@@ -2219,8 +2206,15 @@ export function mountBacklogRail(host, ctx) {
                     .catch((err) => statusLine(`Copy failed: ${err?.message || err}`));
                 break;
             }
+            case 'copy-project':
+            case 'copy-personal':
+                viewRail.copyTo(f, act.slice(5), { copyFilter, statusLine });
+                break;
             case 'delete':
-                if (custom && window.confirm(`Delete filter "${f.label}"?`)) deleteFilter(f.id);
+                if (custom && await viewRail.confirmDelete(f)) {
+                    try { await deleteFilter(f.id); }
+                    catch (err) { statusLine(`Not deleted: ${err?.message || err}`); }
+                }
                 break;
         }
     };
@@ -2240,7 +2234,7 @@ export function mountBacklogRail(host, ctx) {
                 : { expr: { kind: 'group', op: 'AND', children: [{ kind: 'clause', field: 'phase', op: 'is_empty' }] }, label: 'No phase' });
             return;
         }
-        if (el.dataset.new) { newFilter(); return; }
+        if (el.dataset.new) { newFilter(el.dataset.new); return; }
         if (el.dataset.filter) {
             const btn = target?.closest?.('.td-nav__action');
             runAction(btn ? btn.dataset.act : 'open', el.dataset.filter, !!el.dataset.custom);
@@ -2264,21 +2258,10 @@ export function mountBacklogRail(host, ctx) {
         if (!row) return;
         e.preventDefault();
         const custom = !!row.dataset.custom;
-        showContextMenu(e.clientX, e.clientY, custom
-            ? [
-                { label: 'Open', icon: 'open_in_new', action: 'open' },
-                { label: 'Edit filter…', icon: 'edit', action: 'edit' },
-                { label: 'Duplicate', icon: 'content_copy', action: 'duplicate' },
-                { label: 'Copy definition', icon: 'notes', action: 'copydef' },
-                { separator: true },
-                { label: 'Delete filter', icon: 'delete', action: 'delete', danger: true },
-            ]
-            : [
-                { label: 'Open', icon: 'open_in_new', action: 'open' },
-                { label: 'Duplicate as a filter of your own', icon: 'content_copy', action: 'duplicate' },
-                { label: 'Copy definition', icon: 'notes', action: 'copydef' },
-            ],
-        (action) => runAction(action, row.dataset.filter, custom));
+        const f = getFilter(row.dataset.filter);
+        if (!f) return;
+        showContextMenu(e.clientX, e.clientY, viewRail.menuItems(f),
+            (action) => runAction(action, row.dataset.filter, custom));
     };
 
     host.addEventListener('click', onClick);

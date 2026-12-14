@@ -42,7 +42,7 @@ function displayFields(schema) {
 function filterOptions(src, binding) {
     const opts = [{ value: '', label: 'All records' }];
     for (const f of src.builtinFilters()) opts.push({ value: `key:${f.key}`, label: f.label });
-    for (const f of src.savedFilters()) opts.push({ value: `saved:${f.id}`, label: `Saved: ${f.label}` });
+    for (const f of src.savedFilters()) opts.push({ value: `saved:${f.id}`, label: `${f.place === 'project' ? 'Project view' : 'Personal view'}: ${f.label}` });
     if (binding?.source === src.id && binding.filter?.expr) {
         opts.push({ value: 'keep', label: `This tile's filter: ${binding.filter.label || src.model.describeFilter(binding.filter.expr)}` });
     }

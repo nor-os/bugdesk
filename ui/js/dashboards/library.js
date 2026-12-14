@@ -17,8 +17,8 @@
  */
 
 import { openForm } from '@flexdesk/widgets';
-import { loadShared, loadPersonal } from './store.js';
-import { SECTIONS, SECTION_LABEL, homeOf, listedIn, nameTaken } from './model.js';
+import { loadShared, loadPersonal, saveShared, savePersonal } from './store.js';
+import { freeName, homeOf, listedIn, nameTaken, newId, readEntry } from './model.js';
 import { DASHBOARD_SECTIONS } from '../tiling/kind_taxonomy.js';
 
 /** Both lists. `broken` is why that whole list cannot be read (nothing is
@@ -131,20 +131,33 @@ export async function askName(title, scope, { name = '', exceptId = null, hint, 
     return r ? String(r.name).trim() : null;
 }
 
+/** The other place a dashboard can be copied to, and how the command reads. */
+export const COPY_TO = {
+    shared: { to: 'personal', label: 'Copy to personal', icon: 'content_copy' },
+    personal: { to: 'shared', label: 'Copy to project', icon: 'group_add' },
+};
+
 /**
- * Ask for a name and the section a dashboard is listed in (STORY-0046):
- * `{name, section}`, or null when cancelled. `sections` is the ones this page
- * has, `all` always last.
+ * Copy a dashboard (a raw entry, or a section home's) into the other list:
+ * project → personal, personal → project. The source stays as it is (a copy,
+ * never a move: a project dashboard somebody relies on is not taken from them).
+ * The copy gets a new id, so it can never replace one there, keeps the section
+ * it is listed in, and gets a name no dashboard there has — the target list is
+ * read again first. Returns the new read entry; throws when it is not saved.
  */
-export async function askDetails(title, scope, { name = '', section = 'all', sections = SECTIONS, exceptId = null, submitLabel = 'Save' } = {}) {
-    const offered = [...new Set([...sections.filter((s) => s !== 'all'), ...(section !== 'all' ? [section] : []), 'all'])];
-    const r = await openForm({
-        title, submitLabel, defaults: { name, section: offered.includes(section) ? section : 'all' },
-        fields: [nameField(scope, exceptId), {
-            name: 'section', label: 'Listed in', type: 'select', required: true,
-            options: offered.map((s) => ({ value: s, label: SECTION_LABEL[s] })),
-            hint: 'The rail it is listed in. All sections lists it under Bugs, Backlog and Tracker alike.',
-        }],
-    });
-    return r ? { name: String(r.name).trim(), section: SECTIONS.includes(r.section) ? r.section : 'all' } : null;
+export async function copyDashboard(raw, toScope) {
+    if (toScope === 'shared') {
+        const fresh = await loadShared();
+        Object.assign(lists.shared, { ...fresh, entries: fresh.entries.filter((e) => !homeOf(e)) });
+    }
+    if (lists[toScope].broken) {
+        throw new Error(`${SCOPES[toScope].heading.toLowerCase()} dashboards cannot be read (${lists[toScope].broken})`);
+    }
+    const { home: _home, ...rest } = JSON.parse(JSON.stringify(raw));
+    const copy = { ...rest, id: newId(toScope === 'shared' ? 'd' : 'p'), name: freeName(raw.name, readable(toScope)) };
+    await trackWrite(toScope === 'shared' ? saveShared(copy) : savePersonal(copy));
+    const entry = readEntry(copy);
+    lists[toScope].entries.push(entry);
+    notifyLibrary();
+    return entry;
 }
