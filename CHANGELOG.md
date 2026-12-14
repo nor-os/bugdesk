@@ -7,6 +7,25 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The project switcher is back in the status bar, and the top bar is search.** The
+  project field sits beside your name at the bottom left (Ctrl+P still opens it
+  and it still reads *n/a* in the Tracker). The centre of the top bar is a search
+  text field: type in it and the results over the project's bugs and backlog hang
+  from it. Ctrl+K puts the caret there (the centred Ctrl+K dialog is retired, and
+  so is the palette button at the right of the top bar). The switcher's flyout
+  opens above its chip with square corners and scrolls.
+- **Enter in the search opens all the matches as a table**, when no result is picked
+  with the arrow keys (then Enter opens that one). The "Keyboard shortcuts" row
+  that sat in the empty search is gone. `/api/search` now answers up to 1000.
+- **Back, forward and up beside the search field.** Back is Backspace's step, up
+  is the breadcrumb's parent of the page, and forward undoes a back (kept for as
+  long as you stay on the page back landed on). On a narrow window the field moves
+  off-centre before the buttons give way (and no longer sits half a field-height
+  low or on top of New Item there: it is placed again whenever a neighbour moves).
+- **Ctrl+F finds text in the open item.** New: the focused tile's text is searched
+  as you type, matches are marked in place, Enter and Shift+Enter step through
+  them, Esc closes it.
+
 - **The desktop app runs on DeskKit.Desktop**, a package committed in
   `desktop/packages/` (see `docs/desktop.md`). Leaving fullscreen now puts the
   window back; it used to stay at the screen's size, and `window.json` kept that.

@@ -1731,7 +1731,7 @@ app.MapGet("/api/search", (string? q, int? limit) =>
     if (terms.Length == 0)
         return Results.Json(new { ok = true, query = q ?? "", count = 0, results = Array.Empty<object>() }, json);
 
-    var take = Math.Clamp(limit ?? 40, 1, 200);
+    var take = Math.Clamp(limit ?? 40, 1, 1000);
     var hits = new List<SearchHit>();
 
     // "#42" is bug 42 and "#STORY-0007" is that item: ONE record, not every

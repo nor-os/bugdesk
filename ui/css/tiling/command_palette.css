@@ -1,4 +1,4 @@
-/* command_palette.css — Ctrl+K popup. */
+/* command_palette.css — the top bar's search results (Ctrl+K), and Ctrl+F's find bar. */
 
 .twm-cmdpal-overlay {
     position: fixed;
@@ -230,3 +230,103 @@
 /* A result from the global tracker, on a project page (command_palette.js). */
 .twm-cmdpal__tracker { color: #2dd4bf; font-weight: 600; }
 
+
+
+/* ── The results, hung from the top bar's search field ─────────────── */
+
+.twm-cmdpal--drop {
+    position: fixed;
+    z-index: var(--z-over-windows, var(--z-modal));
+    box-sizing: border-box;
+    width: auto;
+    max-width: calc(100vw - 16px);
+}
+.twm-cmdpal--drop .twm-cmdpal__list {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+}
+
+/* The field is an input now: the text cursor, and the picker field's "open" look
+   while the caret is in it. */
+.bd-search-field { cursor: text; }
+.bd-search-field:focus-within {
+    background: var(--state-active);
+    border-color: var(--twm-wspicker-field-focus-border);
+}
+.bd-search-field__input {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text-primary);
+    font: inherit;
+}
+.bd-search-field__input::placeholder { color: var(--text-secondary); }
+.bd-search-field:focus-within .twm-wspicker-field__key { display: none; }
+
+/* ── Ctrl+F: find in the open item (find_in_item.js) ───────────────── */
+
+.bd-find {
+    position: absolute;
+    top: 30px;
+    right: 14px;
+    z-index: var(--z-popover, 50);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 4px 3px 8px;
+    background: var(--surface-1);
+    border: 1px solid var(--border-strong);
+    border-radius: 0;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+    font-size: var(--font-size-sm);
+}
+.bd-find__glyph.material-symbols-outlined { font-size: 16px; color: var(--text-muted); }
+.bd-find__input {
+    width: 190px;
+    padding: 2px 4px;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text-primary);
+    font: inherit;
+}
+.bd-find__count {
+    min-width: 54px;
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    text-align: right;
+    white-space: nowrap;
+}
+.bd-find--none .bd-find__count { color: var(--danger, #e5534b); }
+.bd-find__btn {
+    display: inline-flex;
+    padding: 2px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 0;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+.bd-find__btn:hover { background: var(--state-hover); color: var(--text-bright); }
+.bd-find__btn .material-symbols-outlined { font-size: 16px; }
+mark.bd-find-hit {
+    background: color-mix(in srgb, var(--accent-bright, #f5c542) 38%, transparent);
+    color: inherit;
+}
+mark.bd-find-hit--current {
+    background: var(--accent-bright, #f5c542);
+    color: #000;
+}
+
+/* The snippet column of the search results page (search_results.js). */
+.bd-search-snippet { color: var(--text-secondary); }
+.bd-search-snippet mark { background: color-mix(in srgb, var(--accent-bright, #f5c542) 38%, transparent); color: inherit; }
+
+/* ── Back / forward / up, left of the search field (nav_aids.js) ───── */
+.bd-nav-aids { display: flex; align-items: center; gap: 2px; }
+.bd-nav-aids__btn:disabled { opacity: 0.3; cursor: default; pointer-events: none; }

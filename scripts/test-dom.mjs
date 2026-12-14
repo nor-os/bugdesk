@@ -4285,7 +4285,8 @@ console.log('\nGit warnings: no repository, no remote (STORY-0049)');
 /* ── The top bar, the same as EcoSim's and EcoAgent's ──────────────────
  *
  * At the left FlexDesk's menu bar as a hamburger, then the brand; at the right
- * the panel toggles (each showing its own side), then the palette button.
+ * the panel toggles (each showing its own side). The search field is added by the
+ * tiling shell, so it is not here yet.
  */
 
 console.log('\nThe top bar');
@@ -4301,11 +4302,11 @@ console.log('\nThe top bar');
     const rows = (menu) => [...menu.querySelectorAll(':scope > .twm-menubar__cell > .twm-menubar__item .twm-menubar__label')]
         .map((n) => n.textContent);
 
-    await t('the left reads the menu, then the brand; the right ends with the toggles and the palette button', async () => {
+    await t('the left reads the menu, then the brand; the right holds the toggles alone (search is the centred field)', async () => {
         assert.deepEqual([...bar.querySelector('.bar-left').children].map((n) => n.id || n.className),
             ['bugdesk-menu-bar', 'ecoagent-brand']);
         assert.deepEqual([...bar.querySelector('.bar-right').children].map((n) => n.id || n.className),
-            ['panel-toggles', 'bugdesk-palette-button']);
+            ['panel-toggles']);
         assert.equal(bar.querySelector('.app-menu'), null, 'the old Help dropdown markup is gone');
     });
 

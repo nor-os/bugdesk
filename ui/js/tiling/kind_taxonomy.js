@@ -259,6 +259,14 @@ const KINDS = {
         topNav: LANDING,
     },
 
+    // What Enter in the top bar's search opens: every match of the query as a
+    // table (search_results.js). Under the landing section, like the create mask:
+    // it is not a section of its own.
+    'search-results': {
+        label: 'Search', icon: 'search', topNav: LANDING,
+        labelOf: (props) => props.label || `Search: ${props.q || ''}`,
+    },
+
     // Settings reachable from the hamburger; no top-nav slot. App-global
     // (localStorage-backed, openable with no project loaded), so its
     // breadcrumb omits the project ancestor — `appGlobal` flags that.

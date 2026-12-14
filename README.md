@@ -213,7 +213,7 @@ attachments = 'C:\repos\tables\backlog\attachments'
 used last. Switching project is a navigation, so the back button returns and two
 tabs can sit on two projects.
 
-**The project field in the top bar** says which one you are in. Click it (or
+**The project field in the status bar**, beside your name, says which one you are in. Click it (or
 press **Ctrl+P**) and type into the dropdown: the first match is selected,
 Enter goes there. The same list adds a
 project (the last row, or Enter on a name that matches nothing — typing the bugs
@@ -467,7 +467,7 @@ Same-origin JSON, backed by the markdown files:
 | POST | `/api/project/collaborators` | replace the roster (what the Settings editor saves) |
 | POST | `/api/project/collaborator` | add or update one person, without sending the whole roster |
 | POST | `/api/attachments` | upload one image (base64), returns its `/attachments/…` URL |
-| GET  | `/api/search` | fulltext across both stores — titles, descriptions, criteria and comments — ranked, with a snippet |
+| GET  | `/api/search` | fulltext across both stores — titles, descriptions, criteria and comments — ranked, with a snippet (`limit` up to 1000) |
 | DELETE | `/api/backlog/{id}` | delete a record to `trash/`; `?children=cascade\|promote` decides what happens to what was under it |
 | GET  | `/api/events` | Server-Sent Events: records changed on disk by anything but BugDesk |
 
@@ -792,11 +792,17 @@ sits beside the list the new record will appear in:
 
 ## Search
 
-**Ctrl+K is global fulltext search**, across both stores and over what is
+**The top bar's centre is the search field, and Ctrl+K puts the caret in it:** global fulltext search (the results hang from the field as you type), across both stores and over what is
 actually *in* the files — the title and the reference, yes, but also the
 description, the acceptance criteria and every comment. That last one is the
 point: the thing you remember about a bug three weeks later is usually a phrase
 somebody wrote in a thread, not its summary line.
+
+**Enter opens every match as a page.** With nothing picked in the dropdown, Enter
+opens a table of all the matches (up to 1000): reference, store, type, title,
+status, assignee, where it matched and the snippet, sortable, paged and
+exportable, a row opening its record like a row of the queue. Pick a result with
+the arrow keys first and Enter opens that record instead.
 
 Each result says **where** it matched and shows a snippet of it, with your terms
 marked. A list of titles cannot tell three bugs about "the importer" apart; the
@@ -812,6 +818,12 @@ endpoints return summaries: a client-side search can only ever match the columns
 it was given. Every record is read and scanned per query — a store is a few
 hundred markdown files a human triages by hand, and when that stops being true
 the endpoint is where an index goes.
+
+**Ctrl+F finds text in the open item** — the focused tile, whatever it shows. The
+matches are marked in place, Enter and Shift+Enter step through them, Esc closes
+it and takes the marks off. It is the other half of search: Ctrl+K is *which
+record*, Ctrl+F is *where in this one*. Only text on screen is searched, not what
+is typed into a field.
 
 ## Opening things without losing your place
 

@@ -2,8 +2,9 @@
  * project_switcher.js — which project this window is on, and changing it, on
  * FlexDesk's workspace picker.
  *
- * The project field is centred in the top bar; a click or Ctrl+P opens the
- * switcher in its place. Type to narrow, the first match is already selected,
+ * The project field sits in the status bar (bottom bar), beside who you are; a
+ * click or Ctrl+P opens the switcher above it, square-cornered like the rest of the bars. The top bar's centre is the
+ * global search (install.js). Type to narrow, the first match is already selected,
  * Enter goes there. The same list adds a project (the last row, or Enter when
  * nothing matches: the typed text becomes its name) and removes one (the bin on a
  * row, or Shift+Delete). Both only edit projects.toml; removing a project never
@@ -51,11 +52,11 @@ function describeStores(p) {
 }
 
 /**
- * The field, in the top bar, and the switcher it opens.
- * @param {HTMLElement} bar  the top bar
+ * The field, in the status bar, and the switcher it opens.
+ * @param {HTMLElement} bar  the element the field is mounted in
  * @param {object} [o]
  * @param {object} [o.eventBus]
- * @returns {{ showAbsent(absent: boolean): void }} `showAbsent` says "n/a" on the
+ * @returns {{ el: HTMLElement, showAbsent(absent: boolean): void }} `showAbsent` says "n/a" on the
  *   field while something that belongs to no project is in front.
  */
 export function installProjectPicker(bar, { eventBus } = {}) {
@@ -82,12 +83,18 @@ export function installProjectPicker(bar, { eventBus } = {}) {
 
     const picker = createWorkspacePicker(bar, {
         field: {
-            layout: 'centered',
-            avoid: '.bar-left > *, .twm-top-nav__btn, .bar-right > *',
+            layout: 'inline',
             icon: 'folder',
             tooltip: FIELD_TOOLTIP,
+            keyHint: '',               // a status-bar chip has no room for it; the tooltip says Ctrl+P
+            className: 'bd-project-field',
         },
         chord: 'Ctrl+P',
+        // Hung from the chip (above it, the chip being at the bottom), not opened
+        // over it; six rows, then it scrolls.
+        placement: 'below',
+        minWidth: 360,
+        visibleRows: 6,
         label: 'Switch project',
         placeholder: 'Switch project — type to filter, Enter to open',
         glyph: 'folder_open',
@@ -129,12 +136,19 @@ export function installProjectPicker(bar, { eventBus } = {}) {
     });
     picker.setCurrent({ name: currentName() });
 
+    // The field's tooltips default to hanging below it; in the bottom bar that
+    // is off screen. update() rewrites the attribute, so set it again after each.
+    const above = () => picker.el.setAttribute('data-tooltip-placement', 'top');
+    above();
+
     return {
+        el: picker.el,
         showAbsent(absent) {
             picker.field.update(absent
                 ? { name: 'n/a', muted: true,
                     tooltip: 'The tracker is global — it belongs to no project. Click or Ctrl+P to switch project.' }
                 : { name: currentName(), muted: false, tooltip: FIELD_TOOLTIP });
+            above();
         },
     };
 }
@@ -159,7 +173,7 @@ async function addProject({ eventBus, name = '', onAdded }) {
             submitLabel: 'Add',
             fields: [
                 { name: 'name', label: 'Name', type: 'text', required: true,
-                  placeholder: 'e.g. tables', hint: 'Shown in the bottom bar and in the address: /p/<name>/' },
+                  placeholder: 'e.g. tables', hint: 'Shown in the status bar and in the address: /p/<name>/' },
                 { name: 'bugs', label: 'Bugs folder', type: 'text',
                   placeholder: 'C:\\repos\\tables\\bugs', hint: 'Leave empty for a project with only a backlog.' },
                 { name: 'backlog', label: 'Backlog folder', type: 'text',

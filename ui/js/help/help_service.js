@@ -234,9 +234,9 @@ A missing page moves the later ones up a key. Dashboards have no chip:
 each page lists its own at the top of its left rail (see **Dashboards**). **New Item** opens one
 form for any record: its Type decides the store (Bug, Regression or
 Chore go to the bugs; Epic, Story or Task to the backlog). The Bugs
-page's own **New** button opens the full bug form. **Ctrl/⌘ + K** opens
-the command palette: full-text search across both stores (and the
-tracker) plus every command.
+page's own **New** button opens the full bug form. **Ctrl/⌘ + K** puts
+the caret in the search field at the top: full-text search across both
+stores (and the tracker). **Ctrl/⌘ + F** finds text in the open item.
 
 Settings, Help, "About", your name and the team list are in the menu at
 the top left.
@@ -730,11 +730,12 @@ desktops. On a Mac, ⌘ works wherever Ctrl is listed with ⌘.
 | Action | Key |
 |---|---|
 | Go to the Nth page in the top bar (Bugs, Backlog, Tracker) | **F1 … F3** |
-| Command palette: search every record, run a command | **Ctrl/⌘ + K** |
+| Search every record (the field at the top) | **Ctrl/⌘ + K** |
+| Find text in the open item | **Ctrl/⌘ + F** |
 | Switch project | **Ctrl/⌘ + P** |
 | Go back | **Backspace**, or the mouse's back button |
 | Open this help / close it | **?** |
-| Close the palette, a dialog or the front floating window | **Esc** |
+| Close the search, find bar, a dialog or the front floating window | **Esc** |
 
 ## Tiles and splits
 
@@ -826,7 +827,7 @@ export const TRACKER_OFF_EDITS = {
         ['| **Tracker** | the tracker shared by every project, if one is set up | **F3** |\n', ''],
         ['A missing page moves the later ones up a key.',
          () => `A missing page moves the later ones up a key. ${trackerOffReason()}`],
-        ['across both stores (and the\ntracker) plus every command.', 'across both stores plus every command.'],
+        ['stores (and the tracker). **Ctrl/⌘ + F**', 'stores. **Ctrl/⌘ + F**'],
     ],
     'dashboards': [
         ['page (Bugs, Backlog, Tracker) lists', 'page (Bugs, Backlog) lists'],

@@ -1,8 +1,8 @@
 /**
- * command_palette.js — Ctrl+K, which in BugDesk is GLOBAL FULLTEXT SEARCH.
+ * command_palette.js — the GLOBAL FULLTEXT SEARCH in the top bar. Ctrl+K puts the
+ * caret in its field; the results hang from it as a dropdown.
  *
- *   +------------------------------------------------------+
- *   | (search)  search everything...                        |
+ *   [ (search)  Search <project>...      Ctrl+K ]      <- the top bar's field
  *   +------------------------------------------------------+
  *   | BUG-0042   Importer times out on large files          |
  *   |   comment  ...the timeout only bites over 50MB...     |
@@ -30,7 +30,6 @@
  */
 
 import { taxonomy, MERGED_TRACKER } from './kind_taxonomy.js';
-import { HelpModal } from '@flexdesk/widgets';
 
 const ROOT_ID = 'twm-cmdpal';
 
@@ -38,64 +37,104 @@ const ROOT_ID = 'twm-cmdpal';
  *  that typing a word is one request, short enough to feel like none. */
 const DEBOUNCE_MS = 140;
 
-/* Shown when the box is empty, so the palette never opens blank. Deliberately
- * few: this is a search box, and a list of actions in front of the results
- * pushes down the thing the user came for. */
-const STATIC_COMMANDS = [
-    {
-        command: true,
-        label: 'Keyboard shortcuts',
-        hint: 'Every key binding (?)',
-        icon: 'keyboard',
-        run: () => HelpModal.open('keyboard-shortcuts'),
-    },
-];
-
 export function createCommandPalette({ wm } = {}) {
-    let overlay = null;
+    let field = null;       // the top-bar search field the results hang from
+    let input = null;       // the text input in it
+    let drop = null;        // the results dropdown, while it is open
     let rows = [];          // what is on screen right now
     let active = 0;
+    let moved = false;      // has an arrow key picked a row? Enter means "that one" only then
     let seq = 0;            // request ordinal, so a slow reply cannot win
     let timer = null;
 
-    const isOpen = () => !!overlay;
+    const isOpen = () => !!drop;
 
-    const close = () => {
-        if (!overlay) return;
-        clearTimeout(timer);
-        overlay.remove();
-        overlay = null;
-        rows = [];
+    /** Hang the dropdown from the field: its left edge, below it, wide enough
+     *  to read a snippet, never wider than the window. */
+    const place = () => {
+        if (!drop || !field) return;
+        const r = field.getBoundingClientRect();
+        const width = Math.min(Math.max(r.width, 560), window.innerWidth - 16);
+        drop.style.width = `${width}px`;
+        drop.style.left = `${Math.max(8, Math.min(r.left + r.width / 2 - width / 2, window.innerWidth - width - 8))}px`;
+        drop.style.top = `${r.bottom + 2}px`;
+        drop.style.maxHeight = `${Math.max(160, window.innerHeight - r.bottom - 40)}px`;
     };
 
-    const open = () => {
-        if (overlay) return;
-        overlay = document.createElement('div');
-        overlay.id = ROOT_ID;
-        overlay.className = 'twm-cmdpal-overlay';
-        overlay.innerHTML = _markup();
-        document.body.appendChild(overlay);
+    const onDocumentDown = (e) => {
+        if (drop?.contains(e.target) || field?.contains(e.target)) return;
+        close();
+    };
 
-        const input = overlay.querySelector('.twm-cmdpal__input');
-        overlay.addEventListener('click', (e) => {
-            if (e.target === overlay) { close(); return; }
+    /** Close the results. The text stays where it is typed, so a click away and
+     *  back finds it again; Esc, or picking a result, is what clears it. */
+    const close = () => {
+        if (!drop) return;
+        clearTimeout(timer);
+        drop.remove();
+        drop = null;
+        rows = [];
+        field?.classList.remove('twm-wspicker-field--open');
+        document.removeEventListener('mousedown', onDocumentDown, true);
+        window.removeEventListener('resize', place);
+    };
+
+    const showDrop = () => {
+        if (drop) return;
+        drop = document.createElement('div');
+        drop.id = ROOT_ID;
+        drop.className = 'twm-cmdpal twm-cmdpal--drop';
+        drop.innerHTML = _markup();
+        drop.addEventListener('click', (e) => {
             const row = e.target.closest('[data-idx]');
             if (row) commit(Number(row.dataset.idx));
         });
-        input.addEventListener('input', () => schedule(input.value));
-        input.addEventListener('keydown', onKey);
-        setRows(STATIC_COMMANDS, '');
-        requestAnimationFrame(() => input.focus());
+        document.body.appendChild(drop);
+        field?.classList.add('twm-wspicker-field--open');
+        document.addEventListener('mousedown', onDocumentDown, true);
+        window.addEventListener('resize', place);
+        place();
+        const q = input.value.trim();
+        if (q) run(q); else setRows([], '');
     };
 
-    const toggle = () => (isOpen() ? close() : open());
+    /** Ctrl+K and the field's own focus: put the caret in the search box. */
+    const open = () => {
+        if (!input) return;
+        input.focus();
+        input.select();
+        showDrop();
+    };
 
-    /* ── searching ───────────────────────────────────────────────── */
+    // Ctrl+K again, with the caret already there, leaves the search alone: it
+    // is a way IN, and a toggle would make a double press a way out.
+    const toggle = open;
+
+    /** Esc: close the results, and give the keyboard back to the page. */
+    const dismiss = () => {
+        close();
+        if (input) { input.value = ''; input.blur(); }
+    };
+
+    /** The search field in the top bar. */
+    const attach = (fieldEl, inputEl) => {
+        field = fieldEl;
+        input = inputEl;
+        input.addEventListener('focus', showDrop);
+        input.addEventListener('input', () => { showDrop(); schedule(input.value); });
+        input.addEventListener('keydown', onKey);
+        // The field is wider than the input; a click anywhere in it is a click in it.
+        field.addEventListener('mousedown', (e) => {
+            if (e.target !== input) { e.preventDefault(); input.focus(); }
+        });
+    };
+
+/* ── searching ───────────────────────────────────────────────── */
 
     const schedule = (q) => {
         clearTimeout(timer);
         const query = q.trim();
-        if (!query) { setRows(STATIC_COMMANDS, ''); return; }
+        if (!query) { setRows([], ''); return; }
         timer = setTimeout(() => run(query), DEBOUNCE_MS);
     };
 
@@ -121,11 +160,11 @@ export function createCommandPalette({ wm } = {}) {
                 ask('api'),
                 MERGED_TRACKER ? ask('/t/api').catch(() => null) : null,
             ]);
-            if (mine !== seq || !overlay) return;
+            if (mine !== seq || !drop) return;
             const tickets = (t?.results || []).map((r) => ({ ...r, tracker: true }));
             setRows([...(j.results || []), ...tickets], query, (j.count || 0) + (t?.count || 0));
         } catch (err) {
-            if (mine !== seq || !overlay) return;
+            if (mine !== seq || !drop) return;
             setRows([], query);
             setStatus(`Search failed: ${err?.message || err}`);
         }
@@ -134,14 +173,15 @@ export function createCommandPalette({ wm } = {}) {
     /* ── rendering ───────────────────────────────────────────────── */
 
     const setStatus = (text) => {
-        const el = overlay?.querySelector('[data-role="status"]');
+        const el = drop?.querySelector('[data-role="status"]');
         if (el) el.textContent = text || '';
     };
 
     const setRows = (next, query, total = null) => {
         rows = next;
         active = 0;
-        const list = overlay?.querySelector('[data-role="list"]');
+        moved = false;
+        const list = drop?.querySelector('[data-role="list"]');
         if (!list) return;
 
         if (!rows.length) {
@@ -160,74 +200,82 @@ export function createCommandPalette({ wm } = {}) {
     };
 
     const paint = () => {
-        const els = overlay?.querySelectorAll('[data-idx]') || [];
-        els.forEach((el, i) => el.classList.toggle('twm-cmdpal__item--active', i === active));
-        els[active]?.scrollIntoView({ block: 'nearest' });
+        const els = drop?.querySelectorAll('[data-idx]') || [];
+        els.forEach((el, i) => el.classList.toggle('twm-cmdpal__item--active', moved && i === active));
+        if (moved) els[active]?.scrollIntoView({ block: 'nearest' });
     };
 
     const commit = (idx) => {
         const row = rows[idx];
         if (!row) return;
-        close();
+        dismiss();
         if (row.command) {
             try { row.run(); } catch (err) { console.error('[palette] command failed', err); }
             return;
         }
-        // A bug opens as a `ticket`, a backlog record as an `item`. As a TAB in
-        // the main tile rather than over it: you searched from somewhere, and
-        // getting back there should be one click, not a re-navigation.
-        const kind = row.tracker ? 'tracker-item' : row.store === 'backlog' ? 'item' : 'ticket';
-        const props = row.store === 'backlog'
-            ? { id: String(row.id), label: `${row.ref} - ${row.title}` }
-            : { id: `#${row.id}`, label: `#${row.id} - ${row.title}` };
+        const { kind, props } = resultTarget(row);
         wm?.navigate?.(kind, props, { dest: 'main', newTab: true });
     };
 
+    /** Enter with nothing picked: every match, as a page. */
+    const showAll = () => {
+        const q = input?.value.trim();
+        if (!q) return;
+        dismiss();
+        wm?.navigate?.('search-results', { q, label: `Search: ${q}` }, { dest: 'main', newTab: true });
+    };
+
     const onKey = (e) => {
-        if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+        if (e.key === 'Escape') { e.preventDefault(); dismiss(); return; }
         if (e.key === 'ArrowDown') {
             e.preventDefault();
-            active = Math.min(active + 1, rows.length - 1);
+            active = moved ? Math.min(active + 1, rows.length - 1) : 0;
+            moved = rows.length > 0;
             paint();
             return;
         }
         if (e.key === 'ArrowUp') {
             e.preventDefault();
             active = Math.max(active - 1, 0);
+            moved = rows.length > 0;
             paint();
             return;
         }
-        if (e.key === 'Enter') { e.preventDefault(); commit(active); }
+        if (e.key === 'Enter') { e.preventDefault(); if (moved) commit(active); else showAll(); }
     };
 
-    return { open, close, toggle, isOpen };
+    // `close` is what FlexDesk's keymap calls on Esc while `isOpen()`.
+    return { open, close: dismiss, toggle, isOpen, attach };
 }
 
 /* ── markup ──────────────────────────────────────────────────────── */
 
 function _markup() {
     return `
-        <div class="twm-cmdpal" role="dialog" aria-label="Search">
-            <div class="twm-cmdpal__inputrow">
-                <span class="material-symbols-outlined twm-cmdpal__glyph">search</span>
-                <input type="text" class="twm-cmdpal__input" autocomplete="off"
-                       placeholder="Search everything - or #42, #STORY-7 for one record" />
-            </div>
-            <div class="twm-cmdpal__list" data-role="list" role="listbox"></div>
-            <div class="twm-cmdpal__footer">
-                <span data-role="status"></span>
-                <span class="twm-cmdpal__keys">
-                    <span><kbd>Up</kbd><kbd>Down</kbd> navigate</span>
-                    <span><kbd>Enter</kbd> open</span>
-                    <span><kbd>Esc</kbd> close</span>
-                </span>
-            </div>
+        <div class="twm-cmdpal__list" data-role="list" role="listbox" aria-label="Search results"></div>
+        <div class="twm-cmdpal__footer">
+            <span data-role="status"></span>
+            <span class="twm-cmdpal__keys">
+                <span><kbd>Up</kbd><kbd>Down</kbd> pick one</span>
+                <span><kbd>Enter</kbd> all results</span>
+                <span><kbd>Esc</kbd> close</span>
+            </span>
         </div>`;
+}
+
+/** The page and props a search hit opens as. A bug is a `ticket`, a backlog
+ *  record an `item`, a tracker ticket a `tracker-item`. */
+export function resultTarget(r) {
+    const kind = r.tracker ? 'tracker-item' : r.store === 'backlog' ? 'item' : 'ticket';
+    const props = r.store === 'backlog'
+        ? { id: String(r.id), label: `${r.ref} - ${r.title}` }
+        : { id: `#${r.id}`, label: `#${r.id} - ${r.title}` };
+    return { kind, props };
 }
 
 /** Where a hit matched, as a word. It is WHY the row is in the list, and
  *  without it two results with similar titles are indistinguishable. */
-const WHERE_LABEL = {
+export const WHERE_LABEL = {
     reference: 'reference',
     title: 'title',
     description: 'description',

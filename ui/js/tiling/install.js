@@ -22,6 +22,9 @@
 
 import { createCommandPalette } from './command_palette.js';
 import { installProjectPicker } from './project_switcher.js';
+import { installFindInItem } from './find_in_item.js';
+import { installNavAids } from './nav_aids.js';
+import { createSearchResultsContent } from './search_results.js';
 import { installHistoryBack } from './history_nav.js';
 import { taxonomy, activeTopNavKind, migrateLayout, HOME_KIND, LANDING_SECTION, MERGED_TRACKER } from './kind_taxonomy.js';
 import { appName, trackerOffReason } from '../core/app_identity.js';
@@ -156,7 +159,7 @@ export async function installTilingShell({ eventBus, logger } = {}) {
     // Order is the override order. Tracker last: in tracker mode it
     // deliberately re-points `home` at the Tracker home.
     const content = createContentRegistry({
-        ...settingsContent, ...ticketDeskContent, ...backlogContent, ...dashboardsContent, ...trackerContent,
+        ...settingsContent, ...createSearchResultsContent({ eventBus }), ...ticketDeskContent, ...backlogContent, ...dashboardsContent, ...trackerContent,
     });
 
     // The host port (see @flexdesk/host's createPywebviewHost doc comment —
@@ -284,12 +287,15 @@ export async function installTilingShell({ eventBus, logger } = {}) {
     // The browser's Back gesture walks up exactly like Backspace does,
     // instead of abandoning the app and its tile layout.
     installHistoryBack({ wm });
+    // Ctrl+F: find in the open item (the other half of search; Ctrl+K is the
+    // global one, in the top bar).
+    installFindInItem({ wm });
 
     // 6. Wire the top-bar panel toggles to the WM (nothing else drives them
     //    any more — the legacy panel state machines are gone), then add the
-    //    palette button and the desktop bar.
+    //    search field and the desktop bar.
     _rewirePanelToggles(wm);
-    _installPaletteButton(palette);
+    _installSearchBar(palette, wm, eventBus);
     _installTopBarResponsive();
     // Desktops (views) feature: install the bottom-bar desktop chip strip
     // with its add / switch / rename / delete controls. BugDesk boots with
@@ -297,6 +303,7 @@ export async function installTilingShell({ eventBus, logger } = {}) {
     // add and switch between multiple desktops again.
     _installDesktopBar(wm);
     _installUserChip(wm, eventBus);
+    _installProjectBar(eventBus);
     // C31. FlexDesk's content zoom, in the bottom bar. It scales tile bodies and
     // window content under `wmHost` and nothing a window is dragged across, which
     // is what keeps the snapping above working at any zoom — see FlexDesk's
@@ -324,7 +331,6 @@ export async function installTilingShell({ eventBus, logger } = {}) {
     // lead to the SAME mask page — mode decides whether the entered data
     // creates a ticket or searches for one.
     _installTicketActions(wm, trackerMode);
-    _installProjectBar(eventBus);
 
     _syncPanelToggleButtons(wm);
     _syncDesktopBar(wm);
@@ -401,7 +407,8 @@ export async function installTilingShell({ eventBus, logger } = {}) {
     // Every scrollable element gets FlexDesk's thin overlay scrollbar, which
     // shows on hover or while scrolling and fades away, instead of the
     // browser's own. See auto_scrollbars.js.
-    installAutoScrollbars(document.body);
+    installAutoScrollbars(document.body, { exclude: _scrollsUnderFlyout });
+    _hideScrollbarsOnFlyout();
 
     // Toasts and the bell. FlexDesk's NotificationCenter shows every
     // `toast:show` on the bus — BugDesk emitted them long before anything drew
@@ -529,14 +536,155 @@ function _syncProjectChip(topNavKind) {
     _projectPicker?.showAbsent(MERGED_TRACKER && topNavKind === 'tracker');
 }
 
-/** The project field and switcher (project_switcher.js). Project pages only:
- *  standalone TicketDesk has no project to switch, and there Ctrl+P does what
- *  the browser does. */
+/* The flyouts that hang over the page: the project switcher and the search
+ * results. FlexDesk's scrollbars are drawn on one layer ABOVE EVERYTHING and
+ * only hide themselves when a flyout covers three sample points of the bar, so
+ * the bar of the tile or rail behind a flyout can still show through on top of
+ * it — and does, for the second after the pointer moves from that tile onto the
+ * flyout. While a flyout is open only its own scrollers get a bar, and the ones
+ * already showing go at once. */
+const FLYOUTS = '.twm-wspicker, .twm-cmdpal--drop';
+
+function _scrollsUnderFlyout(el) {
+    const fly = document.querySelector(FLYOUTS);
+    return !!fly && !fly.contains(el);
+}
+
+function _hideScrollbarsOnFlyout() {
+    new MutationObserver((mutations) => {
+        const opened = mutations.some((m) => [...m.addedNodes].some((n) => n.nodeType === 1 && n.matches?.(FLYOUTS)));
+        if (!opened) return;
+        for (const bar of document.querySelectorAll('.twm-autoscroll-bar--on')) {
+            if (!bar.closest(FLYOUTS)) bar.classList.remove('twm-autoscroll-bar--on');
+        }
+    }).observe(document.body, { childList: true });
+}
+
+/** The project field and switcher (project_switcher.js), in the status bar
+ *  beside who you are. Project pages only: standalone TicketDesk has no project
+ *  to switch, and there Ctrl+P does what the browser does. */
 let _projectPicker = null;
 function _installProjectBar(eventBus) {
+    if ((window.__BUGDESK_CONFIG__ || {}).store?.kind !== 'project' || _projectPicker) return;
+    const user = document.getElementById('twm-user-chip');
+    const host = user?.parentElement ?? document.querySelector('.global-bottom-bar .bar-left');
+    if (!host) return;
+    _projectPicker = installProjectPicker(host, { eventBus: eventBus ?? window.__bugdesk?.eventBus });
+    // Mounted at the end of the host; the chip belongs right after the user chip.
+    host.insertBefore(_projectPicker.el, user ? user.nextSibling : host.firstChild);
+}
+
+/**
+ * Global search, CENTRED in the top bar: a real text field. Type and the results
+ * hang from it (command_palette.js); Ctrl+K puts the caret in it from anywhere.
+ * It searches the stores of the project this window is on.
+ *
+ * Its width is whatever the bar can spare: the room between the top-nav chips
+ * and the buttons on the right, measured, so it narrows before it overlaps
+ * either, drops the key hint when tight, and steps aside when there is no room
+ * at all — Ctrl+K still reaches it then, as long as there is room to show it.
+ */
+function _installSearchBar(palette, wm, eventBus) {
     const bar = document.querySelector('.global-top-bar');
-    if ((window.__BUGDESK_CONFIG__ || {}).store?.kind !== 'project' || !bar || _projectPicker) return;
-    _projectPicker = installProjectPicker(bar, { eventBus: eventBus ?? window.__bugdesk?.eventBus });
+    if (!bar || document.getElementById('twm-search-field')) return;
+    const cfg = window.__BUGDESK_CONFIG__ || {};
+    const project = cfg.store?.kind === 'project' ? String(cfg.store.name || '') : '';
+
+    const field = document.createElement('div');
+    field.id = 'twm-search-field';
+    field.className = 'twm-wspicker-field twm-wspicker-field--centered bd-search-field has-tooltip';
+    field.dataset.tooltipPlacement = 'bottom';
+    field.dataset.tooltip = project
+        ? `Search ${project} — bugs, backlog and comments (Ctrl+K)`
+        : 'Search — bugs, backlog and comments (Ctrl+K)';
+    const icon = document.createElement('span');
+    icon.className = 'material-symbols-outlined twm-wspicker-field__icon';
+    icon.textContent = 'search';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'bd-search-field__input';
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.placeholder = project ? `Search ${project}…` : 'Search…';
+    input.setAttribute('aria-label', project ? `Search ${project}` : 'Search');
+    const key = document.createElement('kbd');
+    key.className = 'twm-wspicker-field__key';
+    key.textContent = 'Ctrl+K';
+    field.append(icon, input, key);
+    bar.appendChild(field);
+    palette.attach(field, input);
+    // Back, forward and up, hung off the field's left edge.
+    const aids = installNavAids({ wm, eventBus, taxonomy });
+    aids.el.style.position = 'absolute';
+    bar.appendChild(aids.el);
+
+    const place = () => {
+        const b = bar.getBoundingClientRect();
+        const mid = b.left + b.width / 2;
+        // Everything the field must not cover: the brand and the chips on the
+        // left, the buttons on the right.
+        const lefts = [...bar.querySelectorAll('.bar-left > *, .twm-top-nav__btn')]
+            .map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0);
+        const rights = [...bar.querySelectorAll('.bar-right > *')]
+            .map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0);
+        const leftEdge = Math.max(b.left, ...lefts.map((r) => r.right));
+        const rightEdge = Math.min(b.right, ...rights.map((r) => r.left));
+        // The aids sit left of the field, so the left side needs their width too.
+        aids.el.style.display = '';   // measure it shown
+        const aidsW = aids.el.offsetWidth + 6;
+        const centred = Math.min(440, 2 * Math.min(mid - leftEdge - aidsW - 8, rightEdge - mid) - 24);
+        const setAids = (left) => {
+            aids.el.style.left = `${left - b.left}px`;
+            aids.el.style.top = `${(b.height - aids.el.offsetHeight) / 2}px`;
+        };
+        let width = centred;
+        if (centred >= 120) {
+            // Room to keep the field in the middle, the aids hanging off its left.
+            field.style.left = '';
+            field.style.transform = '';
+            setAids(mid - width / 2 - aidsW);
+            aids.el.style.display = '';
+        } else {
+            // Too narrow for the middle: the aids start after the chips and the
+            // field takes what is left of the bar, off-centre.
+            const fieldLeft = leftEdge + 8 + aidsW;
+            width = Math.min(440, rightEdge - fieldLeft - 12);
+            if (width >= 120) {
+                field.style.left = `${fieldLeft - b.left}px`;
+                field.style.transform = 'translateY(-50%)';   // off-centre: keep only the vertical half of the centring
+                setAids(leftEdge + 8);
+            }
+            aids.el.style.display = width >= 120 || rightEdge - leftEdge >= aidsW + 16 ? '' : 'none';
+            if (width < 120) setAids(leftEdge + 8);
+        }
+        field.classList.toggle('twm-wspicker-field--hidden', width < 120);
+        field.classList.toggle('twm-wspicker-field--tight', width < 230);
+        field.style.width = `${Math.max(120, width)}px`;
+        // Trust the layout, not the arithmetic: whatever the neighbours did since
+        // they were measured, a field that would sit on one of them steps aside.
+        if (width >= 120) {
+            const f = field.getBoundingClientRect();
+            if (f.right > rightEdge - 4 || f.left < leftEdge) field.classList.add('twm-wspicker-field--hidden');
+        }
+    };
+    place();
+    document.fonts?.ready?.then(place).catch(() => {});
+    // The bar's own width is not the only thing that moves the room: the New Item
+    // button arrives after this is installed, the brand and the chip labels give
+    // way as the window narrows, and the window controls are added by the
+    // chrome. So every neighbour is watched, and a change in any of them places
+    // the field again — once per frame.
+    let frame = 0;
+    const again = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(place); };
+    try {
+        const sizes = new ResizeObserver(again);
+        const watch = () => {
+            sizes.disconnect();
+            for (const el of [bar, ...bar.querySelectorAll('.bar-left, .bar-left > *, .twm-top-nav__btn, .bar-right, .bar-right > *')]) sizes.observe(el);
+        };
+        watch();
+        new MutationObserver(() => { watch(); again(); }).observe(bar, { childList: true, subtree: true });
+    } catch { window.addEventListener('resize', place); }
 }
 
 /** Stand-ins for the tracker's page kinds on a page where the tracker is off. */
@@ -601,8 +749,8 @@ function _installTicketActions(wm, trackerMode = false) {
     const wrap = document.createElement('div');
     wrap.className = 'td-topbar-actions';
     // On a PROJECT page the project field, centred in the bar, takes Search's
-    // place (see _installProjectBar); search lives on Ctrl+K, which covers every
-    // store the page shows. Standalone TicketDesk has no project to name and
+    // place; search is the field centred in the top bar (_installSearchBar), which
+    // covers every store the page shows. Standalone TicketDesk has no project to name and
     // keeps its Search button.
     const isProject = (window.__BUGDESK_CONFIG__ || {}).store?.kind === 'project';
     wrap.innerHTML = `
@@ -824,30 +972,12 @@ function _syncPanelToggleButtons(wm) {
     }
 }
 
-/** The palette button, after the panel toggles (the rightmost app control,
- *  before the window controls), as in EcoSim and EcoAgent. */
-function _installPaletteButton(palette) {
-    const host = document.getElementById('bugdesk-palette-button');
-    if (!host) return;
-    if (host.querySelector('#twm-palette-btn')) return;
-    const btn = document.createElement('button');
-    btn.id = 'twm-palette-btn';
-    btn.className = 'panel-toggle-btn has-tooltip';
-    btn.dataset.tooltip = 'Command palette (Ctrl+K)';
-    btn.dataset.tooltipPlacement = 'bottom';
-    btn.setAttribute('aria-label', 'Open command palette');
-    btn.innerHTML = '<span class="material-symbols-outlined">menu_open</span>';
-    btn.addEventListener('click', () => palette.toggle());
-    host.insertBefore(btn, host.firstChild);
-}
-
 /**
  * Collapse low-priority top-bar chrome when the window is too narrow for
  * everything to fit. The top bar is `justify-content: space-between` with an
  * empty center, so the content fits iff (left section + center + right section)
  * width ≤ the bar's width. When it doesn't, drop items in priority order:
- *   1. the command-palette button (#twm-palette-btn) — still reachable via Ctrl+K
- *   2. the brand (.ecoagent-brand) — purely decorative
+ *   1. the brand (.ecoagent-brand) — purely decorative
  * Driven by a ResizeObserver on the bar so it reacts live to window resizing.
  */
 function _installTopBarResponsive() {
@@ -858,8 +988,7 @@ function _installTopBarResponsive() {
     const barRight = topBar.querySelector('.bar-right');
     if (!barLeft || !barRight) return;
 
-    // Re-query the collapsible targets on each pass: the palette button is
-    // inserted just before this runs, and the brand lives in the shell markup.
+    // Re-query the collapsible target on each pass; the brand lives in the shell markup.
     const overflows = () => {
         const need = barLeft.scrollWidth
             + (barCenter ? barCenter.scrollWidth : 0)
@@ -868,19 +997,13 @@ function _installTopBarResponsive() {
     };
 
     const apply = () => {
-        const paletteBtn = topBar.querySelector('#twm-palette-btn');
         const brand = topBar.querySelector('.ecoagent-brand');
-        // Reveal both first so the measurement reflects the full natural width,
-        // then hide in priority order until the bar fits. Reading scrollWidth
+        // Reveal it first so the measurement reflects the full natural width,
+        // then hide it if the bar still does not fit. Reading scrollWidth
         // after each style change forces a synchronous reflow, so the next
         // measurement already accounts for the item we just hid.
-        if (paletteBtn) paletteBtn.style.display = '';
         if (brand) brand.style.display = '';
         if (!overflows()) return;
-        if (paletteBtn) {
-            paletteBtn.style.display = 'none';
-            if (!overflows()) return;
-        }
         if (brand) brand.style.display = 'none';
     };
 

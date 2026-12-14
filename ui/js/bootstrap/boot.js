@@ -63,7 +63,7 @@ export function bootBugDesk({ enableConsoleLogging = false } = {}) {
  * The top bar, the same as EcoSim's and EcoAgent's: at the left the menu
  * (FlexDesk's menu bar drawn as a hamburger, which the tiling shell paints
  * into #bugdesk-menu-bar) and the brand; page shortcuts in the centre; at the
- * right BugDesk's actions, the panel toggles, the palette button, and on a
+ * right BugDesk's actions, the panel toggles, and on a
  * frameless window FlexDesk's window controls at the edge.
  */
 function buildTopBar() {
@@ -88,7 +88,6 @@ function buildTopBar() {
                     <span class="material-symbols-outlined">dock_to_left</span>
                 </button>
             </div>
-            <span id="bugdesk-palette-button"></span>
         </div>`;
     document.body.appendChild(bar);
     // No F1 binding, and no "F1" hint on Help Topics. The entry used to advertise

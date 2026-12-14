@@ -542,6 +542,29 @@
 }
 .twm-user-chip .material-symbols-outlined { font-size: 13px; }
 
+/* The project switcher's field, in the status bar beside the user chip: FlexDesk's
+   workspace-picker field, shrunk to chip size. */
+.twm-wspicker-field.bd-project-field {
+    width: auto;
+    max-width: 220px;
+    height: 18px;
+    padding: 0 7px;
+    margin-right: 6px;
+    gap: 4px;
+    font-size: 10.5px;
+    border-radius: 0;
+}
+.bd-project-field .twm-wspicker-field__icon.material-symbols-outlined { font-size: 13px; }
+.bd-project-field .twm-wspicker-field__name { font-weight: inherit; letter-spacing: 0; }
+
+/* The switcher's flyout: square corners, and never taller than the window leaves
+   room for — its list scrolls inside it. */
+.twm-wspicker {
+    border-radius: 0;
+    max-height: min(60vh, 420px);
+}
+.twm-wspicker__scroll { overflow-y: auto; }
+
 /* `[hidden]` carries only the UA stylesheet's `display: none`, which any class
    rule with its own `display` beats — and both of these are grids. Without
    this, a row marked hidden stays on screen. select_field.js's setRowVisible
