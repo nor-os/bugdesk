@@ -16,6 +16,7 @@
 
 import { setHelpProvider } from '@flexdesk/widgets';
 import { storeHas, trackerOffReason } from '../core/app_identity.js';
+import { pageConfig } from '../core/page_config.js';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Simple Markdown Parser
@@ -30,14 +31,34 @@ import { storeHas, trackerOffReason } from '../core/app_identity.js';
  * @param {string} markdown - Markdown source
  * @returns {string} HTML output
  */
+/** Text made safe inside a double- or single-quoted attribute. */
+const attr = (s) => String(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+/**
+ * A link or image target fit for an attribute: http(s), mailto or a relative
+ * address (`#topic`, `/path`, `file.png`) as written, quotes escaped so it
+ * cannot leave the attribute; any other scheme (`javascript:`, `data:`) is
+ * dropped for `#`. The scheme is read the way a browser reads it, with the
+ * whitespace and control characters it ignores taken out.
+ */
+function safeUrl(url) {
+    const probe = [...String(url)].filter((c) => c.charCodeAt(0) > 0x20 && c.charCodeAt(0) !== 0x7f).join('');
+    const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(probe);
+    if (scheme && !/^(https?|mailto)$/i.test(scheme[1])) return '#';
+    return attr(String(url).trim());
+}
+
 function parseMarkdown(markdown) {
     if (!markdown) return '';
 
     let html = markdown.replace(/\r\n/g, '\n');
 
-    // Escape HTML entities (but preserve our markdown)
+    // Escape HTML entities (but preserve our markdown). A decimal character
+    // reference is kept as one: it is how text from outside the help (a type's
+    // label, `projectTypesSection`) reaches the page with no character the
+    // rules below would read as markup.
     html = html
-        .replace(/&/g, '&amp;')
+        .replace(/&(?!#\d{1,7};)/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
 
@@ -110,10 +131,10 @@ function parseMarkdown(markdown) {
     html = html.replace(/_([^_]+)_/g, '<em>$1</em>');
 
     // Links [text](url)
-    html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (m, text, url) => `<a href="${safeUrl(url)}" target="_blank" rel="noopener">${text}</a>`);
 
     // Images ![alt](url)
-    html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1" class="help-image">');
+    html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (m, alt, url) => `<img src="${safeUrl(url)}" alt="${attr(alt)}" class="help-image">`);
 
     // Blockquotes
     html = html.replace(/^&gt;\s+(.+)$/gm, '<blockquote>$1</blockquote>');
@@ -233,7 +254,8 @@ The chips in the top bar are the pages of the project, in this order:
 A missing page moves the later ones up a key. Dashboards have no chip:
 each page lists its own at the top of its left rail (see **Dashboards**). **New Item** opens one
 form for any record: its Type decides the store (Bug, Regression or
-Chore go to the bugs; Epic, Story or Task to the backlog). The Bugs
+Chore go to the bugs; Epic, Story or Task to the backlog; a type of
+the project's own goes to its store, see **Record types**). The Bugs
 page's own **New** button opens the full bug form. **Ctrl/⌘ + K** puts
 the caret in the search field at the top: full-text search across both
 stores (and the tracker). **Ctrl/⌘ + F** finds text in the open item.
@@ -308,6 +330,15 @@ asks too; **Reopen** clears it. Backlog items are asked when they are
 dropped (Won't fix first), not when they are done. A type that hides
 Resolution in **Settings › Record types** is not asked.
 
+Which resolutions are offered belongs to the status a record moves
+into. Under **How a record ends** in **Settings › Record types**, each
+finished status of a type asks for any resolution, only some of them,
+or none, and says which to preselect; the same place adds a project's
+own resolutions (Answered, Obsolete …) beside the six. The Resolution
+field on a record's page offers what its current status allows, and
+still shows a value from before the list changed rather than dropping
+it. The filter editor offers every resolution of the store.
+
 ## Mark as duplicate
 
 **Mark as duplicate and close** picks the bug or item this one
@@ -329,6 +360,12 @@ such as "Blocked", sit beside the moves. Mark as duplicate is one of
 every type's actions there, built from those steps, so a project can
 rename it, change what it does or remove it. A removed one stays
 removed.
+
+A type of the project's own is listed there beside the built-in ones.
+Until its moves are changed, it moves along its own statuses: on to
+the next one, back to the one before, and into each finished one (Drop
+for the one that holds the dropped role); a finished record reopens.
+Its flows can set and check its own fields.
 
 ## The Bugs home
 
@@ -489,7 +526,9 @@ remove, move and resize tiles, and configure each one:
 - **Sum** or **average** per value, or a **histogram**, over a number
   field such as points.
 - **Created and finished per week** over a date range, or a
-  **burndown**.
+  **burndown** of all records, one phase, or one record and everything
+  under it: an epic, a project, or a record of a type of the project's
+  own that holds others, such as a Decision with tasks under it.
 - **KPI**: a single count, sum or average.
 - **List** (**Add list**): the records themselves, open ones only unless
   you say otherwise, in target-date order (the most late first) or by
@@ -732,6 +771,103 @@ assigned to. The right panel shows who is on what.
 `,
     },
 
+    // EPIC-0063, STORY-0068. What a record type is, and how a type of the
+    // project's own shows up wherever a built-in one does. The types THIS
+    // project has are added below the text when the page is drawn (see
+    // `projectTypesSection`), from the table the bridge sent.
+    'record-types': {
+        title: 'Record types',
+        category: 'records',
+        keywords: ['type', 'types', 'record type', 'custom type', 'question', 'incident', 'decision',
+                   'status', 'statuses', 'lifecycle', 'role', 'category', 'resolution', 'prefix',
+                   'retire', 'retired', 'icon', 'colour', 'color', 'retype', 'convert'],
+        markdown: `# Record types
+
+Every record has a **type**. Out of the box the bugs have Bug,
+Regression and Chore, and the backlog has Epic, Story and Task (and
+Project above epics, in a tracker). A project can add **types of its
+own** in **Settings › Record types**: a Question, an Incident, a
+Decision. A new type is blank, or a copy of a type the store has
+already, and it gets a label, an icon, a colour, the types it may sit
+under, a prefix for its files (\`Q-0012.md\`) and its own lifecycle.
+
+## Statuses, categories and roles
+
+A type's **lifecycle** is its statuses in order. Each status has a
+**category**, which is what decides whether a record is still open:
+
+| Category | Means |
+|---|---|
+| **Active** | somebody can work on it |
+| **Waiting** | it waits on someone or something else |
+| **Finished** | it is done with; the open views leave it out |
+
+A status may also play a **role**, which is how the moves and the
+agent find it whatever it is called: **start** (where a new record
+begins), **ready** (refined), **work** (being worked on), **review**,
+**done** and **dropped**. A finished status says which **resolutions**
+it asks for (see **Bugs and their lifecycle**).
+
+## Where a type of the project's own shows
+
+Everywhere a built-in type does:
+
+- **New Item** offers it in its store's group of the Type select, and
+  asks for the fields its settings give it: its own fields, the
+  built-in ones it does not hide, and a Parent when a type it may sit
+  under is filed here.
+- The lists, the board and the pickers draw it with its icon and
+  colour, and its statuses as pills that look like the role (or the
+  category) they play.
+- The **Type** and **Status** filters offer it and its statuses, so a
+  view, an alert rule or a dashboard tile can count, list or chart it.
+- The top bar's search finds it and shows its type, and a tab of one
+  of its records reopens like any other.
+
+## Changing a record's type
+
+A record can be given another type on its page, or **converted** to a
+type of the other store, the project's own types included. Its status
+goes where it means the same: the status that plays the same role (a
+Question being answered becomes an in-progress Story), else one of the
+same category (waiting, or finished). When nothing matches, BugDesk
+asks which status it takes. No value is lost: the fields the new type
+does not have stay in the file, shown as *not in the schema*, and come
+back if the type does; a converted record lists them in its first
+comment. A file named by its type's prefix is renamed with it.
+
+## Retiring a type
+
+A type that has records cannot be deleted, only **retired**. A retired
+type files nothing new, but its records still open, read and edit as
+before, a saved tab of one still opens, and the filters and tiles still
+list it, marked *(retired)*, so a view saved on it keeps working.
+**Restore** brings it back.
+
+## Changing a built-in type
+
+The built-in types can be changed in the same place. Chore can be
+called Maintenance, given an icon and a colour, or retired (never
+deleted). Each of its statuses can be renamed, given another role or
+none, or **removed** from the type, so a Chore can skip Testing. A
+status keeps its name and what it counts as. A status that records
+still hold cannot be removed: Settings says how many hold it. The
+moves follow the roles, so a type with no review has nothing to hand
+to testing, and a type that removes nothing reads as it always did.
+
+## For the agent
+
+The types live in \`.bugdesk/project.json\` under \`schema\`; with the
+bridge running, \`GET /api/project/schema\` answers the whole table. A
+record's file is named by its type's prefix. The \`/bugs\` and
+\`/backlog\` skills file, claim and hand back a record of any type by
+the roles of its statuses: it starts at its *start* status, is claimed
+into its *work* status and handed back to its *review* status, and is
+closed only with a resolution that status allows. They never file a
+record of a retired type.
+`,
+    },
+
     'keyboard-shortcuts': {
         title: 'Keyboard shortcuts',
         category: 'reference',
@@ -861,9 +997,54 @@ export const TRACKER_OFF_EDITS = {
     ],
 };
 
+/* ── the types THIS project has (STORY-0068) ─────────────────────────────
+ *
+ * The Record types topic says what a type is; what types a project HAS is the
+ * project's own, so the topic ends with them, read from the record-type table
+ * the bridge sent with this copy's config (`schema.recordTypes`,
+ * server/RecordTypes.cs) — the built-in types and the project's own, in the
+ * table's order, each with its store, its prefix and its lifecycle. Only the
+ * stores the page has. Read at call time like the Tracker edits above, for the
+ * same reason; a page with no table (an older bridge) adds nothing.
+ */
+// A label is the project's text, not the help's: every character the help's
+// markdown or HTML would read as markup (links, images, emphasis, code, a
+// table's `|`, quotes, angle brackets, `&` itself) goes in as a decimal
+// character reference, which parseMarkdown keeps as one — so a label shows as
+// written and can never become a link, an attribute or a tag.
+const cell = (s) => String(s ?? '').replace(/[\r\n]+/g, ' ')
+    .replace(/[&<>"'`*_[\]()!|\\{}#~=]/g, (c) => `&#${c.charCodeAt(0)};`);
+
+export function projectTypesSection(cfg = pageConfig()) {
+    const table = cfg?.schema?.recordTypes;
+    if (!table || typeof table !== 'object') return '';
+    const rows = [];
+    for (const [store, word] of [['bugs', 'Bugs'], ['backlog', 'Backlog']]) {
+        if (!storeHas(store)) continue;
+        for (const t of Array.isArray(table[store]) ? table[store] : []) {
+            if (!t?.name) continue;
+            const marks = [t.custom && 'the project\'s own', t.retired && 'retired'].filter(Boolean);
+            const name = `**${cell(t.label || t.name)}**${marks.length ? ` (${marks.join(', ')})` : ''}`;
+            const life = (Array.isArray(t.statuses) ? t.statuses : []).map((s) => cell(s.label || s.name)).join(' → ');
+            rows.push(`| ${name} | ${word} | \`${cell(t.prefix || '')}-\` | ${life} |`);
+        }
+    }
+    if (!rows.length) return '';
+    return `\n## The types in this project\n\n| Type | Store | Files | Lifecycle |\n|---|---|---|---|\n${rows.join('\n')}\n`;
+}
+
 let _shown = null, _shownFor = null;
-/** The topics this page offers: all of them, or without the Tracker when it is off. */
+/** The topics this page offers: all of them, or without the Tracker when it is
+ *  off; and the Record types topic with the types this project has. */
 function shownTopics() {
+    const topics = trackerTopics();
+    const own = projectTypesSection();
+    if (!own || !topics['record-types']) return topics;
+    return { ...topics, 'record-types': { ...topics['record-types'], markdown: topics['record-types'].markdown + own } };
+}
+
+/** The topics, without the Tracker when it is off. */
+function trackerTopics() {
     const reason = trackerOffReason();
     if (!reason) return HELP_TOPICS;
     const key = `${reason}|${storeHas('bugs')}|${storeHas('backlog')}`;

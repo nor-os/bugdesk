@@ -187,35 +187,137 @@ class ProjectConfig
     public RecordSchema.Schema Schema() => RecordSchema.Parse(Read()?["schema"]);
 
     /// <summary>
-    /// Replace the schema. The caller has already validated it with
-    /// <see cref="RecordSchema.Parse"/>; what is written is the parsed form, so a
-    /// key the editor does not know about never round-trips into the file.
+    /// Replace the schema and, when <paramref name="resolutions"/> is given, the
+    /// resolution catalogue beside it (STORY-0064) — and, when
+    /// <paramref name="numbering"/> is given, the numbering, which a new type's
+    /// prefix is part of (STORY-0067) — in ONE write: a status may name a
+    /// resolution the same save adds, and a type must never exist for a moment
+    /// without the prefix it was created with. The caller has already validated
+    /// all of it (<see cref="RecordSchema.Parse"/>, <see cref="global::RecordTypes.Build"/>,
+    /// <see cref="global::Numbering.Clashes"/>); what is written is the schema's
+    /// parsed form, so a key the editor does not know about never round-trips
+    /// into the file. Returns why nothing was written — a project.json that does
+    /// not parse is never written over — or null.
+    /// <para>
+    /// A store in <paramref name="keepSchema"/> (one the save did not name) is
+    /// written back as the file has it, and so is its catalogue when it is in
+    /// <paramref name="keepResolutions"/>: a page that shows one store must not
+    /// normalise, or drop the hand edits of, a store it cannot even show.
+    /// </para>
     /// </summary>
-    public RecordSchema.Schema SetSchema(RecordSchema.Schema schema)
+    public string? SetSchema(RecordSchema.Schema schema, JsonNode? resolutions = null, Numbering? numbering = null,
+                             IReadOnlyCollection<string>? keepSchema = null, IReadOnlyCollection<string>? keepResolutions = null)
     {
         lock (_gate)
         {
-            var doc = Read() ?? new JsonObject();
-            doc["schema"] = schema.ToJson();
+            if (!TryReadStrict(out var doc, out var why)) return why;
+            doc ??= new JsonObject();
+            var hadSchema = doc["schema"] as JsonObject;
+            var hadResolutions = doc["resolutions"] as JsonObject;
+            var schemaJson = schema.ToJson();
+            if (hadSchema is not null && keepSchema is not null)
+                foreach (var store in keepSchema)
+                    if (hadSchema[store] is { } raw) schemaJson[store] = raw.DeepClone();
+            doc["schema"] = schemaJson;
+            if (numbering is not null) doc["numbering"] = numbering.ToJson();
+            if (resolutions is not null)
+            {
+                // Each entry as `{name, label}` and nothing else; a store with no
+                // entries of its own is left out, so a project that never had a
+                // catalogue does not gain an empty one.
+                static string Text(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim() : "";
+                var kept = new JsonObject();
+                if (resolutions is JsonObject byStore)
+                    foreach (var (store, list) in byStore)
+                    {
+                        if (keepResolutions?.Contains(store) == true && hadResolutions?[store] is { } raw)
+                        {
+                            kept[store] = raw.DeepClone();
+                            continue;
+                        }
+                        if (list is not JsonArray a || a.Count == 0) continue;
+                        kept[store] = new JsonArray(a.OfType<JsonObject>().Select(e => (JsonNode)new JsonObject
+                        {
+                            ["name"] = Text(e["name"]).ToLowerInvariant(),
+                            ["label"] = Text(e["label"]),
+                        }).ToArray());
+                    }
+                if (kept.Count > 0) doc["resolutions"] = kept; else doc.Remove("resolutions");
+            }
             Write(doc);
-            return Schema();
+            return null;
         }
     }
 
-    /// <summary>How the store names and numbers records (Numbering.cs). Read on
-    /// every reference resolved, so it is kept until the file changes.</summary>
+    /// <summary>How the store names and numbers records (Numbering.cs), its
+    /// custom types' prefixes included. Read on every reference resolved, so it
+    /// is kept until the file changes.</summary>
     public Numbering Numbering()
     {
         DateTime stamp;
         try { stamp = File.Exists(Path) ? File.GetLastWriteTimeUtc(Path) : DateTime.MinValue; }
         catch (IOException) { stamp = DateTime.MinValue; }
         var cached = _numbering;
-        if (cached is not null && cached.Value.Stamp == stamp) return cached.Value.Value;
-        var parsed = global::Numbering.Parse(Read()?["numbering"]);
-        _numbering = (stamp, parsed);
+        if (cached is not null && cached.Stamp == stamp) return cached.Value;
+        // The project's own types may have prefixes too, so the numbering is read
+        // knowing which they are (RecordSchema: an entry that says custom).
+        var doc = Read();
+        var parsed = global::Numbering.Parse(doc?["numbering"], null, RecordSchema.Parse(doc?["schema"]).CustomTypes());
+        _numbering = new NumberingCache(stamp, parsed);
         return parsed;
     }
-    (DateTime Stamp, Numbering Value)? _numbering;
+    volatile NumberingCache? _numbering;
+
+    // The two caches are held as immutable objects, swapped whole: requests read
+    // and replace them with no lock, and a reference is read or written in one
+    // piece where a tuple of a stamp and a value is not — a reader could see
+    // one half of another request's write, or a cache that says it holds a
+    // table and holds null.
+    sealed record NumberingCache(DateTime Stamp, Numbering Value);
+    sealed record TypesCache(DateTime Stamp, long Checked, RecordTypes Value);
+
+    /// <summary>
+    /// The record-type table (RecordTypes.cs): the built-in types overlaid with
+    /// this file's schema, numbering and resolution catalogue. Kept until the
+    /// file changes, as the numbering is, and dropped by any write made here.
+    /// <para>
+    /// It is read far more often than the numbering — per record for its stage
+    /// and ladder, and per COMPARISON while the tree is sorted — so even the
+    /// file's timestamp is looked at no more than once every
+    /// <see cref="TypesRecheck"/>. An edit made outside BugDesk (a pull, a hand
+    /// edit) therefore shows a moment later; the store watcher waits longer than
+    /// that before it tells a page to reload.
+    /// </para>
+    /// </summary>
+    public RecordTypes RecordTypes()
+    {
+        var cached = _types;
+        var now = Environment.TickCount64;
+        if (cached is not null && now - cached.Checked < TypesRecheck) return cached.Value;
+        DateTime stamp;
+        try { stamp = File.Exists(Path) ? File.GetLastWriteTimeUtc(Path) : DateTime.MinValue; }
+        catch (IOException) { stamp = DateTime.MinValue; }
+        if (cached is not null && cached.Stamp == stamp)
+        {
+            _types = cached with { Checked = now };
+            return cached.Value;
+        }
+        var doc = Read();
+        global::RecordTypes built;
+        // Every record path reads this table, so a project.json it cannot make
+        // sense of must not take the lists down: the built-in table stands in,
+        // and is kept under the same stamp so the file is not re-read per call.
+        try { built = global::RecordTypes.Build(RecordSchema.Parse(doc?["schema"]), Numbering(), doc?["resolutions"]); }
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException or KeyNotFoundException or ArgumentException)
+        {
+            Console.Error.WriteLine($"project.json: the record types could not be read ({ex.Message}); using the built-in types.");
+            built = global::RecordTypes.Seed;
+        }
+        _types = new TypesCache(stamp, now, built);
+        return built;
+    }
+    volatile TypesCache? _types;
+    const long TypesRecheck = 100;   // ms
 
     /// <summary>Replace the numbering; the caller has checked it.</summary>
     public void SetNumbering(Numbering next)
@@ -378,5 +480,9 @@ class ProjectConfig
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
         File.WriteAllText(Path, doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
+        // A write inside the file's own timestamp tick would otherwise leave the
+        // table, or the numbering it is built with, as they were before.
+        _types = null;
+        _numbering = null;
     }
 }

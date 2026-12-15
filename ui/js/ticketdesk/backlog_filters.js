@@ -32,14 +32,17 @@
 
 import { emptyFilter } from '@flexdesk/widgets';
 import { createFilterModel } from './filter_engine.js';
-import { RESOLUTIONS, customFilterFields, isSnoozed, markHiddenFilterFields, snoozeConfigured } from './schema.js';
+import {
+    customFilterFields, isSnoozed, markHiddenFilterFields, offeredTypes, recordTypes, resolutionCatalogue, snoozeConfigured,
+    statusOptions,
+} from './schema.js';
 import {
     copyFilter as storeCopy, deleteFilter as storeDelete, duplicateFilter as storeDuplicate,
     getFilter as storeGet, listFilters as storeList, saveFilter as storeSave,
 } from './filter_store.js';
 import { ASSIGNEES, HUMAN_AUTHOR, AGENT_AUTHOR } from './data.js';
 import {
-    DUE_LABEL, ITEMS, PHASES, STATUSES, TRACKER, TYPES, isClosedItem, typeLabelOf,
+    DUE_LABEL, ITEMS, PHASES, TRACKER, isClosedItem, typeLabelOf,
 } from './backlog_data.js';
 
 export const SCOPE = 'backlog';
@@ -53,13 +56,25 @@ const epicOptions = () => refOptionsFor('epic');
 export const FILTER_FIELDS = [
     { key: 'ref', label: 'Reference', type: 'text', get: (i) => i.ref || '' },
     {
+        // Every type that may be filed here, and every RETIRED one too
+        // (STORY-0067): a retired type makes no new records, but the ones it
+        // has are still open work that someone has to be able to list — and a
+        // view or a tile saved on it before it was retired still loads.
+        // Read from the table when asked, not at load (STORY-0068), as the
+        // status and resolution enums below are.
         key: 'type', label: 'Type', type: 'enum',
-        options: TYPES.map((t) => ({ value: t, label: typeLabelOf(t) })),
+        get options() {
+            const offered = offeredTypes('backlog').map((t) => t.name);
+            return recordTypes('backlog').filter((t) => offered.includes(t.name) || t.retired)
+                .map((t) => ({ value: t.name, label: t.retired ? `${typeLabelOf(t.name)} (retired)` : typeLabelOf(t.name) }));
+        },
         get: (i) => i.type || '',
     },
     {
+        // The built-in vocabulary, then the project's own, a type of the
+        // project's own's statuses among them, each with its label.
         key: 'status', label: 'Status', type: 'enum',
-        options: STATUSES,
+        get options() { return statusOptions('backlog'); },
         get: (i) => i.status || '',
     },
     {
@@ -134,7 +149,8 @@ export const FILTER_FIELDS = [
     {
         // How it ended (STORY-0050): '' — "none" — while it has not.
         key: 'resolution', label: 'Resolution', type: 'enum',
-        options: [...RESOLUTIONS.map(([value, label]) => ({ value, label })), { value: 'none', label: 'none' }],
+        // The store's whole catalogue (the record-type table's resolutions).
+        get options() { return [...resolutionCatalogue('backlog').map((r) => ({ value: r.name, label: r.label })), { value: 'none', label: 'none' }]; },
         get: (r) => r.resolution || 'none',
     },
     { key: 'subsystem', label: 'Subsystem', type: 'text', get: (i) => i.subsystem || '' },

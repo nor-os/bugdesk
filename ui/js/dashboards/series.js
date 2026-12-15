@@ -248,18 +248,21 @@ export function statusAt(history, day, now, updatedDay, doneNow) {
 /**
  * Remaining work per day from `from` to `to`.
  *
- * Each row counts from its created day. On a day its replayed status is
- * `dropped` it is out of the scope (it does not burn down: the Scope line falls
- * with it); in any other finished-category status it is burned down; otherwise
- * it is remaining. Days after `today` are null, so the lines stop at today.
+ * Each row counts from its created day. On a day its replayed status is its
+ * type's DROPPED one (the `dropped` role, STORY-0066 — `dropped`, for a built-in)
+ * it is out of the scope (it does not burn down: the Scope line falls with it);
+ * in any other finished-category status it is burned down; otherwise it is
+ * remaining. Days after `today` are null, so the lines stop at today.
  *
- * @param {object} acc  `{created(r), updated(r), status(r), history(r), finished(r, status), weight(r) → number|null}`
+ * @param {object} acc  `{created(r), updated(r), status(r), history(r), finished(r, status), dropped?(r, status),
+ *                       weight(r) → number|null}` — without `dropped`, the status named `dropped` is.
  * → `{x, remaining, scope, ideal: {x, y}, today: day|null, skipped}`
  */
 export function burndown(rows, acc, { from, to, today }) {
     const x = [];
     for (let d = from; d <= to; d = addDays(d, 1)) x.push(d);
     let skipped = 0;
+    const dropped = (r, s) => (acc.dropped ? acc.dropped(r, s) : s === 'dropped');
     const recs = rows.map((r) => {
         const w = acc.weight(r);
         if (w === null) skipped++;
@@ -267,7 +270,7 @@ export function burndown(rows, acc, { from, to, today }) {
         return {
             r, w: w ?? 0, now,
             created: dayOf(acc.created(r)), updated: dayOf(acc.updated(r)), history: acc.history(r),
-            doneNow: now === 'dropped' || acc.finished(r, now),
+            doneNow: dropped(r, now) || acc.finished(r, now),
         };
     });
     const remaining = [], scope = [];
@@ -276,7 +279,7 @@ export function burndown(rows, acc, { from, to, today }) {
         for (const c of recs) {
             if (!c.created || c.created > d) continue;
             const s = statusAt(c.history, d, c.now, c.updated, c.doneNow);
-            if (s === 'dropped') continue;
+            if (dropped(c.r, s)) continue;
             all += c.w;
             if (!acc.finished(c.r, s)) rem += c.w;
         }

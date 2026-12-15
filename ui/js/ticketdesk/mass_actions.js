@@ -30,6 +30,7 @@ import { HUMAN_AUTHOR, assigneeOptions, esc, fetchBug, humanizeStatus, patchBug 
 import { fetchItem, humanizeItemStatus, isGated, patchItem, refinementGaps, stageActions } from './backlog_data.js';
 import { bugMovesFor, messagePrompt } from './bug_transitions.js';
 import { actionsFor, massActionsOf, movesFor, planMove, resolutionField } from './workflow.js';
+import { isFinished, resolutionsFor, roleOf } from './schema.js';
 
 const icon = (name) => `<span class="material-symbols-outlined">${name}</span>`;
 
@@ -45,14 +46,16 @@ export const itemRecord = (i) => ({
     store: 'backlog', id: Number(i.id), ref: String(i.ref), type: i.type, status: i.status, model: i,
 });
 
-const statusLabel = (store, s) => (store === 'bugs' ? humanizeStatus(s) : humanizeItemStatus(s));
+/** A status as the records' type calls it (STORY-0073: a label is the type's),
+ *  or as the seed does when the records are of several types. */
+const statusLabel = (store, s, type = null) => (store === 'bugs' ? humanizeStatus(s, type) : humanizeItemStatus(s, type));
 
 /** One record's moves, `{label, to, message, flow}` — the same list its page offers. */
 export function movesOfRecord(r) {
     if (r.store === 'bugs') return bugMovesFor(r.status, r.type);
     const moves = movesFor('backlog', r.type, r.status, stageActions(r.model || { type: r.type, status: r.status }));
     // A gated move (to `refined`) is offered only to an item that passes the checks.
-    return moves.filter((m) => !(isGated(m.to) && r.model && refinementGaps(r.model).length > 0));
+    return moves.filter((m) => !(isGated(m.to, r.type) && r.model && refinementGaps(r.model).length > 0));
 }
 
 /* ── what is on offer ──────────────────────────────────────────────── */
@@ -79,9 +82,11 @@ export function commonTargets(records) {
         });
         if (!ok) continue;
         const labels = new Set([...moves.values()].map((m) => m.label));
+        const types = new Set(records.map((r) => r.type));
+        const type = types.size === 1 ? records[0].type : null;
         out.push({
-            to: first.to, store, moves,
-            label: labels.size === 1 ? first.label : `Move to ${statusLabel(store, first.to)}`,
+            to: first.to, store, moves, type,
+            label: labels.size === 1 ? first.label : `Move to ${statusLabel(store, first.to, type)}`,
             message: [...moves.values()].some((m) => m.message),
         });
     }
@@ -199,16 +204,28 @@ export async function massMove(records, target, { ask = defaultAsk, ...io } = {}
     let message = null;
     // A bug's move asks what its page would ask ("Close message: what fixed
     // it…") when every ticked bug would be asked the same.
-    const asks = new Set(records.map((r) => (r.store === 'bugs' ? messagePrompt(r.status, target.to) : '')));
+    const asks = new Set(records.map((r) => (r.store === 'bugs' ? messagePrompt(r.status, target.to, r.type || 'bug') : '')));
     const question = asks.size === 1 ? [...asks][0] : '';
-    const askMessage = async (prompt, offer = {}) => {
+    // How they ended (STORY-0050) is asked once for all of them, so it offers
+    // only what the status each goes to allows for every one of them (STORY-0064).
+    const everyAllows = (to) => {
+        const lists = records.map((r) => resolutionsFor(r.store, r.type || (r.store === 'bugs' ? 'bug' : 'story'), to)
+            .map((x) => x.name)).filter((l) => l.length);
+        return lists.length ? lists.reduce((a, b) => a.filter((x) => b.includes(x))) : [];
+    };
+    const askMessage = async (prompt, offer = {}, { store = target.store, type = null, to = target.to } = {}) => {
         if (message) return message;
         // How they ended (STORY-0050), asked once with the message when the move ends them.
+        // Records with nothing in common are offered the first one's list, and
+        // the bridge refuses the ones it does not suit, by name.
+        const common = everyAllows(to);
+        const field = offer.resolution ? resolutionField(store, type, to, common.length ? common : null) : null;
+        const first = field?.options.some((o) => o.value === offer.resolution) ? offer.resolution : field?.options[0]?.value;
         const r = await once({
             title: `${target.label} — ${records.length} record${records.length === 1 ? '' : 's'}`,
-            fields: [...(offer.resolution ? [resolutionField()] : []),
+            fields: [...(field ? [field] : []),
                 { name: 'message', label: `${prompt || question || 'Message'} — saved on every record`, type: 'textarea', rows: 6, required: true }],
-            ...(offer.resolution ? { defaults: { resolution: offer.resolution } } : {}),
+            ...(field ? { defaults: { resolution: first } } : {}),
             submitLabel: target.label,
         });
         const text = String(r?.message || '').trim();
@@ -218,7 +235,7 @@ export async function massMove(records, target, { ask = defaultAsk, ...io } = {}
     const run = await runMass(records, (r, full) => planMove({
         store: r.store, record: full, move: target.moves.get(r), ask: once, askMessage,
     }), io);
-    return describeRun(`${target.label} (${statusLabel(target.store, target.to)})`, run);
+    return describeRun(`${target.label} (${statusLabel(target.store, target.to, target.type)})`, run);
 }
 
 /** Run a custom action on every record, its questions asked once. */
@@ -305,7 +322,7 @@ export function massActionBar(before, { recordsOf, report, afterChange, noun = '
         const r = await defaultAsk({
             title: `Change status — ${recs.length} ${noun}`,
             fields: [{ name: 'to', label: 'Move every selected record to', type: 'select',
-                       options: targets.map((t) => ({ value: t.to, label: `${statusLabel(t.store, t.to)} — ${t.label}${t.message ? ' (asks for a message)' : ''}` })) }],
+                       options: targets.map((t) => ({ value: t.to, label: `${statusLabel(t.store, t.to, t.type)} — ${t.label}${t.message ? ' (asks for a message)' : ''}` })) }],
             submitLabel: 'Continue',
         });
         return r ? targets.find((t) => t.to === r.to) || null : null;
@@ -353,7 +370,11 @@ export function massActionBar(before, { recordsOf, report, afterChange, noun = '
             if (a.key === 'status') {
                 for (const t of commonTargets(recs)) {
                     items.push({ label: `${t.label}${t.message ? '…' : ''} — ${recs.length} ${noun}`,
-                                 icon: t.to === 'closed' || t.to === 'done' ? 'task_alt' : 'swap_horiz',
+                                 // Ends them (a finished status of their type): closed, done, or one the project
+                                 // added. Putting them down (the `dropped` role) is not finishing them, so it
+                                 // keeps the plain move icon, as Drop always had.
+                                 icon: recs.some((r) => isFinished(r.store, r.type, t.to) && roleOf(r.store, r.type, t.to) !== 'dropped')
+                                     ? 'task_alt' : 'swap_horiz',
                                  action: `mass:status:${t.to}`, disabled: busy });
                 }
             } else {

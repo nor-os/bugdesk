@@ -681,6 +681,22 @@ ta('scopes: epic (all descendants), phase, and all of the backlog', async () => 
     assert.match((await syn({ scope: { kind: 'phase', phase: 'nope' } })).empty, /No records are in this burndown/);
 });
 
+ta('a scope is one record of any type that holds others; the saved epic and project bindings read as before (STORY-0069)', async () => {
+    // A Decision (a type of the project's own) holding the epic's stories by
+    // hand: its burndown is what is under it, found by the record, not the type.
+    const rows = SYN.map((r) => (r.id === 10 ? { ...r, type: 'decision' } : r));
+    const src = { ...synSource(rows), typeLabel: (type) => ({ decision: 'Decision', epic: 'Epic' })[type] || '' };
+    const run = (scope) => resolve.resolveTile(src, { source: 'backlog', plot: 'burndown', unit: 'items', from: '2026-09-01', to: '2026-09-07', scope }, { today: '2026-09-07' });
+    const at = (r) => valuesOn(r)['2026-09-07'];
+    assert.equal(at(await run({ kind: 'decision', id: 10 })), 2, 'the Decision: 14 and 15');
+    assert.equal(at(await run({ kind: 'epic', id: 10 })), 2, 'a binding saved as an epic still reads the record');
+    assert.match((await run({ kind: 'decision', id: 99 })).empty, /^The decision #99 no longer exists/);
+    assert.match((await run({ kind: 'epic', id: 99 })).empty, /^The epic #99 no longer exists/);
+    // With no type label to hand, the kind words it; a kind with no record is still unknown.
+    assert.match((await syn({ scope: { kind: 'question', id: 99 } })).empty, /^The question #99 no longer exists/);
+    assert.match((await syn({ scope: { kind: 'nonsense' } })).empty, /scope 'nonsense' is not one BugDesk knows/);
+});
+
 ta('an item added mid-range steps the line up on its created day', async () => {
     const r = await syn({ unit: 'points', scope: { kind: 'phase', phase: 'p2' }, from: '2026-09-01' });
     assert.deepEqual(r.data.series[0].y, [8, 8, 8, 13, 13, 13, 13]);

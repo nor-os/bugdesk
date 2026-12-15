@@ -65,11 +65,10 @@ class Bug
     /// transitions, oldest first. Parsed from <c>## History</c>; append-only.</summary>
     public List<HistoryEntry> History { get; set; } = new();
 
-    // Lifecycle: open → investigation ⇄ testing → closed.
-    public int Stage => Status switch
-    {
-        "open" => 0, "investigation" => 1, "testing" => 2, "closed" => 3, _ => 0
-    };
+    // Lifecycle: open → investigation ⇄ testing → closed — the type's ladder in
+    // the record-type table (RecordTypes.cs). A status off it (one the project
+    // added, or a hand edit) stands at the start.
+    public int Stage => Math.Max(0, RecordTypes.Current.LadderFor("bugs", Type).ToList().IndexOf(Status));
     public int Pri => Severity switch
     {
         "crash" => 1, "high" => 2, "medium" => 3, "low" => 4, _ => 3
@@ -115,6 +114,21 @@ class Bug
                 case "links": bug.Links = Md.List(val); break;
                 case "resolution": bug.Resolution = val; break;
             }
+        }
+
+        // The type is the `type:` line when it names a type the record-type
+        // table knows. Otherwise — no line, a blank one, or a name the table does
+        // not know — the file's prefix decides, when it is a custom bug type's
+        // own (Numbering.cs; STORY-0067): Q-0012.md with no line is a question.
+        // The shared prefix names no one type, so a file under it keeps its
+        // line's own name, or is a bug, exactly as before.
+        all.TryGetValue("type", out var typed);
+        typed = (typed ?? "").Trim();
+        if (!RecordTypes.Current.Has("bugs", typed))
+        {
+            var name = Path.GetFileName(path);
+            var dash = name.IndexOf('-');
+            if (dash > 0 && Numbering.Current.Resolve(name[..dash]) is ("bugs", { Length: > 0 } t)) bug.Type = t;
         }
 
         // History is carved BEFORE Description is read: StripHeading returns everything

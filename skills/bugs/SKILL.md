@@ -1,6 +1,6 @@
 ---
 name: bugs
-description: "Use when the user asks to file, investigate, comment on, reassign, or close a bug tracked in a BugDesk store (a directory of BUG-NNNN.md files) — or asks what's on your plate / assigned to the agent. Triggers on \"/bugs\", \"file a bug\", \"check my bugs\", \"comment on bug #N\", \"move bug #N to testing\", \"who reported bug #N\", or any mention of a BugDesk bugs/ directory."
+description: "Use when the user asks to file, investigate, comment on, reassign, or close a bug tracked in a BugDesk store (a directory of BUG-NNNN.md files, plus any record type the project defined for itself under a prefix of its own, such as INC-0007.md or Q-0001.md beside them) — or asks what's on your plate / assigned to the agent. Triggers on \"/bugs\", \"file a bug\", \"file an incident\", \"check my bugs\", \"comment on bug #N\", \"move bug #N to testing\", \"close INC-7\", \"who reported bug #N\", or any mention of a BugDesk bugs/ directory or of a <PREFIX>-NNNN record in it."
 ---
 
 # /bugs
@@ -8,7 +8,8 @@ description: "Use when the user asks to file, investigate, comment on, reassign,
 BugDesk tracks bugs as plain markdown files, one per bug, in a directory (the
 "bug store"). **The files are the whole interface.** You read and write them
 directly, the same way you'd edit any other file in the repo — there is no
-database, no server to start, and no HTTP call anywhere in this skill.
+database, no server to start, and no HTTP call anywhere in this skill but one
+optional read, of the record-type table (*Record types*).
 
 A human triages the same files through the BugDesk UI (`./run.sh` in the
 `bugdesk` checkout). Whether that is running changes nothing: it reads the files
@@ -20,7 +21,10 @@ from the files you already have, and a server that happens to be listening on
 this machine may be serving a *different* project: taking an answer from it is
 how you end up signing comments as somebody else's name. `curl` failing because
 nothing is listening is the better half of that failure; being answered by the
-wrong store is the half that does damage.
+wrong store is the half that does damage. The one exception is reading the
+record-type table, and only from a bridge that proves it serves this project
+(see [Record types](#record-types)); `project.json` says the same thing without
+it.
 
 ## Usage
 
@@ -36,9 +40,15 @@ wrong store is the half that does damage.
                                assignee the REPORTER, committed and pushed
 /bugs comment <id> <text>      append a comment signed with YOUR agent name
 /bugs status <id> <status>     move a bug to open|investigation|testing|closed
+                               (or to a status of its type's own lifecycle)
 /bugs reassign <id> <who>      change assignee
 /bugs duplicate <id> <target>  close it as a duplicate of another record
 ```
+
+The statuses named here are the built-in types'. A record of a type the
+project defined (an Incident, a Question) is filed, claimed and handed back the
+same way, into the statuses that play those parts in ITS lifecycle — see
+[Record types](#record-types).
 
 These are natural-language patterns, not a rigid CLI — "investigate bug 12",
 "tell norman bug 7 is fixed", "file a bug about the crash on save" all map onto
@@ -81,8 +91,13 @@ the operations below. Use judgment about which operation(s) a request implies.
    3. **Fallbacks, in order.** `BUGDESK_HUMAN` / `BUGDESK_AGENT`, then
       `reviewer` / `agent`.
 
-   `<config>` is the `BUGDESK_CONFIG` environment variable if set, otherwise
-   `.bugdesk/` **beside the store** — `<bug store>/../.bugdesk`.
+   `<config>` is, in order: the `config` path of the store's
+   `[projects.<name>]` entry in `projects.toml` (the entry whose `bugs` path is
+   this store; a relative path is relative to `projects.toml`), when it names
+   one; for a store no entry lists, the `BUGDESK_CONFIG` environment variable,
+   if set; otherwise `.bugdesk/` **beside the store** — `<bug store>/../.bugdesk`.
+   `projects.toml` is in the BugDesk checkout (beside `run.sh`), unless
+   `BUGDESK_PROJECTS` names another file.
 
    **The profile beats the environment**, which is why it is read first.
    `BUGDESK_HUMAN`/`BUGDESK_AGENT` only seed a name when no profile exists yet;
@@ -112,11 +127,12 @@ assigned work here:
 }
 ```
 
-**Where it lives.** In order, exactly as the server resolves it: the
-`BUGDESK_PROJECT` environment variable if set; otherwise `bugdesk.json` beside
-the store (`<store>/../bugdesk.json`) if that file exists — repos set up before
-this moved have it committed at the project root, and it still wins; otherwise
-`<config>/project.json`, which is the one file in `.bugdesk/` that is committed
+**Where it lives.** In order, exactly as the server resolves it: when
+`<config>` came from a `config` key in `projects.toml` or from
+`BUGDESK_CONFIG` (step 0), `<config>/project.json` and nothing else; otherwise
+`bugdesk.json` beside the store (`<store>/../bugdesk.json`) if that file exists
+— repos set up before this moved have it committed at the project root, and it
+still wins; otherwise `<config>/project.json`, which is the one file in `.bugdesk/` that is committed
 (its `.gitignore` ignores everything else there — names, filters, layouts, which
 are per-person).
 
@@ -288,8 +304,10 @@ Root-caused to a missing event listener after the settings-page rewrite in
 Field notes:
 
 - **status**: `open | investigation | testing | closed` — see Lifecycle below.
+  A type the project defined walks its own statuses instead (*Record types*).
 - **severity**: `crash | high | medium | low` (drives sort priority, crash first).
-- **type**: `bug | regression | task`. The value `task` **displays as "Chore"**
+- **type**: `bug | regression | task`, plus the names of any types the project
+  defined for the bug store (*Record types*). The value `task` **displays as "Chore"**
   in the UI — the word "task" belongs to the backlog store (epic → story →
   task) and one word meaning two things across two stores is a real source of
   confusion. Keep writing `task` in the file; the rename is display-only, so no
@@ -355,6 +373,34 @@ A project may name and number its records differently from the defaults, under
   valid, because every prefix in `previous`, and every default, still resolves
   to the same record. The number is the identity; the prefix only says which
   store and type.
+- **A type of the project's own** (`"custom": true` under `schema`, made in
+  Settings › Record types) may have a prefix of its own. In the backlog it sits
+  in the `prefix` map beside the others; with none, the type files under its
+  name in capitals, letters only, cut to twelve (`decision` →
+  `DECISION-0012.md`, `architecture_decision` → `ARCHITECTURE-0012.md`). In
+  the bug store the
+  prefix becomes a map, `{ "*": "BUG", "incident": "INC" }`: `"*"` is shared by
+  every bug type without one of its own. A file under a bug type's own prefix
+  is that type even without a `type:` line; write the line anyway. A prefix is
+  never reused: one any type of either store has, had, or has by default names
+  that type for ever. Do not add types or prefixes by hand-editing
+  `project.json` while the bridge runs — Settings checks them.
+- **A retired type** (`"retired": true`) takes no new records: do not file
+  one, nor retype or convert a record into it. Its records still read and edit.
+  A built-in type can be retired too (`"retired": true` on its own entry,
+  `schema.bugs.regression`, say); it is never deleted.
+- **Retyping a bug** into or out of a bug type with a prefix of its own
+  renames the file (`BUG-0003.md` → `INC-0003.md`); between types sharing the
+  prefix nothing moves. Its status, in this order: the same status, when the
+  new type has it too (whatever role it plays there); else the one playing the
+  same role in the new type; else, for a waiting or finished status, the new
+  type's first of that category; else the start.
+  Where nothing matches, do not leave it at the start by default: choose the
+  status that says where the work really is (ask when you cannot tell), and say
+  so in the comment. That is the question BugDesk asks a person retyping in the
+  UI, and sends to itself as `statusMap`. Converting into or out of a type of
+  the project's own maps the status the same way. No field value is dropped:
+  values the new type has no field for stay in the file.
 
 ### Custom fields and statuses
 
@@ -391,10 +437,51 @@ the backlog's `task`:
   its `category` says what it means: `active` and `waiting` are still open work
   — the record stays in the open queues — and **`finished` is terminal**, like
   `closed`. Treat a record in a finished custom status as done: don't claim it,
-  don't hand it back, and don't move it unless asked. The built-in statuses
-  keep their meaning, so the claim and handback in this skill are unchanged.
-  Moving a bug into or out of a custom status follows the same rules as any
-  other move: a `## History` line, and a comment whose header note is the move.
+  don't hand it back, and don't move it unless asked. Moving a bug into or out
+  of a custom status follows the same rules as any other move: a `## History`
+  line, and a comment whose header note is the move.
+- **A status may play a role** (`"role"` on a status): `start` (where a new
+  record begins), `work` (where you claim it into), `review` (where you hand it
+  back to), `done`, or `dropped` (how it is put down; a duplicate ends there).
+  With nothing configured the built-in statuses carry them — `open` is the
+  start, `investigation` the work, `testing` the review, `closed` the done, and
+  a bug type has no dropped, so a duplicate is closed — which is why this skill
+  names those statuses. A project may move a role to a status of its own, and
+  take one off a built-in status with `"overrides": { "testing": { "role": "" } }`
+  on the type. When it has, **follow the role, not the word**: file at the
+  type's `start`, claim into its `work`, hand back to its `review` (or leave it
+  at `work`, reassigned, when the type has none), and close a duplicate at its
+  `dropped` (else its `done`). How to read the roles, and the table of what
+  each step becomes, are in [Record types](#record-types). Each role is held by at most one
+  status, `done` and `dropped` are always finished, and every type keeps a
+  `start` and something finished; the bridge refuses a schema that breaks that.
+- **A finished status says which resolutions it allows.** Each
+  store has one catalogue: the six built-in words, then the project's own
+  under `resolutions.<store>` in `project.json` (`{ "name", "label" }` entries).
+  A finished status may list the ones it allows (`"resolutions": [...]`) and
+  the one to preselect (`"resolution"`) — on itself for a custom status, under
+  `overrides.<status>` for a built-in one. No list means the whole catalogue
+  (on an override, the seeded list; `"*"` there is the whole catalogue);
+  `[]` means it asks for none. Out of the box `closed` allows all six and
+  defaults to `fixed`. **Write only a resolution the status you are moving to
+  allows** — the bridge refuses any other — and to mark a duplicate, the status
+  it ends in must allow `duplicate`; if it does not, say so rather than pick
+  another word. A record that already holds a word its status no longer allows
+  keeps it: never rewrite it. Moving it into a finished status checks the word
+  it carries like a new one.
+- **A built-in type may be changed by the project** (its own entry under
+  `schema`, with no `"custom"`): `label`, `plural`, `icon` and `color` rename
+  and restyle it (`"task": { "label": "Maintenance" }` — the stored type is
+  still `task`), and under `overrides` each built-in status it walks may get a
+  `label`, or `"removed": true`: the type no longer walks it. A removed status
+  is not one of the type's statuses in `GET /api/project/schema` (the type
+  lists it under `removed`), so **never move a record into it**, nor file one
+  there; a record already standing in it stays where it is until somebody
+  moves it. What a built-in status counts as, and every name, never change.
+  This is why the roles matter: a Chore without `testing` has no `review`, so
+  its handback stays at `work`, reassigned to the reporter, and one whose
+  `open` is labelled New still starts at `open`. Say a status by the type's
+  label for it in a comment; write its name in the file.
 - **A value the schema does not know** — a status or a field removed from it —
   is left in the file. The UI marks it; you mention it in your comment if it
   matters to the bug.
@@ -424,6 +511,14 @@ editing its file, nothing runs them for you, so apply them yourself:
 Do this in the same edit and the same commit as the move. A configured table
 never changes the claim and handback in this skill: if it no longer offers one
 of their moves, follow this skill anyway and say so in your comment.
+
+A type's actions may also be stored as one list under
+`workflow.types.<store>.<type>` (`{id, label, when, flow}`); an action whose
+flow has a `set-status` step is a move to that status. A type of the
+project's own is configured the same way. With nothing configured it may move
+to the next status of its lifecycle, back to the one before, or into any of
+its finished statuses; and it takes only the rows of `workflow.bugs.moves`
+whose `from` (or `*`) and `to` are statuses it has.
 
 ### Who you sign as
 
@@ -509,12 +604,189 @@ as the last row for you. A record that has never changed hands has no
 does. And don't write an `##` heading inside a comment — the section finders
 search the whole file for one.
 
+## Record types
+
+Bug, Regression and Chore are the bug store's **built-in types**. A project
+may add **types of its own** (an Incident, a Question) in Settings › Record
+types, and may rename, retire or reshape the built-in ones. Most projects do
+none of that; then every type is one of the three, everything below comes down
+to the built-in table, and the rest of this skill reads exactly as written.
+Read this section before you file, claim, move or close a record whose type is
+not `bug`, `regression` or `task`, or in a project whose `project.json` has a
+`schema` with `"custom"` entries, `"role"`s or `overrides`.
+
+### Where the types are defined
+
+In `project.json`, the file the roster is in (step 0) — **read it, never write
+it**; Settings checks what it writes there:
+
+- `schema.bugs.<type>` — one entry per type, keyed by the name you write in
+  `type:`. An entry with `"custom": true` is a type of the project's own: its
+  `label` (and `plural`) is what people call it, `retired` says whether it
+  still takes new records, `fields` are its own fields, and `statuses` is its
+  **whole lifecycle, in order**, each `{name, label, category, role}`. An entry
+  for a built-in type only adds to or changes the seed below: statuses of its
+  own (placed by `after`), a `label`, `retired`, and `overrides.<status>`
+  (`role`, `label`, `resolutions`, `resolution`, `removed`).
+- `numbering.bugs` — the prefix, padding, start and step (*Numbering*, above).
+  BugDesk takes a prefix only when it is letters only, at most twelve, and
+  upper-cases it (`inc` files as `INC-`). A value that breaks that, or a
+  key of the `prefix` map that is not a bug type of the project's own (a
+  built-in one included: Bug, Regression and Chore always file under `"*"`),
+  is ignored with a warning, and the default stands: `BUG` for the shared
+  prefix, the shared prefix for a type's own entry. File under that then, never under the value as written, and mention the warning.
+- `resolutions.bugs` — the project's own resolutions, after the six built-in
+  ones.
+
+**With the bridge running for THIS project**, it answers the same table
+already settled — the seed, the overrides and the defaults merged — at
+`GET /p/<project>/api/project/schema` (a plain `/api/project/schema` is
+whichever project it opened last; the tracker's is `/t/api/project/schema`):
+
+- **The address** is `ASPNETCORE_URLS` when that is set in your environment,
+  otherwise `http://127.0.0.1:8766`, the port `run.sh` uses — or the one the
+  user gives you.
+- **`<project>`** is the key of the `[projects.<name>]` table, in
+  `projects.toml`, whose `bugs` path is the directory you resolved in step 0.
+  `projects.toml` is in the BugDesk checkout (beside `run.sh`), unless
+  `BUGDESK_PROJECTS` names another file. In the URL the key is
+  percent-encoded, as BugDesk links it: `[projects.'Web shop']` is
+  `/p/Web%20shop/api/project/schema`.
+
+Don't guess either one: if you can't find the file or the entry, read
+`project.json` instead. Take the answer only when
+its `path` is the `project.json` you resolved in step 0. That is the whole
+check, and it is why the rule against the API above can make this one
+exception. Otherwise, or when nothing answers, read the file. Never send
+anything back. In the answer:
+
+- `recordTypes.bugs` — every type of the store, in order: `name` (what the
+  file says), `label`, `plural`, `prefix` (what its files are named by),
+  `custom`, `retired`, and `statuses`, each `{name, label, category, role}`,
+  with `resolutions` and `resolution` on a finished status (below). A built-in
+  status the type took off is not in `statuses`; it is listed under `removed`.
+- `resolutions.bugs` — the catalogue, `{name, label}`.
+- `schema.bugs.<type>.fields` — its own fields; `required` ones must be set
+  when you file one.
+- `numbering.bugs.pad` — the padding of a new file's number.
+- `warnings` — what is wrong with the file. Read the table anyway; mention a
+  warning that touches the record you are working on.
+
+### The built-in types, out of the box
+
+With nothing configured, Bug, Regression and Chore walk the same statuses, and
+these are the roles and resolutions they carry:
+
+| status | category | role | resolutions | default |
+|---|---|---|---|---|
+| `open` | active | `start` | — | — |
+| `investigation` | active | `work` | — | — |
+| `testing` | active | `review` | — | — |
+| `closed` | finished | `done` | any in the catalogue | `fixed` |
+
+A bug type has no `dropped` role: a duplicate is closed.
+
+### Which type, and what to call the file
+
+**Find the type by what the user calls it.** "File an incident" means the type
+whose `label` (or `plural`) is Incident; write its `name` in `type:`. If no
+label matches, or two do, ask — never invent a type, and never file a Question
+as a `bug` because the word did not match.
+
+**A retired type takes no new records.** If the type the user means has
+`"retired": true`, do not file one, and do not retype or convert a record into
+it: say it is retired and ask what to file instead. A record that already has
+the type is read, worked, claimed and closed as before.
+
+**Name the file by its type's prefix**: `<prefix>-<id padded to pad>.md`. A
+bug type with a prefix of its own (`numbering.bugs.prefix` is then a map,
+`{ "*": "BUG", "incident": "INC" }`) files as `INC-0043.md`; every other bug
+type under the shared one, `"*"` or the plain string (`BUG-0043.md`). The id is
+the store's one sequence, across every prefix it has ever used (*New*, under
+Operations). Write the `type:` line every time, including under a shared
+prefix, where it is the only thing that says the type.
+
+### Walking it by role
+
+The steps of this skill name the built-in statuses. For a record of any type,
+read each one as the **role** it plays, and use the status of the record's
+type that holds that role:
+
+| step | built-in status | any type |
+|---|---|---|
+| file it (*New*) | `open` | its `start` status |
+| claim it (step 1) | `investigation` | its `work` status; with none, leave the status and claim by `assignee` alone |
+| hand it back (step 5) | `testing` | its `review` status; with none, leave it at `work`, assigned to its `reporter` |
+| close it | `closed` | its `done` status, else its first `finished` one |
+| close it as a duplicate | `closed` | its `dropped` status, else its `done` one |
+
+Everything else in the sequence is unchanged: the claim is committed and
+pushed before the work, the handback carries a comment, and every move but
+**start → work** has a message whose header note is the move, in status
+NAMES (`(status: triage -> resolved)`), as is every `## History` line. In the
+prose of a comment, call a status what its type calls it (its `label`).
+
+A status with no role is a place a record can stand: move a record there when
+the user asks, or when the type plainly means it (a `waiting` status for work
+held up by somebody else). A `finished` status is terminal: don't claim a
+record standing in one, don't hand it back, and don't move it unless asked.
+**Never move a record into a status its type does not list** — one the project
+took off a built-in type is listed under `removed`; a record already standing
+in such a status stays there until somebody moves it out.
+
+### Closing with a resolution the status allows
+
+A finished status says how a record may have ended. Its `resolutions` lists
+the words it allows, from the store's catalogue; no list means any word in the
+catalogue, and `[]` means it asks for none — then write no `resolution:` line
+at all. Its `resolution` is the default: write that one unless what happened
+is another word the list allows.
+
+The bridge's answer has every list and default settled. Reading `project.json`
+yourself, settle them the way it does, for **every** finished status, built-in
+or the project's own:
+
+- **The list.** A status of the project's own has the `resolutions` it names.
+  A built-in one (`closed`) has the list in the table above, unless its
+  `overrides.<status>.resolutions` replaces it; an override with no
+  `resolutions` keeps the table's. `"resolutions": "*"` means the whole
+  catalogue; on a status of the project's own it is the same as no key.
+- **The default**, the first of these the list allows: the status's own
+  `resolution` (an override's, for a built-in one); `fixed` for `closed`, as in
+  the table above; `fixed`, when it allows the whole catalogue; else the first
+  word it lists. So `overrides.closed = {"resolutions": ["not-a-bug",
+  "duplicate"]}` defaults to `not-a-bug`, not `fixed`.
+
+The line goes right after `status:`, and is removed when the record is
+reopened.
+
+**A duplicate needs `duplicate` allowed** on the status it ends in. If it is
+not, do not pick another word to make it fit: say so, and ask. A record that
+already holds a word its status no longer allows keeps it — never rewrite it.
+
+### An example
+
+A project defines an Incident: prefix INC, statuses `open` (start), `triage`
+(work), `mitigated` (waiting) and `resolved` (done, allowing `fixed`,
+`wont-fix` or `duplicate`, defaulting to `fixed`), and a required field
+`impact`. "File an incident about the outage" is `INC-0043.md` with
+`type: incident`, `status: open` and an `impact:` line. Claiming it moves it to
+`triage`. It has no review, so the handback leaves it at `triage`, assigned to
+its reporter, with the comment. Closing it is `status: resolved` with
+`resolution: fixed`, a history line and a comment headed
+`(status: triage -> resolved)`. Each of those files reads, and saves from the
+UI, exactly as one BugDesk wrote.
+
 ## Lifecycle
 
 ```
 open ──▶ investigation ⇄ testing ──▶ closed
         (closed reopens to open; any status may go back to open)
 ```
+
+That is the built-in types' lifecycle. A type of the project's own walks its
+own statuses in their order, and a built-in type may have lost one or renamed
+it; the roles say which is which — see [Record types](#record-types).
 
 Every move except `open -> investigation` comes with a message: a comment in the
 same edit whose header note is the move (see Comment headers).
@@ -539,6 +811,10 @@ however small the fix.
 5.  HAND BACK    status: testing         assignee: <the reporter>  + history
 6.  COMMIT AND PUSH        ← 4 and 5 are one edit and one commit
 ```
+
+For a type whose lifecycle is not the built-in one, `investigation` is its
+`work` status and `testing` its `review` status (or no move, when it has
+none) — the table in [Walking it by role](#walking-it-by-role).
 
 **Why the claim is pushed before you start.** The bug store is committed and
 shared — that is the whole point of it. Until your claim is *pushed*, nothing
@@ -650,9 +926,11 @@ a one-line fix collides with somebody else's one-line fix exactly as badly.
 
 ## Operations
 
-**List** — `grep`/read frontmatter across `BUG-*.md` in the bug directory;
+**List** — `grep`/read frontmatter across every `*.md` record in the bug
+directory (`BUG-*.md`, and the files under a type's own prefix);
 filter and sort as asked (severity: `crash` > `high` > `medium` > `low`; the
-default view excludes `closed`). Report id, title, status, severity, assignee.
+default view excludes `closed` and every other `finished` status). Report id,
+title, status, severity, assignee — and the type's label when it is not a bug.
 
 **Show** — read one file, render frontmatter + `## Description` +
 `## Comments` in order.
@@ -661,14 +939,21 @@ default view excludes `closed`). Report id, title, status, severity, assignee.
 code has to change; see [Cross-project work](#cross-project-work-the-record-goes-in-the-repo-whose-code-changes)),
 then work in **that repo's main checkout, on its default branch**, never a
 worktree. `git pull --rebase` there first, then take the highest id this checkout has
-**ever** seen for the store, and use `max + 1`. That is the highest of: the
-`BUG-*.md` filenames in the folder; every one ever added on any ref, which
-`git log --all --format= --name-only --diff-filter=A -- <bugs dir>` lists; and
-any in `<config>/trash/`. The folder alone is not enough: a bug filed on another
+**ever** seen for the store, across every prefix, and use `max + 1`. The bug
+store has ONE id sequence whatever the prefix: `BUG-*.md`, the files under a
+bug type's own prefix (`INC-*.md` for an Incident filed as INC — *Record
+types*) and under any prefix in `previous` all count, so `INC-0043.md` beside
+`BUG-0042.md` makes the next id 44. That is the highest of: the record
+filenames in the folder, whatever their prefix; every one ever added on any
+ref, which `git log --all --format= --name-only --diff-filter=A -- <bugs dir>`
+lists; and any in `<config>/trash/`, whatever their prefix. Counting only
+`BUG-*.md` hands out an id a custom bug type already holds, and two records
+then share it. The folder alone is not enough either: a bug filed on another
 branch, or one deleted or moved away, leaves an id that `max(folder) + 1` hands
 out again, and two records then share a number (BUG-0015). BugDesk's server
-allocates the same way. Write the file per the format above: `status: open`,
-`assignee: <human>`, `reporter: <the same human>` — or, if the user is relaying
+allocates the same way. Write the file per the format above, named by its
+type's prefix: `status: open` (its type's `start` status — *Record types*),
+its type's required fields set, `assignee: <human>`, `reporter: <the same human>` — or, if the user is relaying
 somebody else's report, that person — `created` today and `updated` now. No
 `## History` section: nothing has happened yet. Commit and push it.
 
@@ -680,8 +965,14 @@ in place, append the matching `## History` line for each one you changed, bump
 `updated`. Don't touch anything else in the file. Commit and push it.
 
 **Duplicate** — add `duplicates <target>` to the duplicate's `links` (a bare
-number for another bug, a prefixed ref for a backlog item), set `status: closed`
-and `resolution: duplicate`, append the history line, and comment saying which record it was folded into. Put
+number for another bug, a prefixed ref for a backlog item), set the status to
+the record's type's `dropped` status, else its `done` one — for any type,
+built-in or not; `status: closed` for a built-in type with nothing configured —
+and `resolution: duplicate`, append the
+history line, and comment saying which record it was folded into. If that
+status does not allow `duplicate`, do not close the record at all: say so, and
+ask (*Closing with a resolution the status allows*). BugDesk refuses that
+duplicate too, before it writes anything. Put
 a one-line comment on the master too, so somebody reading it knows what arrived.
 Only the duplicate's file carries the link — the master derives the inverse.
 
@@ -739,4 +1030,7 @@ acceptance criteria and an estimate is a backlog item, not a bug of type task.
 - **Don't call the BugDesk API, and don't ask the user to start the server.**
   Not to read a name, not to check the roster, not to save a bug. It is optional
   tooling for the human, not a dependency of the file format — and an answer
-  from a server pointed at another project is worse than no answer.
+  from a server pointed at another project is worse than no answer. The only
+  call allowed is the read in *Record types*, after checking its `path`.
+- **Don't file a record of a retired type**, nor move one into a status its type
+  does not list, nor write a resolution its status does not allow.

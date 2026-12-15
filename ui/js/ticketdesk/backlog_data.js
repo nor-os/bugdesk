@@ -26,7 +26,12 @@
 import { AGENT_AUTHOR, HUMAN_AUTHOR, formatStamp } from './data.js';
 import { registerRecordHierarchy } from '../tiling/kind_taxonomy.js';
 import { apiUrl, CONFIG, KIND } from './instance.js';
-import { customStatus, customStatuses, isFinished, isHidden, storeStatuses } from './schema.js';
+import {
+    builtinStatusNames, childTypes, containerTypes, customStatus, customStatuses, isCustomType, isFinished, isHidden, ladderOf,
+    offeredTypes, parentTypes, recordIcon, recordTypes, roleStatus, seedContainers, startStatus, statusLabelIn, statusLook,
+    storeStatusNames, storeStatuses, typeInfo,
+} from './schema.js';
+import { lifecycleMoves } from './lifecycle_moves.js';
 import { BACKLOG_PREFIXES, padId } from './refs.js';
 
 /* ── mode ────────────────────────────────────────────────────────────
@@ -55,6 +60,11 @@ export const TRACKER = MODE === 'tracker';
  * is (points) and where it belongs (a parent). Before that it is a note to self. */
 
 /**
+ * Every list below is read from the record-type table (./schema.js — the
+ * bridge's server/RecordTypes.cs). They are module constants, computed once when
+ * the page loads, because so many modules import them by name; a change to the
+ * types reloads the page, as a schema save always has.
+ *
  * The status VOCABULARY is shared by every type; the LADDER each type walks is
  * not. An epic is never "in review" — its stories are, and an epic reviewed as
  * a unit is just a status nobody can act on. A task inherits its story's
@@ -68,42 +78,34 @@ export const TRACKER = MODE === 'tracker';
  * `dropped` is off every ladder: it is reachable from anywhere and returns to
  * `draft`.
  */
-export const STATUSES = ['draft', 'refined', 'in-progress', 'review', 'done', 'dropped',
-    // The project's own (Settings › Record types), after the built-in ones.
-    ...storeStatuses('backlog').map((s) => s.name)];
+// The built-in vocabulary, then the project's own (Settings › Record types).
+export const STATUSES = storeStatusNames('backlog');
 
-export const LADDERS = {
-    // A project is a container, not a unit of work: nothing about it is refined
-    // (it has no acceptance criteria of its own) and nothing about it is
-    // reviewed — its epics and stories are, one at a time.
-    project: ['draft', 'in-progress', 'done'],
-    epic:  ['draft', 'refined', 'in-progress', 'done'],
-    story: ['draft', 'refined', 'in-progress', 'review', 'done'],
-    task:  ['draft', 'in-progress', 'done'],
-};
+/** Each type's ladder. A project is a container, not a unit of work: nothing
+ *  about it is refined or reviewed — its epics and stories are, one at a time. */
+export const LADDERS = Object.fromEntries(recordTypes('backlog').map((t) => [t.name, [...t.ladder]]));
 
 /** A type's ladder; an unknown type is treated as a story (the full ladder), so
  *  a hand-edited file with a bad `type` still renders every transition rather
  *  than none. */
-export const ladderFor = (type) => LADDERS[type] || LADDERS.story;
+export const ladderFor = (type) => ladderOf('backlog', type);
 
 /** The union ladder, for anything that needs a canonical ORDER across types —
- *  clamping a status when an item is retyped, and sorting. */
-export const LADDER = ['draft', 'refined', 'in-progress', 'review', 'done'];
+ *  clamping a status when an item is retyped, and sorting: the built-in
+ *  vocabulary without the off-ladder `dropped`. */
+export const LADDER = STATUSES.filter((s) => recordTypes('backlog').some((t) => t.ladder.includes(s)));
 
-export const STATUS_LABEL = {
-    'draft': 'Draft',
-    'refined': 'Refined',
-    'in-progress': 'In progress',
-    'review': 'Review',
-    'done': 'Done',
-    'dropped': 'Dropped',
-};
+export const STATUS_LABEL = Object.fromEntries(builtinStatusNames('backlog')
+    .map((s) => [s, statusLabelIn('backlog', s)]));
 const STATUS_MACHINE = Object.fromEntries(
     Object.entries(STATUS_LABEL).map(([k, v]) => [v, k]));
 
 const customItemStatus = (s) => storeStatuses('backlog').find((x) => x.name === s);
-export const humanizeItemStatus = (s) => STATUS_LABEL[s] || customItemStatus(s)?.label
+// A status's label is its TYPE's (STORY-0073: a Story may call `refined`
+// "Ready" while an Epic still calls it Refined), so a caller with the item in
+// hand passes its type; without one it is the seed's — never another type's.
+const ownItemLabel = (s, type) => (type ? typeInfo('backlog', type)?.statuses.find((x) => x.name === s)?.label : null);
+export const humanizeItemStatus = (s, type = null) => ownItemLabel(s, type) || STATUS_LABEL[s] || customItemStatus(s)?.label
     || String(s || '').replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 export const machineItemStatus = (label) => STATUS_MACHINE[label]
     || storeStatuses('backlog').find((x) => (x.label || x.name) === label)?.name
@@ -151,47 +153,71 @@ const BACK_LABEL = {
 
 /**
  * The lifecycle buttons for one item: advance, step back, and drop.
+ *
+ * Drop, restore and the way back from a custom status name no status of their
+ * own: each asks the type which status plays the part (STORY-0066) — `dropped`
+ * to drop into, `start` to restore to, `work` to come back to. For a built-in
+ * type those are dropped, draft and in-progress, as they always were.
+ *
+ * A type of the project's own has no ladder of built-in rungs to walk: it
+ * moves along its own lifecycle, by its statuses' order and roles
+ * (./lifecycle_moves.js, STORY-0070).
  * @returns {Array<[label, targetStatus]>} first entry is the primary action.
  */
 export function stageActions(item) {
-    if (item?.status === 'dropped') return [['Restore to draft', 'draft']];
+    const type = item?.type;
+    if (isCustomType('backlog', type)) return lifecycleMoves('backlog', type, item?.status);
+    const dropped = roleStatus('backlog', type, 'dropped');
+    const drop = dropped ? [['Drop', dropped]] : [];
+    if (dropped && item?.status === dropped) {
+        const start = startStatus('backlog', type);
+        return [[`Restore to ${humanizeItemStatus(start, type).toLowerCase()}`, start]];
+    }
 
-    const ladder = ladderFor(item?.type);
+    const ladder = ladderFor(type);
     const i = ladder.indexOf(item?.status);
     // The project's own statuses (Settings › Record types) are places an item can
     // be PUT, not rungs: each is offered after the ladder's moves, and an item in
     // one is offered the way back to where it was configured to sit after.
-    const custom = customStatuses('backlog', item?.type);
-    const into = custom.filter((s) => s.name !== item?.status)
+    // A custom status that holds the `dropped` role is offered once, as Drop.
+    const custom = customStatuses('backlog', type);
+    const into = custom.filter((s) => s.name !== item?.status && s.name !== dropped)
         .map((s) => [`Move to ${s.label || s.name}`, s.name]);
-    const mine = customStatus('backlog', item?.type, item?.status);
+    const mine = customStatus('backlog', type, item?.status);
     if (mine) {
+        const work = roleStatus('backlog', type, 'work');
         const back = ladder.includes(mine.after) ? mine.after
-            : ladder.includes('in-progress') ? 'in-progress' : ladder[0];
-        return [[`Back to ${humanizeItemStatus(back)}`, back],
-            ...(mine.category === 'finished' ? [] : into), ['Drop', 'dropped']];
+            : ladder.includes(work) ? work : ladder[0];
+        return [[`Back to ${humanizeItemStatus(back, type)}`, back],
+            ...(mine.category === 'finished' ? [] : into), ...drop];
     }
     // A status this type does not use (left behind by a hand edit, or by a
     // retype the server could not clamp) — offer the way back onto the ladder.
-    if (i < 0) return [[`Move to ${humanizeItemStatus(ladder[0])}`, ladder[0]], ['Drop', 'dropped']];
+    if (i < 0) return [[`Move to ${humanizeItemStatus(ladder[0], type)}`, ladder[0]], ...drop];
 
+    // The fixed button text names the SEED's word for the target, so a status
+    // this type calls something else (STORY-0073: a Story's `refined` called
+    // "Ready") is named by its own label — "Move to Ready", "Back to Ready".
+    const seedWord = (s) => humanizeItemStatus(s, type) === STATUS_LABEL[s];
     const out = [];
     if (i + 1 < ladder.length) {
         const next = ladder[i + 1];
-        out.push([ADVANCE_LABEL[next] || `Move to ${humanizeItemStatus(next)}`, next]);
+        out.push([(seedWord(next) && ADVANCE_LABEL[next]) || `Move to ${humanizeItemStatus(next, type)}`, next]);
     }
     if (i > 0) {
         const prev = ladder[i - 1];
         // From the terminal state this reads as reopening, not stepping back.
-        out.push([i === ladder.length - 1 ? 'Reopen' : (BACK_LABEL[prev] || `Back to ${humanizeItemStatus(prev)}`), prev]);
+        out.push([i === ladder.length - 1 ? 'Reopen' : ((seedWord(prev) && BACK_LABEL[prev]) || `Back to ${humanizeItemStatus(prev, type)}`), prev]);
     }
-    if (item?.status !== 'done') out.push(...into, ['Drop', 'dropped']);
+    // A finished rung (done) is not dropped, and offers nothing but the way back.
+    if (!isFinished('backlog', type, item?.status)) out.push(...into, ...drop);
     return out;
 }
 
-/** The one transition with a precondition — and only for the types that have
- *  it. A task never passes through `refined`, so nothing gates a task. */
-export const isGated = (target) => target === 'refined';
+/** The one transition with a precondition — moving into the type's `ready`
+ *  status (refined), and only for the types that have one. A task never passes
+ *  through `refined`, so nothing gates a task. Without a type, a story's. */
+export const isGated = (target, type = 'story') => !!target && roleStatus('backlog', type, 'ready') === target;
 
 /**
  * Every type the STORE can hold, in hierarchy order. Anything that has to
@@ -199,7 +225,7 @@ export const isGated = (target) => target === 'refined';
  * tracker still has to draw with the right glyph and label when the same store
  * is opened as a plain backlog.
  */
-export const ALL_TYPES = ['project', 'epic', 'story', 'task'];
+export const ALL_TYPES = recordTypes('backlog').map((t) => t.name);
 
 /**
  * The types this deployment OFFERS. Tracker mode adds `project` as the level
@@ -210,16 +236,14 @@ export const ALL_TYPES = ['project', 'epic', 'story', 'task'];
  * may have been written in the other mode, so nothing may refuse to draw a type
  * merely because this deployment would not create one.
  */
-export const TYPES = TRACKER ? ALL_TYPES : ['epic', 'story', 'task'];
+export const TYPES = offeredTypes('backlog').map((t) => t.name);
 
-export const TYPE_LABEL = { project: 'Project', epic: 'Epic', story: 'Story', task: 'Task' };
-export const TYPE_ICON = {
-    project: 'folder_special', epic: 'workspaces',
-    story: 'article', task: 'check_box_outline_blank',
-};
+export const TYPE_LABEL = Object.fromEntries(recordTypes('backlog').map((t) => [t.name, t.label]));
+export const TYPE_ICON = Object.fromEntries(recordTypes('backlog').map((t) => [t.name, t.icon]));
 
 /**
- * File prefix per type — the SAME table as BacklogItem.Prefixes on the bridge.
+ * File prefix per type — the SAME table as RecordTypes.BacklogPrefixes on the
+ * bridge, renamed as this project's numbering says.
  *
  * A project is `PROJ`, not `PROJECT`, so nothing may derive a reference by
  * upper-casing the type. This used to do exactly that, which was correct only
@@ -227,11 +251,34 @@ export const TYPE_ICON = {
  */
 export const TYPE_PREFIX = BACKLOG_PREFIXES;
 
-export const typeLabelOf = (t) => TYPE_LABEL[t] || 'Task';
+export const typeLabelOf = (t) => typeInfo('backlog', t)?.label || TYPE_LABEL.task || 'Task';
 
-/** `EPIC-0007` — how an item is referred to from a bug's `links` and in prose. */
+/**
+ * A type's glyph, read from the table when it is asked for (STORY-0068):
+ * `TYPE_ICON` above is what the table said when the page loaded, which is the
+ * same thing on a page — a type save reloads it — but not to a module that
+ * draws a type the table gained since. `fallback` for a type it does not know.
+ */
+export const typeIconOf = (t, fallback = 'task') => recordIcon('backlog', t, fallback);
+
+/**
+ * A status pill's classes: its own `bd-status--<name>`, and the built-in pill
+ * it wears besides — by its role, or for a status of the project's own with
+ * none, by its category (./schema.js `statusLook`). The board, the item page
+ * and the list tiles all draw a pill with this, so a Question's `answering`
+ * looks like work in progress wherever it shows.
+ */
+export const statusPillClass = (type, status) => {
+    const look = statusLook('backlog', type, status);
+    return `bd-status bd-status--${String(status || '').replace(/[^\w-]/g, '')}${look ? ` bd-status--${look}` : ''}`;
+};
+
+/** `EPIC-0007` — how an item is referred to from a bug's `links` and in prose.
+ *  The prefix is the table's, read now, so a type of the project's own reads
+ *  as its own (`Q-0012`) from the moment the table has it; a type the table
+ *  does not know reads as a task, as it always has. */
 export const itemRef = (item) =>
-    `${TYPE_PREFIX[item?.type] || TYPE_PREFIX.task}-${padId('backlog', item?.id ?? '')}`;
+    `${typeInfo('backlog', item?.type)?.prefix || TYPE_PREFIX[item?.type] || TYPE_PREFIX.task}-${padId('backlog', item?.id ?? '')}`;
 
 /** Tab / tile label. The bare id says nothing about which item you left open. */
 export const itemLabel = (item) =>
@@ -255,8 +302,11 @@ export const REFINEMENT_RULES = [
     // nobody can satisfy from the page is a button that never enables.
     { key: 'points', label: 'Has an estimate',
       test: (i) => isHidden('backlog', i.type, 'points') || String(i.points || '').trim().length > 0 },
+    // Top level is what the type says: a project, an epic (whose project is the
+    // tracker's level), and any type of the project's own that lists no parents.
     { key: 'parent', label: 'Sits under a parent (top-level items are exempt)',
-      test: (i) => i.type === 'epic' || i.type === 'project' || Number(i.parent) > 0 },
+      test: (i) => i.type === 'epic' || i.type === 'project' || (isCustomType('backlog', i.type) && parentTypes('backlog', i.type).length === 0)
+          || Number(i.parent) > 0 },
 ];
 
 /** Every unmet rule, so the UI can list what is still missing rather than
@@ -465,7 +515,7 @@ function mapItem(raw, byId) {
         projectRef: projectRefOf(raw, byId),
         depth: depthOf(raw, byId),
         ladder: ladderFor(raw.type),
-        statusLabel: humanizeItemStatus(raw.status),
+        statusLabel: humanizeItemStatus(raw.status, raw.type),
         typeLabel: typeLabelOf(raw.type),
         criteria,
         criteriaDone: criteria.filter((c) => c.done).length,
@@ -507,6 +557,12 @@ export async function loadBacklog() {
  * a whole finished subtree leaves them — and is then what "Closed" / "Done"
  * show. Derived on load, like dueState, so a filter's answer cannot change
  * under it mid-session.
+ *
+ * It asks no type (STORY-0069): whatever hangs under a record holds it open,
+ * a type of the project's own included — a story done while a Question filed
+ * under it is still open is not finished, and neither is a Decision whose
+ * tasks are not, whether or not the table lists it as their parent. What is
+ * finished is each record's own status CATEGORY, as everywhere else.
  */
 export function markFinished(items) {
     const kids = new Map();
@@ -678,11 +734,7 @@ export function treeRows(match, collapsed = new Set(), compare = null) {
  * bridge does not enforce type pairs either (it enforces existence and
  * acyclicity, the two failures that actually break the tree).
  */
-export const parentTypesFor = (childType) =>
-    childType === 'epic' ? ['project']
-    : childType === 'story' ? ['epic', 'project']
-    : childType === 'task' ? ['story', 'epic', 'project']
-    : [];
+export const parentTypesFor = (childType) => parentTypes('backlog', childType);
 
 /**
  * The mirror: types that may hang UNDER `parentType`, which is what the picker
@@ -692,11 +744,43 @@ export const parentTypesFor = (childType) =>
  * project" is the arrangement a follow-up tracker is mostly made of, where an
  * epic in between would be an empty ceremony record.
  */
-export const childTypesFor = (parentType) =>
-    parentType === 'project' ? ['epic', 'story', 'task']
-    : parentType === 'epic' ? ['story']
-    : parentType === 'story' ? ['task']
-    : [];
+export const childTypesFor = (parentType) => childTypes('backlog', parentType);
+
+/** A type's label for a burndown scope's words — the table's, else its name
+ *  (a type the table no longer knows, which a saved tile may still name). */
+export const scopeLabelOf = (name) => typeInfo('backlog', name)?.label || String(name || '');
+
+/**
+ * The types a burndown can be scoped to one record of (STORY-0037, STORY-0038,
+ * STORY-0069), as `{name, label, seed}`: first the two it has always offered,
+ * an epic and a project, in the order its Scope select has always listed them
+ * (./schema.js `seedContainers`); then, in the table's order, every type of
+ * the project's OWN that is a container (./schema.js `containerTypes`: some
+ * type lists it as a parent) or a record of which holds children in the store
+ * as loaded. `parents` is a guide for pickers, never enforced, so a Decision
+ * may hold tasks that never listed it: its burndown is offered all the same,
+ * because what it measures is the records under it, not what the table
+ * expected there. Read at call time, so a store that gains a child offers its
+ * parent's type on the next look.
+ *
+ * A built-in type keeps what it had. A story is a container by the table (a
+ * task lists it) and holds tasks in most stores, and a task may hold a record
+ * filed under it by hand, but neither was ever a scope: offering them would
+ * change the select of a project that configures nothing, which the contract's
+ * first rule forbids (docs/record-types.md). A type the table does not know at
+ * all is not offered either; a tile already bound to one keeps its binding
+ * (dashboards/tile_editor.js adds the saved kind back).
+ */
+export function scopeTypes() {
+    const holders = new Set(ITEMS.map((i) => Number(i.parent)).filter((p) => p > 0));
+    const holding = new Set(ITEMS.filter((i) => holders.has(Number(i.id))).map((i) => i.type));
+    const containers = new Set(containerTypes('backlog'));
+    const seeds = seedContainers('backlog');
+    const own = recordTypes('backlog').map((t) => t.name)
+        .filter((n) => isCustomType('backlog', n) && (containers.has(n) || holding.has(n)));
+    return [...seeds.map((name) => ({ name, label: scopeLabelOf(name), seed: true })),
+        ...own.map((name) => ({ name, label: scopeLabelOf(name), seed: false }))];
+}
 
 /**
  * The ancestor this item is due AFTER, if any.

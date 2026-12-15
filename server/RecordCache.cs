@@ -42,6 +42,16 @@ using System.Text.Json;
 /// </para>
 ///
 /// <para>
+/// WHAT A PARSE READS BESIDES THE FILE. Since STORY-0067 a record's type may
+/// come from its file's PREFIX, which the project's types and numbering decide
+/// — and project.json changes by a pull or a hand edit as easily as through a
+/// save. So a cache may be given a <c>context</c>: a stamp of everything a
+/// parse reads from outside the file. It is compared on every lookup, and is
+/// written beside the rows; a different one means every parse is stale, so
+/// they are all thrown away, exactly as a different build is.
+/// </para>
+///
+/// <para>
 /// Records handed out are shared between requests and MUST be treated as
 /// read-only; an edit goes to the file, and the next lookup sees it there.
 /// </para>
@@ -77,13 +87,17 @@ sealed class RecordCache<T> : IDisposable where T : class
     {
         public int Format { get; set; }
         public string Build { get; set; } = "";
+        public string Context { get; set; } = "";
         public List<Row> Rows { get; set; } = new();
     }
 
     readonly string _dir;
     readonly string[] _patterns;
     readonly Func<string, T?> _parse;
+    readonly Func<string>? _context;
     readonly string? _file;
+    /// <summary>The context the entries were parsed under (see the class remarks).</summary>
+    string _stamp = "";
     readonly object _gate = new();
     readonly object _saveGate = new();
     readonly Dictionary<string, Entry> _entries = new(StringComparer.OrdinalIgnoreCase);
@@ -92,12 +106,29 @@ sealed class RecordCache<T> : IDisposable where T : class
     Timer? _saveTimer;
 
     /// <param name="persistTo">Where to mirror the cache, or null to keep it in memory only.</param>
-    public RecordCache(string dir, string[] patterns, Func<string, T?> parse, string? persistTo)
+    /// <param name="context">A stamp of what a parse reads besides the file, or null when nothing.</param>
+    public RecordCache(string dir, string[] patterns, Func<string, T?> parse, string? persistTo, Func<string>? context = null)
     {
         _dir = dir;
         _patterns = patterns;
         _parse = parse;
         _file = persistTo;
+        _context = context;
+    }
+
+    /// <summary>Throw every parse away when what they were parsed under has
+    /// changed since (see the class remarks). Called under the gate.</summary>
+    void CheckContext()
+    {
+        if (_context is null) return;
+        var now = _context();
+        if (now == _stamp) return;
+        _stamp = now;
+        if (_entries.Count == 0 && _snapshot is null) return;
+        _entries.Clear();
+        _snapshot = null;
+        _dirty = true;
+        ScheduleSave();
     }
 
     /// <summary>
@@ -110,6 +141,7 @@ sealed class RecordCache<T> : IDisposable where T : class
         lock (_gate)
         {
             EnsureLoaded();
+            CheckContext();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var changed = false;
             if (Directory.Exists(_dir))
@@ -139,6 +171,7 @@ sealed class RecordCache<T> : IDisposable where T : class
         lock (_gate)
         {
             EnsureLoaded();
+            CheckContext();
             var fi = new FileInfo(Path.Combine(_dir, fileName));
             if (!fi.Exists)
             {
@@ -147,6 +180,24 @@ sealed class RecordCache<T> : IDisposable where T : class
             }
             if (Refresh(fi)) { _dirty = true; _snapshot = null; ScheduleSave(); }
             return _entries.TryGetValue(fi.Name, out var e) ? e.Rec : null;
+        }
+    }
+
+    /// <summary>
+    /// Forget every parse, so each file is read again on the next lookup. For
+    /// the one thing a file's own (mtime, size) cannot tell: a record whose
+    /// type comes from its PREFIX reads differently once the project's types or
+    /// prefixes change (STORY-0067), though the file has not.
+    /// </summary>
+    public void Forget()
+    {
+        lock (_gate)
+        {
+            EnsureLoaded();
+            _entries.Clear();
+            _snapshot = null;
+            _dirty = true;
+            ScheduleSave();
         }
     }
 
@@ -180,6 +231,7 @@ sealed class RecordCache<T> : IDisposable where T : class
         {
             var disk = JsonSerializer.Deserialize<Disk>(File.ReadAllBytes(_file), Json);
             if (disk is null || disk.Format != Format || disk.Build != Build) return;
+            _stamp = disk.Context;   // CheckContext throws the rows away if it has moved on
             foreach (var r in disk.Rows)
                 if (r.File.Length > 0) _entries[r.File] = new Entry(r.Mtime, r.Size, r.Seen, r.Rec);
         }
@@ -213,6 +265,7 @@ sealed class RecordCache<T> : IDisposable where T : class
                 {
                     Format = Format,
                     Build = Build,
+                    Context = _stamp,
                     Rows = _entries.OrderBy(e => e.Key, StringComparer.OrdinalIgnoreCase)
                         .Select(e => new Row { File = e.Key, Mtime = e.Value.Mtime, Size = e.Value.Size,
                                                Seen = e.Value.Seen, Rec = e.Value.Rec }).ToList(),
@@ -258,11 +311,28 @@ static class Records
 
     static string Key(string dir) => Path.GetFullPath(dir);
 
-    static RecordCache<Bug> NewBugs(string dir, string? file) =>
-        new(dir, new[] { "*-*.md" }, Bug.Parse, file);
+    static RecordCache<Bug> NewBugs(string dir, string? file, Store? s = null) =>
+        new(dir, new[] { "*-*.md" }, s is null ? Bug.Parse : f => Within(s, () => Bug.Parse(f)), file, ContextOf(s));
 
-    static RecordCache<BacklogItem> NewBacklog(string dir, string? file) =>
-        new(dir, new[] { "*-*.md" }, BacklogItem.Parse, file);
+    static RecordCache<BacklogItem> NewBacklog(string dir, string? file, Store? s = null) =>
+        new(dir, new[] { "*-*.md" }, s is null ? BacklogItem.Parse : f => Within(s, () => BacklogItem.Parse(f)), file, ContextOf(s));
+
+    /// <summary>
+    /// What a store's parse reads besides the file: its record types and
+    /// numbering (RecordTypes.ParseStamp) — a file under a custom type's prefix
+    /// reads as that type. A store's folders are parsed AS that store, whoever
+    /// asks: a lookup made outside a request (the watcher, a background task)
+    /// would otherwise read the files with the built-in table.
+    /// </summary>
+    static Func<string>? ContextOf(Store? s) => s is null ? null : () => s.Project.RecordTypes().ParseStamp;
+
+    static TRec Within<TRec>(Store s, Func<TRec> parse)
+    {
+        var was = Req.Maybe;
+        Req.Maybe = s;
+        try { return parse(); }
+        finally { Req.Maybe = was; }
+    }
 
     public static RecordCache<Bug> Bugs(string dir) => _bugs.GetOrAdd(Key(dir), d => NewBugs(d, null));
     public static RecordCache<BacklogItem> Backlog(string dir) => _backlog.GetOrAdd(Key(dir), d => NewBacklog(d, null));
@@ -273,9 +343,18 @@ static class Records
     {
         var cacheDir = Path.Combine(s.ConfigDir, "cache");
         if (s.HasBugs)
-            Replace(_bugs, Key(s.BugsDir), NewBugs(s.BugsDir, Path.Combine(cacheDir, "bugs.json")));
+            Replace(_bugs, Key(s.BugsDir), NewBugs(s.BugsDir, Path.Combine(cacheDir, "bugs.json"), s));
         if (s.HasBacklog)
-            Replace(_backlog, Key(s.BacklogDir), NewBacklog(s.BacklogDir, Path.Combine(cacheDir, "backlog.json")));
+            Replace(_backlog, Key(s.BacklogDir), NewBacklog(s.BacklogDir, Path.Combine(cacheDir, "backlog.json"), s));
+    }
+
+    /// <summary>Parse a store's records afresh: its types or prefixes changed
+    /// (POST /api/project/schema and /numbering), and a record read by its
+    /// prefix may now be of another type.</summary>
+    public static void Reparse(Store s)
+    {
+        if (s.HasBugs) Bugs(s.BugsDir).Forget();
+        if (s.HasBacklog) Backlog(s.BacklogDir).Forget();
     }
 
     /// <summary>Flush and forget a store's caches — it is being closed or rebuilt.</summary>

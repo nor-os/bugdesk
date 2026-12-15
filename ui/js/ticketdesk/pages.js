@@ -65,11 +65,12 @@ import { attachRecordTypeahead, openRecordPicker } from './item_picker.js';
 import { attachSelect, setRowVisible } from './select_field.js';
 import { mountCustomFields } from './custom_fields.js';
 import {
-    customStatus, displayValue, isHidden, snoozeNotice, sortValue as schemaSortValue, statusKnown,
-    storeFields as customColumns, withCustomStatuses,
+    customStatus, displayValue, isHidden, ladderOf, offeredTypes, putDownStatus, resolutionChoices, roleOf, roleStatus, snoozeNotice,
+    sortValue as schemaSortValue, startStatus, statusKnown, statusesOf, storeFields as customColumns, typeInfo,
 } from './schema.js';
-import { RESOLUTIONS, actionsFor, defaultActions, typeActions } from './workflow.js';
+import { actionsFor, defaultActions, duplicateAllowed, typeActions } from './workflow.js';
 import { convertRecord, convertedBanner } from './convert.js';
+import { landingStatus } from './retype.js';
 import { attachAutosave, autosaveMode } from './autosave.js';
 import { attachTagInput } from './tag_input.js';
 import { ITEMS, isClosedItem, loadBacklog } from './backlog_data.js';
@@ -81,7 +82,7 @@ import { paintRecordCount, publishRecordCount } from './record_count.js';
 import {
     esc, STAGES, TICKETS, TEAM, HUMAN_AUTHOR, AGENT_AUTHOR, assigneeOptions, formatStamp,
     fetchBug, patchBug, postComment, createBug, deleteBug, loadData, initials, teamNames,
-    machineStatus, machineType, typeCode, typeLabelOf, humanizeStatus, isClosed,
+    machineStatus, machineType, typeCode, typeLabelOf, bugTypeLabels, humanizeStatus, isClosed, unknownBugType,
 } from './data.js';
 
 /* Descriptions and comments render through the shared renderer in
@@ -209,7 +210,10 @@ const QUEUE_COLUMNS = [
     // `cellFilter: false` — "Filter by Summary ‘<the whole title>’" can only
     // ever match the one bug you right-clicked, so the menu omits it there.
     { header: 'Summary',  field: 'summary',   cell: (t) => t.summary,   toFilterValue: (v) => v, cellFilter: false },
-    { header: 'Status',   field: 'status',    cell: (t) => t.status,    toFilterValue: (v) => machineStatus(v) },
+    // The bug's own raw status when the row is in hand: a label belongs to its
+    // TYPE (STORY-0073), so a Chore's "Testing" may be its `investigation` while
+    // a Bug's is `testing`, and reading the label back would filter the wrong one.
+    { header: 'Status',   field: 'status',    cell: (t) => t.status,    toFilterValue: (v, t) => t?.rawStatus || machineStatus(v) },
     { header: 'Updated',  field: 'updated',   cell: (t) => t.sla,       toFilterValue: (v) => v },
     { header: 'Assignee', field: 'assignee',  cell: (t) => t.assignee,  toFilterValue: (v) => v },
     // The project's own fields (Settings › Record types), after the built-ins
@@ -234,12 +238,12 @@ const SEARCH_CUSTOM = [...customColumns('bugs'), ...customColumns('backlog')]
     .filter((f, i, all) => all.findIndex((g) => g.name === f.name) === i);
 const SEARCH_SIG = SEARCH_CUSTOM.length ? `:${SEARCH_CUSTOM.map((f) => f.name).join(',')}` : '';
 
-/** A bug's status as a position: the built-in order with custom statuses in
- *  their configured place (schema.js), for a sort by Status. */
+/** A bug's status as a position: its type's statuses in the record-type table,
+ *  custom ones in their configured place (schema.js), for a sort by Status. */
 function bugStatusRank(id) {
     const t = TICKETS.find((x) => x.id === id);
     if (!t) return 999;
-    const order = withCustomStatuses('bugs', t.rawType || 'bug', ['open', 'investigation', 'testing', 'closed']);
+    const order = statusesOf('bugs', t.rawType || 'bug').map((x) => x.name);
     const i = order.indexOf(t.rawStatus);
     return i < 0 ? order.length : i;
 }
@@ -391,7 +395,7 @@ function mountQueues(host, props, ctx) {
     const cellClause = (cm) => {
         const col = cm.colIdx == null ? null : QUEUE_COLUMNS[cm.colIdx];
         if (!col || col.cellFilter === false || cm.value == null) return null;
-        const value = col.toFilterValue(cm.value);
+        const value = col.toFilterValue(cm.value, cm.row ? TICKETS.find((x) => x.id === cm.row[QUEUE_ID_COL]) : null);
         if (value === '' || value == null) return null;
         return { col, value, clause: clause(col.field, 'is', value) };
     };
@@ -620,20 +624,31 @@ function mountQueues(host, props, ctx) {
 
 /* ── ticket mask (edit / new / search) ──────────────────────────── */
 
-/** Lifecycle stage actions, index === state.stage (0..3): the moves in
- *  bug_transitions.js, which the right-click menu offers too. */
-const STAGE_ORDER = ['open', 'investigation', 'testing', 'closed'];
+/** Where the chevrons stand for a status — index === state.stage (0..3), the
+ *  type's ladder in the record-type table, whose moves are in
+ *  bug_transitions.js and the right-click menu. A custom status stands where it
+ *  was configured to sit after, a finished one at the last chevron (Closed),
+ *  any other at the work status (Investigation) — it is somewhere a bug waits
+ *  while it is being worked. */
+/** The chevrons of a bug type: its ladder, each rung as the type calls it. For
+ *  every built-in type of an unconfigured project that is `STAGES`, exactly. */
+function stageItems(type = 'bug') {
+    const ladder = ladderOf('bugs', type);
+    const labels = ladder.length ? ladder.map((s) => humanizeStatus(s, type)) : STAGES;
+    return labels.map((s, i) =>
+        `<li class="td-stage" data-stage="${i}"><span class="td-stage__num">${i + 1}</span><span class="td-stage__label">${esc(s)}</span></li>`).join('');
+}
 
-/** Where the chevrons stand for a status. A custom one stands where it was
- *  configured to sit after, a finished one at Closed, any other at
- *  Investigation — it is somewhere a bug waits while it is being worked. */
 function stageIndexOf(status, type = 'bug') {
-    const i = STAGE_ORDER.indexOf(status);
+    const ladder = ladderOf('bugs', type);
+    const last = ladder.length - 1;
+    const i = ladder.indexOf(status);
     if (i >= 0) return i;
-    if (isClosed({ rawStatus: status, rawType: type })) return 3;
-    const after = customStatus('bugs', type, status)?.after;
-    const j = STAGE_ORDER.indexOf(after);
-    return j >= 0 && j < 3 ? j : 1;
+    if (isClosed({ rawStatus: status, rawType: type })) return last;
+    const j = ladder.indexOf(customStatus('bugs', type, status)?.after);
+    if (j >= 0 && j < last) return j;
+    const work = ladder.indexOf(roleStatus('bugs', type, 'work'));
+    return work >= 0 ? work : 1;
 }
 
 /** The status moves of one bug as context-menu entries, then a separator. */
@@ -642,9 +657,12 @@ function statusMenuItems(bug) {
     // The project's own actions (Settings › Workflow), beside the moves.
     const acts = bug ? actionsFor('bugs', bug.rawType || 'bug', bug.rawStatus) : [];
     if (!moves.length && !acts.length) return [];
+    // The icon says what the move does to it, by the target's role: closes it
+    // (done), sends it back to the start (start), or moves it on.
+    const role = (target) => roleOf('bugs', bug?.rawType || 'bug', target);
     return [
         ...moves.map(({ label, to: target }) => ({
-            label, icon: target === 'closed' ? 'task_alt' : target === 'open' ? 'undo' : 'swap_horiz',
+            label, icon: role(target) === 'done' ? 'task_alt' : role(target) === 'start' ? 'undo' : 'swap_horiz',
             action: `move:${target}:${label}`,
         })),
         ...acts.map((a) => ({ label: a.label, icon: 'bolt', action: `act:${a.id}` })),
@@ -661,7 +679,7 @@ async function runStatusMenuAction(action, bug) {
     try {
         const saved = await moveBug({ bugId: bug.bugId, from: bug.rawStatus, to: target, label, title: bug.summary });
         if (!saved) { statusLine('Status unchanged.'); return; }
-        statusLine(`Bug ${bug.id}: ${humanizeStatus(bug.rawStatus)} → ${humanizeStatus(target)}.`);
+        statusLine(`Bug ${bug.id}: ${humanizeStatus(bug.rawStatus, bug.rawType)} → ${humanizeStatus(target, bug.rawType)}.`);
         await loadData();
         _eventBus?.emit?.(busEvent('bugs:changed'), { store: 'bugs', id: bug.bugId });
     } catch (err) {
@@ -692,12 +710,13 @@ async function runBugAction(bug, id) {
 }
 
 /** A comment's status tag: the header note `status: testing -> closed`, shown
- *  as "Testing → Closed". Any other note is shown as written. */
-export function statusTag(note) {
+ *  as "Testing → Closed" — as the bug's type calls each, when it is given.
+ *  Any other note is shown as written. */
+export function statusTag(note, type = null) {
     const text = String(note || '').trim();
     if (!text) return '';
     const m = /^status:\s*(\S+)\s*->\s*(\S+)$/i.exec(text);
-    const label = m ? `${humanizeStatus(m[1])} → ${humanizeStatus(m[2])}` : text;
+    const label = m ? `${humanizeStatus(m[1], type)} → ${humanizeStatus(m[2], type)}` : text;
     return `<span class="td-chip td-chip--status" title="${esc(text)}">${esc(label)}</span>`;
 }
 /** Actions that are NOT a step along the ladder. They sit after the stage
@@ -706,9 +725,12 @@ export function statusTag(note) {
  *  here only while the type has no action list of its own — once it has, the
  *  list says whether (and how) it is offered, among the moves. */
 const WORKFLOW_ACTIONS = [
-    { id: 'duplicate', label: 'Mark as duplicate and close', icon: 'content_copy',
-      title: 'Pick the record this duplicates, link it, and close this one',
-      when: (closed, type) => !closed && !typeActions('bugs', type) },
+    // Closed or dropped as the type's roles say (STORY-0066): the label is the
+    // default action's own, so the button names where the flow it runs ends.
+    { id: 'duplicate', label: (type) => defaultActions('bugs', type)[0].label, icon: 'content_copy',
+      title: (type) => `Pick the record this duplicates, link it, and ${
+          roleOf('bugs', type, putDownStatus('bugs', type)) === 'dropped' ? 'drop' : 'close'} this one`,
+      when: (closed, type) => !closed && !typeActions('bugs', type) && duplicateAllowed('bugs', type) },
     { id: 'convert', label: 'Convert to backlog item…', icon: 'swap_horiz',
       title: 'It is feature work: move it to the backlog, with its comments and history',
       when: (closed) => !closed && storesAvailable().includes('backlog') },
@@ -716,6 +738,9 @@ const WORKFLOW_ACTIONS = [
       title: 'Delete this bug — it is moved to the store\'s trash',
       when: () => true },
 ];
+
+/** A workflow action's label or title: written out, or worked out for the type. */
+const textOf = (text, type) => (typeof text === 'function' ? text(type) : text);
 
 /**
  * Ask, then delete one bug. The bridge moves the file to the store's trash
@@ -745,13 +770,16 @@ async function confirmDeleteBug(bug) {
 }
 const STAGE_STATUS = ['Open', 'Investigation', 'Testing', 'Closed'];
 
-/** How it ended (STORY-0050) — set by Close and Duplicate, editable here. A
- *  value that is not one of the six (typed by hand) is kept as an option of its
- *  own, or the next ordinary save would quietly remove it. */
-const resolutionSelect = (cur) => `<select class="ea-tin" data-f="resolution">
-    <option value=""${cur ? '' : ' selected'}>—</option>
-    ${(cur && !RESOLUTIONS.some(([v]) => v === cur) ? [...RESOLUTIONS, [cur, cur]] : RESOLUTIONS)
-        .map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+/** How it ended (STORY-0050) — set by Close and Duplicate, editable here. What
+ *  it offers follows the bug's status (STORY-0064): what that status allows, so
+ *  an open bug offers nothing but "—". A value outside that list (typed by hand,
+ *  or allowed before the list was narrowed) is kept as an option of its own, or
+ *  the next ordinary save would quietly remove it. */
+const resolutionOptions = (type, status, cur) => `<option value=""${cur ? '' : ' selected'}>—</option>
+    ${resolutionChoices('bugs', type, status, cur)
+        .map(({ value: v, label: l }) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}`;
+const resolutionSelect = (t) => `<select class="ea-tin" data-f="resolution">${
+    resolutionOptions(t.rawType || 'bug', t.rawStatus, t.resolution || '')}</select>`;
 const SEV_PRI = { crash: 1, high: 2, medium: 3, low: 4 };
 
 function maskSections(t, mode) {
@@ -793,10 +821,10 @@ function maskSections(t, mode) {
                     : '')}
             ${field('Status', statusCtrl)}
             <div class="td-field td-span2"><label class="${search ? '' : 'td-req'}">Title</label>${tin('summary', t.summary)}</div>
-            ${field('Type', sel('type', ['Bug', 'Regression', 'Chore'], typeLabelOf(t.type)), true)}
+            ${field('Type', sel('type', bugTypeLabels(t.type, t.rawType), typeLabelFor(t.rawType, t.type)), true)}
             ${hideRow('severity', field('Severity', sel('severity', ['crash', 'high', 'medium', 'low'], t.severity || 'medium'), true))}
             ${hideRow('subsystem', field('Subsystem', tin('subsystem', t.subsystem)))}
-            ${mode === 'edit' ? hideRow('resolution', field('Resolution', resolutionSelect(t.resolution))) : ''}
+            ${mode === 'edit' ? hideRow('resolution', field('Resolution', resolutionSelect(t))) : ''}
             ${mode === 'search' ? '' : field('Assignee', `<div class="td-assignee">${sel('assignee', assigneeOptions(true, t.assignee), t.assignee || '')}<button type="button" class="ea-btn td-reassign" data-a="reassign" title="Reassign this bug">${icon('person_search')}</button></div>`)}
             ${mode === 'edit' ? field('Reporter', `<div class="td-assignee">${sel('reporter', assigneeOptions(true, t.reporter), t.reporter || '')}<button type="button" class="ea-btn td-reassign" data-a="setreporter" title="Change who this bug goes back to">${icon('person_edit')}</button></div>`) : ''}
             <div class="td-field td-span2" data-row="labels"><label>Labels</label>${tin('labels', (t.labels || []).join(', '))}</div>
@@ -829,11 +857,28 @@ function maskSections(t, mode) {
     </section>`;
 }
 
+/** What the bug mask's Type select shows for a record of raw type `raw`
+ *  (coded `code`, as the queue codes it): a type the table does not know by
+ *  its own name, so a save sends it back as it was (./data.js unknownBugType);
+ *  any other by its label. */
+const typeLabelFor = (raw, code = typeCode(raw)) => unknownBugType(raw) || typeLabelOf(code);
+
+/** The type a NEW bug starts as: a Bug, unless the project retired it
+ *  (STORY-0073) — then the first type that may still be filed, so Create is
+ *  not refused for the one type the mask preselected. */
+export function newBugType() {
+    const offered = offeredTypes('bugs');
+    return offered.some((x) => x.name === 'bug') ? 'bug' : (offered[0]?.name || 'bug');
+}
+
 function mountTicket(host, props, ctx) {
     const mode = props?.mode === 'new' ? 'new' : props?.mode === 'search' ? 'search' : 'edit';
+    const first = mode === 'new' ? newBugType() : 'bug';
     const t = mode === 'edit'
         ? (TICKETS.find((x) => x.id === props?.id) || TICKETS[0])
-        : { id: '', bugId: null, pri: 3, type: 'BUG', summary: '', status: 'Open', rawStatus: 'open',
+        : { id: '', bugId: null, pri: 3, type: first === 'bug' ? 'BUG' : typeCode(first), summary: '',
+            status: humanizeStatus(startStatus('bugs', first), first),
+            rawStatus: startStatus('bugs', first), ...(first === 'bug' ? {} : { rawType: first }),
             sla: '', assignee: HUMAN_AUTHOR, subsystem: '', severity: 'medium', labels: [], links: [] };
 
     if (mode === 'edit' && !t) {
@@ -843,7 +888,12 @@ function mountTicket(host, props, ctx) {
     }
     // `status` is the raw status, which may be a custom one (Settings › Record
     // types); `stage` is only where the chevrons stand.
-    const state = { stage: t.stage ?? 0, status: t.rawStatus || 'open', dirty: false };
+    const state = { stage: t.stage ?? 0, status: t.rawStatus || startStatus('bugs', t.rawType || 'bug'), dirty: false,
+        // The type and status the bug has on disk, and where a retype lands a
+        // status the new type has no match for, as the user chose it
+        // (STORY-0071). `asking` is true while that question is open.
+        savedType: t.rawType || 'bug', savedStatus: t.rawStatus || startStatus('bugs', t.rawType || 'bug'),
+        landing: null, asking: false };
 
     const banner = mode === 'new'
         ? `<div class="td-banner">${icon('add_circle')} <b>New Bug</b> — fill in the mask and Create. The bug ID is assigned automatically on save.</div>`
@@ -856,8 +906,7 @@ function mountTicket(host, props, ctx) {
         ${banner}
         ${mode === 'edit' ? `
         <div class="td-stagebar">
-            <ol class="td-stages">${STAGES.map((s, i) =>
-                `<li class="td-stage" data-stage="${i}"><span class="td-stage__num">${i + 1}</span><span class="td-stage__label">${s}</span></li>`).join('')}
+            <ol class="td-stages" data-type="${esc(t.rawType || 'bug')}">${stageItems(t.rawType || 'bug')}
             </ol>
         </div>
         <div class="td-stageactions">
@@ -1109,7 +1158,7 @@ function mountTicket(host, props, ctx) {
         const slot = host.querySelector('[data-slot="customfields"]');
         if (slot) {
             customFieldsCtl = mountCustomFields(slot, {
-                store: 'bugs', type: machineType(typeLabelOf(t.type)) || 'bug',
+                store: 'bugs', type: unknownBugType(t.rawType) || machineType(typeLabelOf(t.type)) || 'bug',
                 values: t.fields || {}, creating: mode === 'new',
                 onChange: () => setDirty(true),
             });
@@ -1178,7 +1227,7 @@ function mountTicket(host, props, ctx) {
             // whatever its status, the same rule the Search box (Ctrl+K) applies.
             const exact = text.startsWith('#') ? parseRef(text.slice(1), 'bugs') : null;
             const closedWanted = !!exact || host.querySelector('[data-f="includeClosed"]')?.checked
-                || (status && status !== '(any)' && status === 'closed');
+                || (status && status !== '(any)' && TICKETS.some((tk) => tk.status === status && isClosed(tk)));
             const bugs = TICKETS.filter((tk) => {
                 if (exact) return exact.store === 'bugs' && Number(tk.bugId) === exact.id;
                 if (!closedWanted && isClosed(tk)) return false;
@@ -1382,6 +1431,11 @@ function mountTicket(host, props, ctx) {
     /* ── mode: edit — live bug detail wired to the bridge ─────────── */
 
     const renderStages = () => {
+        // The chevrons are the type's ladder: a retype into a type that walks
+        // others (a Chore without `testing`, STORY-0073) redraws them first.
+        const ol = $('.td-stages');
+        const now = machineType(fval('type')) || t.rawType || 'bug';
+        if (ol && ol.dataset.type !== now) { ol.dataset.type = now; ol.innerHTML = stageItems(now); }
         $$('.td-stage').forEach((el) => {
             const i = Number(el.dataset.stage);
             el.classList.toggle('td-stage--done', i < state.stage);
@@ -1400,7 +1454,7 @@ function mountTicket(host, props, ctx) {
                 `<button class="ea-btn td-stageaction td-stageaction--custom" data-wact="${esc(a.id)}">${icon('bolt')} ${esc(a.label)}</button>`).join('')
             + WORKFLOW_ACTIONS.filter((a) => a.when(closed, type)).map((a) =>
                 `<button class="ea-btn td-stageaction td-stageaction--alt" data-wfa="${esc(a.id)}"
-                         title="${esc(a.title)}">${icon(a.icon)} ${esc(a.label)}</button>`).join('');
+                         title="${esc(textOf(a.title, type))}">${icon(a.icon)} ${esc(textOf(a.label, type))}</button>`).join('');
     };
 
     // Move to a stage: reflect it in the read-only Status + chevrons, mark dirty.
@@ -1408,19 +1462,89 @@ function mountTicket(host, props, ctx) {
         state.status = target;
         state.stage = stageIndexOf(target, machineType(fval('type')) || t.rawType);
         renderStages();
-        setV('status', humanizeStatus(target));
+        setV('status', humanizeStatus(target, machineType(fval('type')) || t.rawType));
         markStatus();
         setDirty(true);
+    };
+    // The Resolution dropdown follows the status the bug is in, or is being
+    // moved to (STORY-0064), keeping whatever it holds.
+    const syncResolution = () => {
+        const el = host.querySelector('select[data-f="resolution"]');
+        if (!el || mode !== 'edit') return;
+        const cur = el.value;
+        el.innerHTML = resolutionOptions(machineType(fval('type')) || t.rawType || 'bug', state.status, cur);
+        el.value = cur;
     };
     // A status the schema does not know — removed from Settings › Record types,
     // or typed into the file by hand — is shown as it is and marked, never fixed up.
     const markStatus = () => {
+        syncResolution();
         const el = host.querySelector('[data-f="status"]');
         if (!el || mode === 'search') return;
         const known = statusKnown('bugs', machineType(fval('type')) || t.rawType || 'bug', state.status);
         el.classList.toggle('td-unknown', !known);
         el.title = known ? '' : `'${state.status}' is not a status this project knows. It is kept as it is; move the bug to fix it.`;
     };
+    // A retype changes what the status allows as much as a move does: a Chore
+    // may have narrowed `closed` where a Bug did not, and the bridge checks the
+    // resolution against the type the save leaves the bug in. So the Type
+    // select redraws the Resolution dropdown (and the unknown-status mark) too.
+    if (mode !== 'search') host.querySelector('[data-f="type"]')?.addEventListener('change', markStatus);
+    // ...and the chevrons and the move buttons: they are the type's ladder and
+    // its moves, so a retype redraws them at once (STORY-0073), whether or not
+    // a save later maps the status.
+    const restage = () => {
+        state.stage = stageIndexOf(state.status, machineType(fval('type')) || t.rawType);
+        renderStages();
+    };
+    if (mode !== 'search') host.querySelector('[data-f="type"]')?.addEventListener('change', restage);
+    // A retype whose status has no match in the new type asks where it goes
+    // (STORY-0071) when the type changes — an auto-save cannot ask — and the
+    // answer is sent with the save as `statusMap`. Where the status does match
+    // (by role, or by category), nothing is asked: the bridge maps it.
+    // Cancelling puts the type back.
+    // What is asked about is the status ON DISK, because that is the only one
+    // the bridge maps: a status moved on the chevrons in the same edit is the
+    // user's own choice, checked against the new type as any move is — so then
+    // nothing is asked, and a new type that lacks it is said at once rather
+    // than by a refused save.
+    // The change event has already marked the page edited, which with auto-save
+    // on schedules a save; while the question is open that save waits
+    // (`state.asking`, read by the auto-save's isDirty), and is scheduled again
+    // once it is answered — run early, it would carry no answer, the bridge
+    // would send the status to the start, and Cancel could not take it back.
+    const onTypeChange = async () => {
+        const next = machineType(fval('type'));
+        state.landing = null;
+        const was = state.savedType;
+        if (!next || next === was) return;
+        if (state.status !== state.savedStatus) {
+            const own = statusesOf('bugs', next);
+            if (typeInfo('bugs', next)?.custom && !own.some((x) => x.name === state.status)) {
+                statusLine(`${typeLabelOf(typeCode(next))} has no status ${humanizeStatus(state.status, was)} — move #${t.bugId} to one of ${
+                    own.map((x) => x.label || x.name).join(', ')} before it is saved.`);
+            }
+            return;
+        }
+        state.asking = true;
+        let asked;
+        try {
+            asked = await landingStatus({ fromStore: 'bugs', fromType: was, status: state.savedStatus, toType: next, what: `#${t.bugId}` });
+        } finally { state.asking = false; }
+        if (machineType(fval('type')) !== next) return;      // changed again while it asked
+        if (!asked) {
+            setV('type', typeLabelFor(was));
+            syncTypeRows();
+            markStatus();
+            restage();
+            statusLine(`#${t.bugId} keeps its type.`);
+        } else {
+            state.landing = { type: next, statusMap: asked.statusMap };
+        }
+        // The save held back while it asked (other edits may be waiting too).
+        if (state.dirty) autosave?.edited();
+    };
+    if (mode === 'edit' && t.bugId) host.querySelector('[data-f="type"]')?.addEventListener('change', onTypeChange);
 
     // assignee is EXPLICIT — sent to the bridge like any other field (the reassign picker sets it).
     const collectPatch = () => {
@@ -1446,6 +1570,9 @@ function mountTicket(host, props, ctx) {
         // Only the custom fields that changed — see custom_fields.js.
         const fields = customFieldsCtl?.collect() || {};
         if (Object.keys(fields).length) patch.fields = fields;
+        if (state.landing && state.landing.type === patch.type && Object.keys(state.landing.statusMap).length) {
+            patch.statusMap = state.landing.statusMap;
+        }
         // What a move saves besides its status — its message, and whatever its
         // flow set or cleared (Settings › Workflow) — over the form's values: the
         // move ran after them, so its "clear the assignee" wins.
@@ -1463,26 +1590,33 @@ function mountTicket(host, props, ctx) {
     };
     const fillBug = (bug) => {
         setV('summary', bug.title);
-        setV('status', humanizeStatus(bug.status));
+        setV('status', humanizeStatus(bug.status, bug.type));
         setV('severity', bug.severity);
         setV('subsystem', bug.subsystem || '');
         setV('labels', (bug.labels || []).join(', '));
-        setV('type', typeLabelOf(typeCode(bug.type)));
+        setV('type', typeLabelFor(bug.type));
         setV('assignee', bug.assignee || '');
         setV('reporter', bug.reporter || '');
-        setV('resolution', bug.resolution || '');
+        const res = host.querySelector('select[data-f="resolution"]');
+        if (res) {
+            res.innerHTML = resolutionOptions(bug.type || 'bug', bug.status || '', bug.resolution || '');
+            res.value = bug.resolution || '';
+        }
         setV('updated', formatStamp(bug.updated) || '—');
         state.updated = bug.updated || '';
         customFieldsCtl?.set(bug.fields || {});
         syncTypeRows();
         const conv = host.querySelector('[data-slot="converted"]');
         if (conv) conv.innerHTML = convertedBanner(bug);
-        state.status = bug.status || 'open';
+        state.status = bug.status || startStatus('bugs', bug.type || 'bug');
+        state.savedType = bug.type || 'bug';
+        state.savedStatus = state.status;
+        state.landing = null;
         state.stage = stageIndexOf(state.status, bug.type);
         renderStages();
         markStatus();
         Object.assign(t, {
-            summary: bug.title, status: humanizeStatus(bug.status), rawStatus: bug.status,
+            summary: bug.title, status: humanizeStatus(bug.status, bug.type || 'bug'), rawStatus: bug.status,
             assignee: bug.assignee || HUMAN_AUTHOR, reporter: bug.reporter || '', resolution: bug.resolution || '',
             severity: bug.severity, subsystem: bug.subsystem || 'unsorted',
             stage: bug.stage, sla: formatStamp(bug.updated), type: typeCode(bug.type), pri: SEV_PRI[bug.severity] || 3,
@@ -1514,7 +1648,7 @@ function mountTicket(host, props, ctx) {
                 <div class="td-wentry__head">
                     <b>${esc(c.author)}</b>
                     <span class="td-dim td-mono">${esc(formatStamp(c.date))}</span>
-                    ${statusTag(c.note)}
+                    ${statusTag(c.note, state.savedType)}
                     ${editButtonHTML()}
                 </div>
                 <div class="td-wentry__text td-md">${md(c.body)}</div>
@@ -1605,6 +1739,8 @@ function mountTicket(host, props, ctx) {
 
     const save = async ({ auto = false } = {}) => {
         if (!t.bugId) { statusLine('Local bug — nothing to persist.'); return; }
+        // A retype is waiting for where its status goes; the answer goes with the save.
+        if (state.asking) { statusLine('Choose the status for the new type first.'); return; }
         const fieldError = customFieldsCtl?.validate();
         if (fieldError) {
             statusLine(`Not saved: ${fieldError}`);
@@ -1622,6 +1758,21 @@ function mountTicket(host, props, ctx) {
             const updated = await patchBug(t.bugId, patch);
             if (auto) {
                 state.updated = updated.updated || state.updated;
+                // A retype may have moved the status (mapped by the bridge, or
+                // where the user chose). The page follows it, or the next save
+                // would send the old status as a move the new type refuses.
+                if (updated.type) state.savedType = updated.type;
+                if (updated.status) {
+                    if (state.status === patch.status && updated.status !== state.status) {
+                        state.status = updated.status;
+                        state.stage = stageIndexOf(state.status, updated.type);
+                        renderStages();
+                        setV('status', humanizeStatus(state.status, updated.type));
+                        markStatus();
+                    }
+                    state.savedStatus = updated.status;
+                }
+                if (state.landing?.type === patch.type) state.landing = null;
                 customFieldsCtl?.rebase(updated.fields || {});
                 setV('updated', formatStamp(updated.updated) || '—');
                 if ((state.edits || 0) === editsAtStart) { state.dirty = false; const a = $('[data-a="save"]'), c = $('[data-a="cancel"]'); if (a) a.disabled = true; if (c) c.disabled = true; }
@@ -1729,7 +1880,8 @@ function mountTicket(host, props, ctx) {
 
     autosave = mode === 'edit' && t.bugId ? attachAutosave({
         statusEl: $('[data-slot="savestate"]'),
-        isDirty: () => state.dirty,
+        // Not while the retype question is open: its answer is part of the save.
+        isDirty: () => state.dirty && !state.asking,
         save,
         ref: () => `BUG-${t.bugId}`,
     }) : null;
@@ -1790,7 +1942,8 @@ function mountTicket(host, props, ctx) {
     const convertThis = async () => {
         if (state.dirty) { statusLine('Save or cancel your edits first — the conversion copies what is on disk.'); return; }
         try {
-            const made = await convertRecord({ from: formatRef(bugRef(t.bugId), 'backlog'), store: 'bugs', title: t.summary || '' });
+            const made = await convertRecord({ from: formatRef(bugRef(t.bugId, t.rawType), 'backlog'), store: 'bugs', title: t.summary || '',
+                fromType: state.savedType, status: state.status });
             if (!made) { statusLine('Not converted.'); return; }
             await loadData();
             await loadBacklog();
@@ -2143,7 +2296,9 @@ export function backlogTeam(items) {
         if (!who) continue;                       // unassigned is not a person
         const key = who.toLowerCase();
         if (!seen.has(key)) seen.set(key, { name: who, open: 0 });
-        const bucket = (i.status === 'done' || i.status === 'dropped') ? done : open;
+        // Finished by its type's categories — done, dropped, or a finished status
+        // the project added — the same test every open view uses.
+        const bucket = isClosedItem(i) ? done : open;
         bucket.set(key, (bucket.get(key) || 0) + 1);
     }
     for (const [key, entry] of seen) entry.open = open.get(key) || 0;

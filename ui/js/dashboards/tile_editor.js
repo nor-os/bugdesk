@@ -24,6 +24,68 @@ const isRows = (kind) => kind === 'list' || kind === 'people';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const typeName = (src, value) => `bd_t_${src.id}_${String(value).replace(/[^A-Za-z0-9_-]/g, '_')}`;
 
+/**
+ * The burndown's scope kinds over the sources that have them (STORY-0069), as
+ * a Map of type → `{label, seed}` in the order they come: one record of each
+ * type that holds others — an epic and a project as always (`seed`), then a
+ * Question, a Decision, whatever types of the project's own the table and the
+ * records say (sources.js `scopes`). The kind is the type's name, so a binding
+ * saved as `{kind: 'epic'}` or `{kind: 'project'}` is one of these and opens
+ * as it was saved. `phase` and `all` are never a type's name (RecordSchema's
+ * reserved words), so they cannot collide.
+ *
+ * A tile's SAVED kind is always one of them, offered or not. A Decision is
+ * offered only while it holds something no type listed it for, and a type can
+ * be retired, removed or have its records retyped; were its kind left out, the
+ * settings would open on All records and an unrelated Save (a new title, a
+ * date) would quietly widen the burndown to the whole store, while the tile
+ * itself still read the record by its id (resolve.js) and showed nothing
+ * wrong until then. So the saved kind comes back, worded by the table or by
+ * its bare name.
+ */
+function scopeKinds(sources, binding = null) {
+    const out = new Map();
+    for (const src of sources) {
+        for (const sc of src.scopes?.() || []) if (!out.has(sc.type)) out.set(sc.type, { label: sc.label || sc.type, seed: !!sc.seed });
+    }
+    const saved = savedScope(binding)?.kind;
+    if (saved && !out.has(saved)) {
+        const src = sources.find((s) => s.id === binding.source) || sources[0];
+        out.set(saved, { label: src?.typeLabel?.(saved) || saved, seed: false });
+    }
+    return out;
+}
+
+/** A burndown binding's scope of one record, `{kind, id}`, or null (all records, a phase, not a burndown). */
+function savedScope(binding) {
+    const scope = binding?.plot === 'burndown' ? binding.scope : null;
+    return scope?.kind && scope.kind !== 'all' && scope.kind !== 'phase' ? scope : null;
+}
+
+/**
+ * The Scope select's kinds and the per-store pickers, in the order the form
+ * lists them: One phase keeps the place it has always had, after the first
+ * kind a store has always offered (One epic) and before the rest (One
+ * project), so a project that configures nothing sees the select it always
+ * saw; the types of the project's own come last.
+ */
+function scopeOrder(kinds) {
+    const list = [...kinds].map(([type, k]) => ({ type, ...k }));
+    const at = list.length && list[0].seed ? 1 : 0;
+    return [...list.slice(0, at), { type: 'phase', label: 'Phase' }, ...list.slice(at)];
+}
+
+/**
+ * A scope kind's record picker, per store. The two a store has always offered
+ * keep their names (`bd_epic_backlog`, `bd_project_tracker`), which no field
+ * of the form shares. A type of the project's own gets a namespace of its own
+ * (`bd_scope_decision_backlog`): its name is the project's choice, and a type
+ * called `filter`, `field`, `split`, `value`, `sort` or `types` would
+ * otherwise be the Filter select or another field of the same store.
+ */
+const scopeField = (kind, src, seed) => (seed ? `bd_${kind}_${src.id}`
+    : `bd_scope_${String(kind).replace(/[^A-Za-z0-9_-]/g, '_')}_${src.id}`);
+
 /** A schema field's name. FlexDesk 0.17 names it `key` (and its hint
  *  `description`); 0.16 said `name` and `help`. */
 const fieldKey = (f) => f.key ?? f.name;
@@ -107,32 +169,46 @@ export function dataFields(sources, binding, kind, preferred = null) {
             ? mine.valueField : (numeric.find((f) => f.key === 'points') || numeric[0])?.key || '';
     }
 
-    const scoped = sources.filter((s) => s.epics);
+    const scoped = sources.filter((s) => s.scopes);
     if (kind !== 'kpi' && scoped.length) {
         // Burndown (STORY-0037): its unit and scope, over the backlog or the
-        // tracker (STORY-0038: a PROJ record). The pickers are per store.
+        // tracker (STORY-0038: a PROJ record) — one record of any type that
+        // holds others (STORY-0069), or one phase. The pickers are per store.
+        const kinds = scopeKinds(scoped, binding);
+        const order = scopeOrder(kinds);
         fields.push({ name: 'bd_unit', label: 'Count', type: 'select',
             options: [{ value: 'points', label: 'Points' }, { value: 'items', label: 'Items' }] });
         fields.push({ name: 'bd_scope', label: 'Scope', type: 'select',
-            options: [{ value: 'all', label: 'All records' }, { value: 'epic', label: 'One epic' },
-                { value: 'phase', label: 'One phase' }, { value: 'project', label: 'One project' }] });
+            options: [{ value: 'all', label: 'All records' },
+                ...order.map((k) => ({ value: k.type, label: `One ${k.label.toLowerCase()}` }))] });
         const burn = binding?.plot === 'burndown' ? binding : null;
         defaults.bd_unit = burn?.unit === 'items' ? 'items' : 'points';
-        defaults.bd_scope = ['epic', 'phase', 'project'].includes(burn?.scope?.kind) ? burn.scope.kind : 'all';
+        const saved = burn?.scope?.kind;
+        defaults.bd_scope = saved === 'phase' || kinds.has(saved) ? saved : 'all';
         for (const src of scoped) {
             const mine = burn?.source === src.id ? burn : null;
-            const pick = (name, label, list, hint) => {
-                fields.push({ name: `bd_${name}_${src.id}`, label, type: 'select', hint,
+            const pick = (name, label, list, hint, seed) => {
+                const field = name === 'phase' ? `bd_phase_${src.id}` : scopeField(name, src, seed);
+                const word = label.toLowerCase();
+                fields.push({ name: field, label, type: 'select', hint,
                     options: list.map((e) => (typeof e === 'object' ? { value: String(e.id), label: e.label } : { value: e, label: e })),
-                    validator: (v) => (v ? null : list.length ? `Choose ${label === 'Epic' ? 'an' : 'a'} ${label.toLowerCase()}.` : `These records have no ${label.toLowerCase()}.`) });
+                    validator: (v) => (v ? null : list.length ? `Choose ${/^[aeiou]/.test(word) ? 'an' : 'a'} ${word}.` : `These records have no ${word}.`) });
                 const first = list[0];
-                defaults[`bd_${name}_${src.id}`] = mine?.scope?.kind === name
+                defaults[field] = mine?.scope?.kind === name
                     ? String(name === 'phase' ? mine.scope.phase : mine.scope.id)
                     : String((typeof first === 'object' ? first?.id : first) ?? '');
             };
-            pick('epic', 'Epic', src.epics(), 'The epic and everything under it.');
-            pick('phase', 'Phase', src.phases());
-            pick('project', 'Project', src.projects(), 'The project and everything under it.');
+            // Every kind any store offers gets a picker in each, so the shared
+            // Scope select never names a picker a store lacks: a store with no
+            // such record says so instead. The saved scope's picker lists the
+            // saved record whatever its type is now, so it opens on it.
+            const own = new Map((src.scopes() || []).map((sc) => [sc.type, sc.records]));
+            const kept = mine && savedScope(mine);
+            for (const k of order) {
+                if (k.type === 'phase') { pick('phase', 'Phase', src.phases()); continue; }
+                const list = kept?.kind === k.type && src.scopeRecords ? src.scopeRecords(k.type, kept.id) : own.get(k.type) || [];
+                pick(k.type, k.label, list, `The ${k.label.toLowerCase()} and everything under it.`, k.seed);
+            }
         }
     }
 
@@ -141,7 +217,7 @@ export function dataFields(sources, binding, kind, preferred = null) {
         fields.push({ name: 'bd_from', label: 'From', type: 'text', placeholder: 'YYYY-MM-DD (empty: the default)', validator: dateCheck,
             hint: 'Empty: 12 weeks back; for a burndown, the earliest created record.' });
         fields.push({ name: 'bd_to', label: 'To', type: 'text', placeholder: 'YYYY-MM-DD (empty: the default)', validator: dateCheck,
-            hint: 'Empty: today; for a burndown, the epic\'s or project\'s due date (or the phase\'s latest), else today.' });
+            hint: 'Empty: today; for a burndown, the target date of the record it is scoped to (or the phase\'s latest), else today.' });
         defaults.bd_from = binding?.from || '';
         defaults.bd_to = binding?.to || '';
     }
@@ -185,7 +261,7 @@ function rowsFields(sources, binding, kind, fields, defaults) {
 }
 
 /** Show the chosen store's pickers and the ones the chosen plot reads. */
-export function syncVisibility(api, sources, kind) {
+export function syncVisibility(api, sources, kind, binding = null) {
     const source = api.get('bd_source');
     if (isRows(kind)) {
         for (const src of sources) {
@@ -210,15 +286,16 @@ export function syncVisibility(api, sources, kind) {
     const dated = plot === 'perWeek' || plot === 'burndown';
     api.setVisible('bd_from', dated);
     api.setVisible('bd_to', dated);
-    const burn = plot === 'burndown' && !!sources.find((s) => s.id === source)?.epics;
-    if (sources.some((s) => s.epics) && kind !== 'kpi') {
+    const burn = plot === 'burndown' && !!sources.find((s) => s.id === source)?.scopes;
+    if (sources.some((s) => s.scopes) && kind !== 'kpi') {
         const scope = api.get('bd_scope');
         api.setVisible('bd_unit', burn);
         api.setVisible('bd_scope', burn);
-        for (const src of sources.filter((s) => s.epics)) {
-            for (const name of ['epic', 'phase', 'project']) {
-                api.setVisible(`bd_${name}_${src.id}`, burn && src.id === source && scope === name);
-            }
+        const scoped = sources.filter((s) => s.scopes);
+        const kinds = scopeKinds(scoped, binding);
+        for (const src of scoped) {
+            api.setVisible(`bd_phase_${src.id}`, burn && src.id === source && scope === 'phase');
+            for (const [name, k] of kinds) api.setVisible(scopeField(name, src, k.seed), burn && src.id === source && scope === name);
         }
     }
 }
@@ -258,12 +335,14 @@ export function bindingFrom(result, sources, kind, previous) {
     if (kind !== 'kpi' && ['count', 'sum', 'avg'].includes(plot)) binding.field = result[`bd_field_${src.id}`];
     if (kind !== 'kpi' && plot === 'count' && result[`bd_split_${src.id}`]) binding.split = result[`bd_split_${src.id}`];
     if (NUMERIC_PLOTS.has(plot)) binding.valueField = result[`bd_value_${src.id}`];
-    if (plot === 'burndown' && src.epics) {
+    if (plot === 'burndown' && src.scopes) {
         binding.unit = result.bd_unit === 'items' ? 'items' : 'points';
-        if (result.bd_scope === 'epic' || result.bd_scope === 'project') {
-            binding.scope = { kind: result.bd_scope, id: Number(result[`bd_${result.bd_scope}_${src.id}`]) };
-        } else if (result.bd_scope === 'phase') binding.scope = { kind: 'phase', phase: result[`bd_phase_${src.id}`] };
-        else binding.scope = { kind: 'all' };
+        // `{kind: <type>, id}`: the saved epic and project bindings' shape, for any type.
+        if (result.bd_scope === 'phase') binding.scope = { kind: 'phase', phase: result[`bd_phase_${src.id}`] };
+        else {
+            const k = result.bd_scope && result.bd_scope !== 'all' ? scopeKinds(sources.filter((s) => s.scopes), previous).get(result.bd_scope) : null;
+            binding.scope = k ? { kind: result.bd_scope, id: Number(result[scopeField(result.bd_scope, src, k.seed)]) } : { kind: 'all' };
+        }
     }
     if (plot === 'perWeek' || plot === 'burndown') {
         if (String(result.bd_from || '').trim()) binding.from = String(result.bd_from).trim();
@@ -301,7 +380,7 @@ export async function openTileSettings({ kind, config, schema, sources, preferre
         onFieldChange: (name, _value, api) => {
             if (sources.length && !absent) {
                 if (name === 'bd_plot' || (name === null && fresh)) suitChartType(api, api.get('bd_plot'));
-                syncVisibility(api, sources, kind);
+                syncVisibility(api, sources, kind, binding);
             }
             for (const [field, when] of shown) {
                 if (when) api.setVisible(field, when.in.includes(api.get(when.field)));

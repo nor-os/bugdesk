@@ -74,6 +74,72 @@ async function loadSources() {
 }
 
 /**
+ * The type action a bridge refusal names, `{store, type, index}`, or null:
+ * `workflow.types.backlog.follow-up[0]` is the first action of the backlog's
+ * follow-up. A type of the project's own may have digits, '-' and '_' in its
+ * name (STORY-0067), so the type is matched by the type-name rule.
+ */
+export function typeActionAt(where) {
+    const m = /^workflow\.types\.([a-z]+)\.([a-z][a-z0-9_-]*)\[(\d+)\]/.exec(where || '');
+    return m ? { store: m[1], type: m[2], index: Number(m[3]) } : null;
+}
+
+/**
+ * The types a flow is checked (and its steps offered) against: the ones it
+ * names, else every type of its store the record-type table has — the
+ * tracker-only level too, as the bridge checks a flow with no `types`
+ * (RecordWorkflow.Check). The types the page lists come first, so the steps'
+ * choices keep their order; one only the table has adds what it has besides.
+ */
+export function flowCheckTypes(src, f) {
+    if (f.store === ANY_STORE) return [];
+    if (Array.isArray(f.types) && f.types.length) return f.types;
+    const shown = src.stores.find((x) => x.store === f.store)?.types || [];
+    const every = typeof src.wf.storeTypeNames === 'function' ? src.wf.storeTypeNames(f.store) : [];
+    return [...shown, ...every.filter((t) => !shown.includes(t))];
+}
+
+/** The findings of a flow's check that depend on the TYPE it runs on: a field
+ *  or a status the type does not have, a resolution its ends do not allow. */
+const TYPE_FINDINGS = new Set(['unknown_field', 'unknown_status', 'resolution_not_allowed']);
+
+/**
+ * What is wrong with one action of a type, before the bridge is asked
+ * (STORY-0070), as messages: a status it is offered in that the type does not
+ * have, and what its flow does that the type cannot — a field it lacks, a
+ * status it lacks, a resolution its ends do not allow. A flow is checked on
+ * its own against every type it is available to, which lets through a step
+ * that fits one of them and not another; the bridge checks it again for each
+ * action that runs it (RecordWorkflow.CheckRef), and so does this. The type
+ * is named by its label, as the bridge names it.
+ *
+ * @param {object} wf    the source's workflow.js (or a stand-in with the same functions)
+ * @param {{store: string, type: string}} t
+ * @param {{label?: string, when?: string[]}} action
+ * @param {{label?: string, flow?: object}|null} flow  the named flow it runs
+ */
+export function actionProblems(wf, t, action, flow) {
+    const out = [];
+    // A built-in status the type took off still counts (STORY-0073): the
+    // contract keeps an action offered in it as written, hidden until the
+    // status is used again, and refuses no save for it.
+    const known = (wf.knownStatusesOf || wf.statusesOf)(t.store, t.type);
+    const these = wf.typeWithArticle(t.store, t.type);
+    for (const s of Array.isArray(action.when) ? action.when : []) {
+        if (s !== '*' && !known.includes(s)) out.push(`It is offered in “${s}”, which is not a status of ${these}.`);
+    }
+    if (flow?.flow) {
+        const seen = new Set();
+        for (const f of wf.checkFlow(flow.flow, t.store, [t.type], { actions: true })) {
+            if (!TYPE_FINDINGS.has(f.code) || seen.has(f.message)) continue;
+            seen.add(f.message);
+            out.push(`It runs “${flow.label || flow.id}”: ${f.message}`);
+        }
+    }
+    return out;
+}
+
+/**
  * Fill `el` with the workflow page. Returns its cleanup.
  * @param {HTMLElement} el
  * @param {object} [o]
@@ -147,9 +213,14 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
     const dirtyOf = (src) => JSON.stringify(src.draft) !== src.base;
     const dirty = () => sources.some(dirtyOf);
     const flowUses = (id, src = S()) => src.wf.flowUses(src.draft, id);
+    /** The older moves that run flow `id` once this source is saved — the
+     *  types the page left as they were keep their move table, and the bridge
+     *  checks each such move's flow against the move's target (STORY-0064). */
+    const moveTargetsOf = (id, src = S()) =>
+        src.wf.moveTargets?.(src.model.withoutTypeActions(src.draft, src.stored, src.types), id) || [];
     const usersOf = (id) => flowUses(id).map((u) => u.owner);
     const whenWord = (a) => (!Array.isArray(a.when) || !a.when.length || a.when.includes('*') ? 'any status' : a.when.join(', '));
-    const flowTypes = (f) => (f.store === ANY_STORE ? [] : (Array.isArray(f.types) && f.types.length ? f.types : storeTypes(f.store)));
+    const flowTypes = (f) => flowCheckTypes(S(), f);
 
     /* ── rendering ─────────────────────────────────────────────────── */
 
@@ -247,12 +318,12 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
         const list = listOf(t);
         const mass = massOf(t);
         $('mid').innerHTML = `
-            <div class="bd-wf__head"><h3>Actions on a ${esc(t.label)}</h3>
+            <div class="bd-wf__head"><h3>Actions on ${esc(S().wf.typeWithArticle(t.store, t.type))}</h3>
                 <button type="button" class="ea-btn" data-act="new-action">${icon('add')} Add action</button></div>
             <div class="bd-wf__list">${list.length ? list.map((a) => actionItem(t, a)).join('')
-                : `<p class="td-dim bd-flows__empty">No actions: a ${esc(t.label.toLowerCase())} cannot be moved or acted on.</p>`}</div>
+                : `<p class="td-dim bd-flows__empty">No actions: ${esc(S().wf.typeWithArticle(t.store, t.type))} cannot be moved or acted on.</p>`}</div>
             <div class="bd-wf__mass">
-                <div class="bd-wf__subhead">Mass actions <span class="td-dim">— offered when several ${esc(t.label.toLowerCase())}s are ticked</span></div>
+                <div class="bd-wf__subhead">Mass actions <span class="td-dim">— offered when several ${esc((t.plural || `${t.label}s`).toLowerCase())} are ticked</span></div>
                 ${massChoices(t).map(([v, label]) => `<label class="bd-wf__check"><input type="checkbox" data-mass="${esc(v)}" ${mass.includes(v) ? 'checked' : ''}> ${esc(label)}</label>`).join('')}
             </div>`;
     };
@@ -310,7 +381,7 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
             }));
         }
         editor = S().ed.mountFlowEditor($('detail').querySelector('.bd-wf__editor'), {
-            store: f.store, types: flowTypes(f), graph: f.flow, actions: true,
+            store: f.store, types: flowTypes(f), graph: f.flow, actions: true, moves: moveTargetsOf(f.id),
             serverFindings: problems.filter((p) => p.flow === f.id && p.node_id),
             onChange: () => {
                 f.flow = editor.getGraph();
@@ -347,7 +418,9 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
                     <label class="bd-wf__chipcheck${any ? ' is-on' : ''}"><input type="checkbox" data-when="*" ${any ? 'checked' : ''}> any status</label>
                     ${S().wf.statusesOf(t.store, t.type).map((s) => {
                         const on = !any && a.when.includes(s);
-                        return `<label class="bd-wf__chipcheck${on ? ' is-on' : ''}"><input type="checkbox" data-when="${esc(s)}" ${on ? 'checked' : ''}> ${esc(s)}</label>`;
+                        // A type's statuses by their labels: a type of the project's own names them in its own words.
+                        const label = S().wf.statusLabelOf(t.store, t.type, s);
+                        return `<label class="bd-wf__chipcheck${on ? ' is-on' : ''}" title="${esc(s)}"><input type="checkbox" data-when="${esc(s)}" ${on ? 'checked' : ''}> ${esc(label)}</label>`;
                     }).join('')}
                 </div>
                 <span>Runs</span>
@@ -476,23 +549,33 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
         note = '';
         for (const src of sources) {
             const where = (text) => (src.label && sources.length > 1 ? `${src.label} › ${text}` : text);
+            // The types this save writes as lists of their own (withoutTypeActions):
+            // the bridge checks those against their types, and so does this. A
+            // type left as it was keeps its older keys, which the bridge checks
+            // as it always has — against every bug type at once for the bug
+            // store's one table — so its rows are not held against it here.
+            const pristine = JSON.parse(src.base);
+            const written = (t) => Array.isArray(src.stored?.types?.[t.store]?.[t.type])
+                || !src.model.isUnchangedType(src.draft, pristine, t);
             for (const t of src.types) {
+                const checked = written(t);
                 for (const a of listOf(t, src)) {
                     const at = { view: keyOf(src, t), pick: a.id, place: where(`${t.label} › ${a.label || 'untitled'}`) };
                     if (!String(a.label || '').trim()) problems.push({ ...at, message: 'Every action needs a name.' });
                     const f = flowById(a.flow, src);
                     if (a.flow && !f) problems.push({ ...at, message: 'It runs a flow that is gone: pick another.' });
                     else if (f && !src.model.flowAvailable(f, t.store, t.type)) {
-                        problems.push({ ...at, message: `It runs “${f.label}”, which is not available to a ${t.label.toLowerCase()}.` });
+                        problems.push({ ...at, message: `It runs “${f.label}”, which is not available to ${src.wf.typeWithArticle(t.store, t.type)}.` });
                     }
+                    // What the type does not have: a status it is offered in, a field or status its flow names.
+                    if (checked) for (const message of actionProblems(src.wf, t, a, f)) problems.push({ ...at, message });
                 }
             }
             for (const f of src.draft.flows || []) {
                 const at = { view: flowsKey(src), pick: f.id, flow: f.id, place: where(f.label || f.id) };
                 if (!String(f.label || '').trim()) problems.push({ ...at, message: 'Every flow needs a name.' });
-                const types = f.store === ANY_STORE ? [] : (Array.isArray(f.types) && f.types.length ? f.types
-                    : src.stores.find((x) => x.store === f.store)?.types || []);
-                const found = src.wf.checkFlow(f.flow, f.store, types, { actions: true });
+                const types = flowCheckTypes(src, f);
+                const found = src.wf.checkFlow(f.flow, f.store, types, { actions: true, moves: moveTargetsOf(f.id, src) });
                 if (found.length) {
                     problems.push({ ...at, message: `${found.length} thing${found.length === 1 ? '' : 's'} to fix in its steps — see the list above the flow.` });
                 }
@@ -517,9 +600,9 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
                 // The bridge names a type's action, or a flow, by its place in what it was sent.
                 const where = (text) => (src.label && sources.length > 1 ? `${src.label} › ${text}` : text);
                 problems.push(...(err.problems?.length ? err.problems : [{ where: '', message: err.message || String(err) }]).map((p) => {
-                    const ta = /^workflow\.types\.([a-z]+)\.([a-z]+)\[(\d+)\]/.exec(p.where || '');
+                    const ta = typeActionAt(p.where);
                     if (ta) {
-                        const [, store, type, i] = ta;
+                        const { store, type, index: i } = ta;
                         const t = src.types.find((x) => x.store === store && x.type === type);
                         const a = sent.types?.[store]?.[type]?.[Number(i)];
                         return { ...p, view: t ? keyOf(src, t) : null, pick: a?.id, place: t ? where(`${t.label} › ${a?.label || ''}`) : '',

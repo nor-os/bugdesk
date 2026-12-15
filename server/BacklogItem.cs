@@ -49,40 +49,35 @@ class BacklogItem
     /// editor and one set of pills in its CSS; varying the ladder is what stops
     /// either surface offering a transition that means nothing.
     /// </para>
+    /// <para>
+    /// Both live in the record-type table (RecordTypes.cs), which seeds the four
+    /// built-in types and their ladders; these read the table of the store the
+    /// request is addressed to.
+    /// </para>
     /// </summary>
-    public static readonly Dictionary<string, string[]> Ladders = new()
-    {
-        // A PROJECT is a container with a start and an end, not a unit of work:
-        // there is nothing about it to refine (no acceptance criteria of its
-        // own, no estimate) and nothing to review, so it walks the short ladder.
-        // It exists for TRACKER mode — see the Tracker section of the README —
-        // where the top level is "the thing I am tracking for somebody", and it
-        // is a legal type in every mode so a store written by a tracker still
-        // reads in a plain backlog.
-        ["project"] = new[] { "draft", "in-progress", "done" },
-        ["epic"] = new[] { "draft", "refined", "in-progress", "done" },
-        ["story"] = new[] { "draft", "refined", "in-progress", "review", "done" },
-        ["task"] = new[] { "draft", "in-progress", "done" },
-    };
+    public static Dictionary<string, IReadOnlyList<string>> Ladders => RecordTypes.Current.Ladders("backlog");
 
-    /// <summary>Every legal status, including the off-ladder terminal.</summary>
-    public static readonly string[] Statuses = { "draft", "refined", "in-progress", "review", "done", "dropped" };
+    /// <summary>Every built-in status, including the off-ladder terminal.</summary>
+    public static string[] Statuses => RecordTypes.Vocabulary("backlog");
 
     /// <summary>
     /// Canonical ORDER across types, used to clamp a status when an item is
-    /// retyped onto a ladder that does not have it.
+    /// retyped onto a ladder that does not have it: the store's vocabulary
+    /// without <c>dropped</c>.
     /// </summary>
-    static readonly string[] Canon = { "draft", "refined", "in-progress", "review", "done" };
+    static string[] Canon => RecordTypes.Vocabulary("backlog", withDropped: false);
 
     /// <summary>A type's ladder. An unknown type is treated as a story (the full
     /// ladder), so a hand-edited file with a bad <c>type</c> still offers every
     /// transition rather than none.</summary>
-    public static string[] LadderFor(string type) =>
-        Ladders.TryGetValue(type ?? "", out var l) ? l : Ladders["story"];
+    public static IReadOnlyList<string> LadderFor(string type) => RecordTypes.Current.LadderFor("backlog", type);
 
-    /// <summary>Is this status legal for this type? <c>dropped</c> always is.</summary>
+    /// <summary>Is this status on the type's ladder, or the type's off-ladder
+    /// <c>dropped</c> one (its role, STORY-0066), which is always legal? (The
+    /// statuses a project added are checked against its schema; see
+    /// ItemStatusAllowed in Program.cs.)</summary>
     public static bool StatusAllowed(string type, string status) =>
-        status == "dropped" || Array.IndexOf(LadderFor(type), status) >= 0;
+        LadderFor(type).Contains(status) || RecordTypes.Current.StatusOf("backlog", type, "dropped") == status;
 
     /// <summary>
     /// The nearest status on <paramref name="type"/>'s ladder at or below where
@@ -94,35 +89,23 @@ class BacklogItem
     /// work in progress, so it becomes an in-progress task. Clamping by raw
     /// index would make it <c>done</c>, which nobody decided.
     /// </para>
-    /// </summary>
-    public static string ClampStatus(string type, string status)
-    {
-        if (StatusAllowed(type, status)) return status;
-        var rank = Array.IndexOf(Canon, status);
-        if (rank < 0) return LadderFor(type)[0];
-        var ladder = LadderFor(type);
-        var best = ladder[0];
-        foreach (var s in ladder)
-        {
-            var r = Array.IndexOf(Canon, s);
-            if (r >= 0 && r <= rank) best = s;
-        }
-        return best;
-    }
-
-    /// <summary>
-    /// File prefix per item type. Also the set of legal types.
     /// <para>
-    /// <c>project</c> is <c>PROJ</c>, not <c>PROJECT</c>: the reference is read
-    /// and typed constantly ("PROJ-0004 is late") and the four prefixes line up
-    /// in a fixed-width column. Nothing may derive the prefix by upper-casing
-    /// the type — this table is the only mapping, on both sides of the bridge.
+    /// The status is matched by what it MEANS before what it is called
+    /// (STORY-0066): first the part it plays in <paramref name="fromType"/> (its
+    /// role), when the new type has a status that plays it; then, for a built-in
+    /// status, down the canonical order as above; then by its category — a
+    /// finished or waiting one to the new type's first status of that category;
+    /// and last, the new type's start. For the built-in types that is exactly
+    /// where the clamp always landed: a role the new ladder lacks (a story's
+    /// review, or its refined) falls through to the canonical order. A status the
+    /// new type has — a custom one included — is kept. The rule itself is
+    /// <see cref="RecordTypes.MapStatus"/>, which a bug retype and a convert
+    /// share (STORY-0071); this is it with the backlog's canonical order.
     /// </para>
     /// </summary>
-    public static readonly Dictionary<string, string> Prefixes = new()
-    {
-        ["project"] = "PROJ", ["epic"] = "EPIC", ["story"] = "STORY", ["task"] = "TASK",
-    };
+    public static string ClampStatus(string type, string status, string? fromType = null) =>
+        RecordTypes.MapStatus(fromType is null ? null : RecordTypes.Current.For("backlog", fromType),
+            RecordTypes.Current.For("backlog", type), status, Canon).Status;
 
     public int Id { get; set; }
     public string Type { get; set; } = "story";
@@ -202,11 +185,14 @@ class BacklogItem
 
     /// <summary>Index within this item's OWN ladder; -1 for <c>dropped</c> or
     /// anything the type does not use.</summary>
-    public int Stage => Array.IndexOf(LadderFor(Type), Status);
-    public bool Done => Status is "done" or "dropped";
+    public int Stage => LadderFor(Type).ToList().IndexOf(Status);
+    /// <summary>Finished with: its status is in the <c>finished</c> category for
+    /// its type — done, dropped, or a finished status the project added.</summary>
+    public bool Done => RecordTypes.Current.IsFinished("backlog", Type, Status);
 
-    /// <summary>Sort weight: projects before epics before stories before tasks.</summary>
-    public int TypeOrder => Type switch { "project" => 0, "epic" => 1, "story" => 2, _ => 3 };
+    /// <summary>Sort weight: the record-type table's order — projects before
+    /// epics before stories before tasks; an unknown type sorts with the last.</summary>
+    public int TypeOrder => RecordTypes.Current.OrderOf("backlog", Type);
 
     /// <summary>The file this record was read from — kept, so a record written
     /// under an earlier prefix or padding is still found under its own name.</summary>
@@ -215,6 +201,16 @@ class BacklogItem
     /// <summary>Its file: the one it was read from, or, for a new record, the name
     /// the project's numbering gives it (Numbering.cs).</summary>
     public string FileName => SourceFile.Length > 0 ? SourceFile : Numbering.Current.FileName("backlog", Type, Id);
+
+    /// <summary>The backlog type a file NAME's prefix stands for in the project's
+    /// numbering (current, earlier or default prefix), or null for a name whose
+    /// prefix no backlog type claims. Parse falls back to it, and a retype reads
+    /// it to see whether the file still needs renaming.</summary>
+    public static string? PrefixType(string fileName)
+    {
+        var dash = fileName.IndexOf('-');
+        return dash > 0 && Numbering.Current.Resolve(fileName[..dash]) is ("backlog", { Length: > 0 } t) ? t : null;
+    }
 
     /// <summary>
     /// Acceptance criteria as checklist rows, so the UI can show "3/5 met" without
@@ -264,7 +260,6 @@ class BacklogItem
             switch (k)
             {
                 case "id": int.TryParse(val, out var id); item.Id = id; break;
-                case "type": item.Type = val.ToLowerInvariant(); break;
                 case "title": item.Title = val; break;
                 case "status": item.Status = val; break;
                 case "parent": item.Parent = ParseRef(val); break;
@@ -283,13 +278,31 @@ class BacklogItem
                 case "resolution": item.Resolution = val; break;
             }
         }
-        // The filename is authoritative for the type: a `type:` line that
-        // disagrees with the prefix would otherwise make the same record answer
-        // to two different types depending on who asked.
+        // The type is what the record SAYS it is: its `type:` line, which every
+        // record BugDesk writes carries and a retype rewrites — when the line
+        // names a type the table knows. Otherwise the file's prefix decides,
+        // resolved through the project's numbering (current, earlier and
+        // default prefixes alike), so a type whose prefix is the project's own
+        // reads as that type. That keeps a hand typo where it always was: a
+        // STORY- file saying `type: widget` is still a story, labelled, sorted
+        // and referenced as one. Only when neither names a known type does the
+        // record keep the line's own unknown name (read as the fallback, a
+        // story); a file with no line and no known prefix keeps the default.
+        //
+        // The one deliberate change from before (when the prefix always won):
+        // a file whose line names a KNOWN type other than its prefix's — only
+        // ever written by hand, since a retype renames the file — now reads as
+        // its line says. The record cache keeps this answer until the file
+        // changes, which is safe because neither half changes meaning: a
+        // replaced prefix stays under `previous` for its type, no other type
+        // may take it (Numbering.cs), and a built-in type never stops being
+        // known.
         var name = Path.GetFileName(path);
         item.SourceFile = name;
-        foreach (var (type, prefix) in Prefixes)
-            if (name.StartsWith(prefix + "-", StringComparison.OrdinalIgnoreCase)) item.Type = type;
+        all.TryGetValue("type", out var typed);
+        typed = (typed ?? "").Trim().ToLowerInvariant();
+        if (!RecordTypes.Current.Has("backlog", typed) && PrefixType(name) is { } byPrefix) item.Type = byPrefix;
+        else if (typed.Length > 0) item.Type = typed;
 
         // History is carved out of the content block BEFORE Acceptance is read:
         // Acceptance runs to the end of the content, so a section below it would

@@ -33,11 +33,13 @@ import { setKindPrefix } from '../core/page_config.js';
 import { attachSelect, setRowVisible } from './select_field.js';
 import { mountCustomFields } from './custom_fields.js';
 import {
-    displayValue, hiddenForAll, isHidden, snoozeNotice, sortValue as schemaSortValue, statusKnown, storeFields,
+    authorsPhase as typeAuthorsPhase, displayValue, hiddenForAll, isCustomType, isHidden, offeredTypes, parentTypes, recordTypes, resolutionChoices,
+    putDownStatus, roleOf, roleStatus, snoozeNotice, sortValue as schemaSortValue, startStatus, statusKnown, storeFields, typeColorAttrs, typeInfo,
     withCustomStatuses,
 } from './schema.js';
-import { actionsFor, defaultActions, movesFor, planMove, RESOLUTIONS, resolutionField, typeActions } from './workflow.js';
+import { actionsFor, defaultActions, duplicateAllowed, movesFor, planMove, resolutionField, typeActions, typeWithArticle } from './workflow.js';
 import { convertRecord, convertedBanner } from './convert.js';
+import { landingStatus } from './retype.js';
 import { attachAutosave, autosaveMode } from './autosave.js';
 import { watchRecord } from './live.js';
 import { attachParentPicker, attachRecordTypeahead, childTypesFor, openItemPicker, openRecordPicker } from './item_picker.js';
@@ -64,13 +66,13 @@ import {
     getFilter, listFilters, matcherFor, projectExpr, resolveFilter,
 } from './backlog_filters.js';
 import {
-    ALL_TYPES, ITEMS, PHASES, TRACKER, TYPES, TYPE_ICON,
+    ITEMS, PHASES, TRACKER, TYPES,
     DUE_LABEL, collapsibleIds, dueState, duePhrase, fetchItem, humanizeItemStatus,
     dueOf, dueOverrun, isClosedItem, isGated, itemLabel, itemRef, LADDER, ladderFor,
     loadBacklog, parentTypesFor,
     patchItem, postItemComment,
-    REFINEMENT_RULES, refinementGaps, flatRows, stageActions, stageOf, treeRows,
-    typeLabelOf,
+    REFINEMENT_RULES, refinementGaps, flatRows, stageActions, stageOf, statusPillClass, treeRows,
+    typeIconOf, typeLabelOf,
 } from './backlog_data.js';
 import { apiUrl, busEvent, ev, KIND } from './instance.js';
 
@@ -80,9 +82,17 @@ let _eventBus = null;
 const md = renderMarkdown;
 const icon = (name) => `<span class="material-symbols-outlined">${name}</span>`;
 
-/** Status pill. `dropped` is deliberately off the ladder and styled as such. */
-const statusPill = (status) =>
-    `<span class="bd-status bd-status--${esc(status)}">${esc(humanizeItemStatus(status))}</span>`;
+/** Status pill. `dropped` is deliberately off the ladder and styled as such. A
+ *  status the project added is styled by the part it plays: one with the
+ *  dropped role is struck through like `dropped`, one with the work role is
+ *  coloured like `in-progress`, and one with no role by its category (a
+ *  finished one like `done`) — see `statusPillClass` in ./backlog_data.js. The
+ *  built-ins keep their own classes. */
+const statusPill = (status, type) =>
+    `<span class="${esc(statusPillClass(type, status))}">${esc(humanizeItemStatus(status, type))}</span>`;
+
+/** Does `status` put a record of this type down — its `dropped` role? */
+const isDropped = (type, status) => !!status && roleOf('backlog', type, status) === 'dropped';
 
 /** Where a target date stands, as a pill. `none` is drawn too: an item nobody
  *  has dated is the gap a tracker exists to surface, not an empty cell. */
@@ -93,18 +103,32 @@ const duePill = (item) => {
     return `<span class="bd-due bd-due--${state}" title="${esc(DUE_LABEL[state])} — ${esc(item.due)}">${esc(duePhrase(item))}</span>`;
 };
 
-const typeGlyph = (type) =>
-    `<span class="bd-type bd-type--${esc(type)}" title="${esc(typeLabelOf(type))}">${icon(TYPE_ICON[type] || 'task')}</span>`;
+/** A type's glyph: its icon from the table, and — for a type with a colour of
+ *  its own (STORY-0068) — that colour as an inline variable, since no
+ *  stylesheet can know a name the project chose. A built-in type is coloured
+ *  by its `bd-type--<name>` class, as it always was. */
+const typeGlyph = (type) => {
+    const own = typeColorAttrs('backlog', type);
+    return `<span class="bd-type bd-type--${esc(type)}${own.className}"${own.style} title="${esc(typeLabelOf(type))}">${
+        icon(typeIconOf(type))}</span>`;
+};
 
 /** Actions that are NOT a step along the ladder. They sit after the stage
  *  buttons and are offered wherever `when` says they make sense. Duplicate is
  *  the type's DEFAULT action (STORY-0050), a flow like any other: it is drawn
  *  here only while the type has no action list of its own — once it has, the
  *  list says whether (and how) it is offered, among the moves. */
+/** A WORKFLOW_ACTIONS label or title: a string, or worded by the type. */
+const textOf = (text, type) => (typeof text === 'function' ? text(type) : text);
+
 const WORKFLOW_ACTIONS = [
-    { id: 'duplicate', label: 'Mark as duplicate and drop', icon: 'content_copy',
-      title: 'Pick the record this duplicates, link it, and drop this one',
-      when: (closed, type) => !closed && !typeActions('backlog', type) },
+    // Dropped or closed as the type's roles say (STORY-0073): the label is the
+    // default action's own, so the button names where the flow it runs ends —
+    // a type with no `dropped` puts a duplicate down in `done`.
+    { id: 'duplicate', label: (type) => defaultActions('backlog', type)[0].label, icon: 'content_copy',
+      title: (type) => `Pick the record this duplicates, link it, and ${
+          roleOf('backlog', type, putDownStatus('backlog', type)) === 'dropped' ? 'drop' : 'close'} this one`,
+      when: (closed, type) => !closed && !typeActions('backlog', type) && duplicateAllowed('backlog', type) },
     { id: 'convert', label: 'Convert to bug…', icon: 'swap_horiz',
       title: 'It is a defect: move it to the bug store, with its comments and history',
       when: (closed) => !closed && storesAvailable().includes('bugs') },
@@ -183,11 +207,12 @@ async function askItem(form) {
 export async function planItemMove(it, move) {
     return planMove({
         store: 'backlog', record: it, move, ask: askItem,
-        askMessage: async (prompt, offer = {}) => {
-            // How it ended (STORY-0050), in the same dialog, when the move ends it.
+        askMessage: async (prompt, offer = {}, { to = move.to } = {}) => {
+            // How it ended (STORY-0050), in the same dialog, when the move ends
+            // it — offering what the status it goes to allows (STORY-0064).
             const r = await askItem({
                 title: `${move.label} — ${itemRef(it)}`,
-                fields: [...(offer.resolution ? [resolutionField()] : []),
+                fields: [...(offer.resolution ? [resolutionField('backlog', it.type, to)] : []),
                     { name: 'message', label: prompt || 'Message', type: 'textarea', rows: 6, required: true }],
                 ...(offer.resolution ? { defaults: { resolution: offer.resolution } } : {}),
                 submitLabel: move.label || 'Move',
@@ -297,11 +322,11 @@ function treeGuides(row) {
 /** A comment's status tag — the header note `status: draft -> in-progress`,
  *  shown as "Draft → In progress". Any other note is shown as written. The bug
  *  queue has the same helper over its own status names (pages.js). */
-function statusTag(note) {
+function statusTag(note, type = null) {
     const text = String(note || '').trim();
     if (!text) return '';
     const m = /^status:\s*(\S+)\s*->\s*(\S+)$/i.exec(text);
-    const label = m ? `${humanizeItemStatus(m[1])} → ${humanizeItemStatus(m[2])}` : text;
+    const label = m ? `${humanizeItemStatus(m[1], type)} → ${humanizeItemStatus(m[2], type)}` : text;
     return `<span class="td-chip td-chip--status" title="${esc(text)}">${esc(label)}</span>`;
 }
 
@@ -333,7 +358,7 @@ function mountBacklogBoard(host, props, ctx) {
             <span class="bd-newgroup">
                 <span class="td-dim">New</span>
                 ${TYPES.map((t) => `<button class="ea-btn" data-a="new-${t}"
-                        title="New ${esc(typeLabelOf(t).toLowerCase())}">${icon(TYPE_ICON[t])} ${esc(typeLabelOf(t))}</button>`).join('')}
+                        title="New ${esc(typeLabelOf(t).toLowerCase())}">${icon(typeIconOf(t))} ${esc(typeLabelOf(t))}</button>`).join('')}
             </span>
         </div>
         <div class="td-tablehost"></div>
@@ -481,9 +506,9 @@ function mountBacklogBoard(host, props, ctx) {
             // The item's moves — the same list as its page's Action buttons —
             // when one row is under the pointer.
             const moves = model && refs.length <= 1 ? itemMovesFor(model).map((m) => ({
-                label: m.label, icon: m.to === 'dropped' ? 'block' : 'swap_horiz',
+                label: m.label, icon: isDropped(model.type, m.to) ? 'block' : 'swap_horiz',
                 action: `move:${m.to}:${m.label}`,
-                disabled: isGated(m.to) && refinementGaps(model).length > 0,
+                disabled: isGated(m.to, model?.type) && refinementGaps(model).length > 0,
             })) : [];
             const acts = model && refs.length <= 1 ? actionsFor('backlog', model.type, model.status)
                 .map((a) => ({ label: a.label, icon: 'bolt', action: `act:${a.id}` })) : [];
@@ -546,7 +571,7 @@ function mountBacklogBoard(host, props, ctx) {
                     await patchItem(model.id, patch);
                     await loadBacklog();
                     _eventBus?.emit?.(ev('backlog:changed'), { id: model.id });
-                    statusLine(`${model.ref} → ${humanizeItemStatus(patch.status || model.status)}.`);
+                    statusLine(`${model.ref} → ${humanizeItemStatus(patch.status || model.status, patch.type || model.type)}.`);
                 } catch (err) { statusLine(`Could not move ${model.ref}: ${err?.message || err}`); }
                 return;
             }
@@ -573,13 +598,13 @@ function mountBacklogBoard(host, props, ctx) {
                     if (model?.epicRef) openBoard({ expr: epicExpr(model.epicRef), label: model.epicRef });
                     break;
                 case 'add-child': {
-                    if (!model) break;
+                    // No fallback type: a child type that is retired (STORY-0073)
+                    // or not offered would open New item on some other kind.
+                    const kind = model ? childTypesFor(model.type)[0] : null;
+                    if (!kind) break;
                     // A new child under a folded parent would land invisible.
                     _collapsed.delete(Number(model.id));
-                    openNewItem(ctx.wm, {
-                        kind: childTypesFor(model.type)[0] || 'task',
-                        parent: model.id, ctx,
-                    });
+                    openNewItem(ctx.wm, { kind, parent: model.id, ctx });
                     break;
                 }
                 case 'delete':
@@ -627,7 +652,7 @@ function mountBacklogBoard(host, props, ctx) {
                     ${model?.hidden ? `<span class="bd-item__hidden">+${model.hidden}</span>` : ''}</span>`;
                 return true;
             }
-            if (colIdx === COL.status) { td.innerHTML = statusPill(model?.status || 'draft'); return true; }
+            if (colIdx === COL.status) { td.innerHTML = statusPill(model?.status || startStatus('backlog', model?.type), model?.type); return true; }
             if (colIdx === COL.criteria) {
                 td.innerHTML = criteriaCell(model?.criteriaDone || 0, model?.criteriaTotal || 0);
                 return true;
@@ -873,7 +898,31 @@ function mountItem(host, props, ctx) {
     let descEditor = null;
     const fieldSelects = [];      // custom dropdowns replacing the bare <select>s
     let parentPicker = null;      // the shared search control (item_picker.js)
+    /* The Parent row: drawn when the type lists any parent, AND whenever the
+     * record already has one. `parents` is a guide, never enforced (STORY-0069),
+     * so a parent written by hand — a top-level Decision filed under an epic, a
+     * Question under a task — still reads, and stays where it is on a save,
+     * instead of hiding the one field that would explain the breadcrumb. */
+    const showsParent = (type = item.type) => parentTypesFor(type).length > 0 || Number(item.parent) > 0;
     let customFieldsCtl = null;   // the type's own fields (custom_fields.js)
+    // Where a retype lands the record when its status has no match in the new
+    // type (STORY-0071): asked when the Type select changes, sent with the save.
+    let landing = null;           // { type, statusMap }
+    let typeSelect = null;        // the Type select, put back when that question is cancelled
+    // True while that question is open. An auto-save waits for the answer: a
+    // save made meanwhile would carry the new type with no `statusMap`, the
+    // bridge would send the status to the start, and the answer — or a Cancel —
+    // would come too late to matter (see onTypeChange).
+    let asking = false;
+    // The type and status the file has, as the last save left them; a second
+    // retype is asked about from where the record really is.
+    let onDisk = { type: '', status: '' };
+    // The type the FORM was drawn for. An auto-save does not redraw the form,
+    // so after a retype it still has the old type's rows: what a save sends is
+    // read by this type, never the record's new one, or a row the form never
+    // drew (a parent, a subsystem) would be sent empty. `item` follows the
+    // record — its moves, chevrons and refinement are the new type's.
+    let formType = '';
     const destroyWidgets = () => {
         for (const w of [tagInput, composer, commentEditing, acceptanceEditor, descEditor, parentPicker, customFieldsCtl, ...fieldSelects]) {
             try { w?.destroy(); } catch { /* already gone */ }
@@ -955,17 +1004,40 @@ function mountItem(host, props, ctx) {
             return null;
         };
 
+        /**
+         * The read-only Phase field's tooltip: the ancestor the phase actually
+         * comes from. Any record can pass its phase down (STORY-0069) — a
+         * Decision, a Question, a story — so "the owning project or epic" is
+         * no longer always true; the nearest ancestor with a phase is what the
+         * bridge's EffectivePhase reads.
+         */
+        const phaseTitle = () => {
+            if (String(item.phase || '').trim()) return 'Written in this record\'s file. A record of this type takes its phase from the one it sits under.';
+            const byId = new Map(ITEMS.map((i) => [Number(i.id), i]));
+            let cur = byId.get(Number(item.parent));
+            const seen = new Set([Number(item.id)]);
+            while (cur && !seen.has(Number(cur.id))) {
+                seen.add(Number(cur.id));
+                if (String(cur.phase || '').trim()) return `Inherited from ${itemRef(cur)}`;
+                cur = byId.get(Number(cur.parent));
+            }
+            return 'Inherited from the record it sits under; none of them has a phase';
+        };
+
         // A built-in this project hides on this type (Settings › Record types) is
         // not drawn, and `save` does not send it — its value stays in the file.
+        formType = item.type;
         const shows = (f) => !isHidden('backlog', item.type, f);
-        const authorsPhase = item.type === 'project' || item.type === 'epic';
-        const hasParent = parentTypesFor(item.type).length > 0;
+        // A project, an epic, and a type of the project's own that holds others
+        // write their phase; everything else inherits it (STORY-0069).
+        const authorsPhase = typeAuthorsPhase('backlog', item.type);
+        const hasParent = showsParent();
         const hasPoints = item.type !== 'project' && shows('points');
 
         $('[data-slot="record"]').innerHTML = `
             ${field('Reference', `<input class="ea-tin td-mono" value="${esc(itemRef(item))}" readonly>`)}
             ${field('Status', statusKnown('backlog', item.type, item.status)
-                ? `<input class="ea-tin td-mono" data-f="status" value="${esc(humanizeItemStatus(item.status))}" readonly>`
+                ? `<input class="ea-tin td-mono" data-f="status" value="${esc(humanizeItemStatus(item.status, item.type))}" readonly>`
                 // Kept as it is and marked — see the bug page's markStatus.
                 : `<input class="ea-tin td-mono td-unknown" data-f="status" value="${esc(item.status)}" readonly
                           title="'${esc(item.status)}' is not a status this project knows for a ${esc(item.type)}. It is kept as it is; move the item to fix it.">`)}
@@ -975,16 +1047,17 @@ function mountItem(host, props, ctx) {
             ${hasParent ? field('Parent', tin('parent', item.parent || '')) : ''}
             ${!shows('phase') ? '' : authorsPhase
                 ? field('Phase', tin('phase', item.phase))
-                : field('Phase', `<input class="ea-tin" value="${esc(item.effectivePhase || '—')}" readonly title="Inherited from the owning project or epic">`)}
+                : field('Phase', `<input class="ea-tin" value="${esc(item.effectivePhase || '—')}" readonly title="${esc(phaseTitle())}">`)}
             ${field('Assignee', '<select class="ea-tin" data-f="assignee"></select>')}
             ${shows('due') ? field('Target date', dueField()) : ''}
             ${shows('subsystem') ? field('Subsystem', tin('subsystem', item.subsystem)) : ''}
             ${shows('resolution') ? field('Resolution', sel('resolution', [{ value: '', label: '—' },
-                ...RESOLUTIONS.map(([value, label]) => ({ value, label })),
-                // A value typed by hand is kept as its own option, as on the bug
-                // page: without it the select reads "—" and a save removes it.
-                ...(item.resolution && !RESOLUTIONS.some(([v]) => v === item.resolution)
-                    ? [{ value: item.resolution, label: item.resolution }] : [])], item.resolution || '')) : ''}
+                // What the item's status allows (STORY-0064) — nothing while it
+                // is open, or done. A value outside that list (typed by hand,
+                // or allowed before the list was narrowed) is kept as its own
+                // option, as on the bug page: without it the select reads "—"
+                // and a save removes it.
+                ...resolutionChoices('backlog', item.type, item.status, item.resolution || '')], item.resolution || '')) : ''}
             ${field('Reporter', '<select class="ea-tin" data-f="reporter"></select>')}
             ${shows('labels') ? `<div class="td-field td-span2"><label>Labels</label>${tin('labels', (item.labels || []).join(', '))}</div>` : ''}
             ${field('Created', `<input class="ea-tin td-mono" value="${esc(item.created || '—')}" readonly>`)}
@@ -1019,16 +1092,31 @@ function mountItem(host, props, ctx) {
         fieldSelects.length = 0;
         const attach = (name, spec) => {
             const el = host.querySelector(`[data-f="${name}"]`);
-            if (el && el.tagName === 'SELECT') fieldSelects.push(attachSelect(el, spec));
+            if (!el || el.tagName !== 'SELECT') return null;
+            const ctl = attachSelect(el, spec);
+            fieldSelects.push(ctl);
+            return ctl;
         };
         // The offered list, plus this item's OWN type if the deployment does not
         // offer it — a PROJ record opened in a plain backlog must still show
         // "Project" in its Type control rather than silently reading as the
-        // first entry in a list it is not in.
-        const typeChoices = (TYPES.includes(item.type) ? TYPES : ALL_TYPES.filter(
-            (t) => TYPES.includes(t) || t === item.type));
-        attach('type', {
-            options: typeChoices.map((t) => ({ value: t, label: typeLabelOf(t), icon: TYPE_ICON[t] })),
+        // first entry in a list it is not in. The same holds for a type the
+        // project RETIRED (STORY-0067, STORY-0068): its records still open, from
+        // a saved tab as from a list, and an ordinary save must not retype them
+        // to whatever the list offers first — so it is listed, marked. Read from
+        // the table now, not at load, as everything that lists types is; and a
+        // type the table does not know at all (a hand edit) keeps its own name.
+        const offered = offeredTypes('backlog').map((t) => t.name);
+        const typeChoices = recordTypes('backlog').map((t) => t.name).filter((t) => offered.includes(t) || t === item.type);
+        if (item.type && !typeChoices.includes(item.type)) typeChoices.push(item.type);
+        landing = null;
+        onDisk = { type: item.type, status: item.status };
+        typeSelect = attach('type', {
+            options: typeChoices.map((t) => ({
+                value: t, icon: typeIconOf(t),
+                label: !typeInfo('backlog', t) ? t : offered.includes(t) ? typeLabelOf(t) : typeInfo('backlog', t).retired
+                    ? `${typeLabelOf(t)} (retired)` : typeLabelOf(t),
+            })),
             value: item.type,
         });
         attach('assignee', {
@@ -1080,7 +1168,10 @@ function mountItem(host, props, ctx) {
                 `<button type="button" class="bd-item__ref" data-goto="${a.id}">${esc(itemRef(a))}</button>
                  <span>${esc(a.title)}</span><span class="bd-ancestors__sep">›</span>`).join('')
               + `<span>${esc(item.title)}</span>`
-            : `<span class="td-dim">${item.type === 'epic' ? 'Top-level epic' : 'Not placed under a parent yet'}</span>`;
+            : `<span class="td-dim">${item.type === 'epic' ? 'Top-level epic'
+                : isCustomType('backlog', item.type) && !parentTypes('backlog', item.type).length
+                    ? `Top-level ${esc(String(typeInfo('backlog', item.type)?.label || item.type).toLowerCase())}`
+                    : 'Not placed under a parent yet'}</span>`;
     };
 
     /* ── lifecycle ──────────────────────────────────────────────── */
@@ -1091,12 +1182,13 @@ function mountItem(host, props, ctx) {
     const renderStages = () => {
         const ladder = item.ladder?.length ? item.ladder : ladderFor(item.type);
         const stage = stageOf(item);
-        const dropped = item.status === 'dropped';
+        // Off the ladder, drawn as one more chevron: the type's `dropped` status.
+        const dropped = isDropped(item.type, item.status);
 
         $('[data-slot="stages"]').innerHTML = ladder.map((s, i) =>
             `<li class="td-stage ${!dropped && i < stage ? 'td-stage--done' : ''} ${i === stage ? 'td-stage--active' : ''}"
-                 data-stage="${i}"><span class="td-stage__num">${i + 1}</span><span class="td-stage__label">${esc(humanizeItemStatus(s))}</span></li>`).join('')
-            + (dropped ? `<li class="td-stage td-stage--active bd-stage--dropped"><span class="td-stage__label">${esc(humanizeItemStatus('dropped'))}</span></li>` : '');
+                 data-stage="${i}"><span class="td-stage__num">${i + 1}</span><span class="td-stage__label">${esc(humanizeItemStatus(s, item.type))}</span></li>`).join('')
+            + (dropped ? `<li class="td-stage td-stage--active bd-stage--dropped"><span class="td-stage__label">${esc(humanizeItemStatus(item.status, item.type))}</span></li>` : '');
 
         const gaps = refinementGaps(item);
         // `isClosedItem` (done OR dropped), not a stage index: `stageOf` reports -1 for a
@@ -1106,7 +1198,7 @@ function mountItem(host, props, ctx) {
         // the user moves the item and then silently disappears.
         const closed = isClosedItem(item);
         $('[data-slot="stageactions"]').innerHTML = itemMovesFor(item).map(({ label, to: target }, i) => {
-            const blocked = isGated(target) && gaps.length > 0;
+            const blocked = isGated(target, item.type) && gaps.length > 0;
             return `<button class="ea-btn td-stageaction ${i === 0 && !blocked ? 'ea-btn--primary td-stageaction--primary' : ''}"
                         data-wf="${esc(target)}" data-wflabel="${esc(label)}" ${blocked ? 'disabled' : ''}
                         title="${blocked ? esc(`${gaps.length} thing${gaps.length === 1 ? '' : 's'} still missing — see Refinement`) : ''}">${esc(label)}</button>`;
@@ -1116,7 +1208,7 @@ function mountItem(host, props, ctx) {
                 `<button class="ea-btn td-stageaction td-stageaction--custom" data-wact="${esc(a.id)}">${icon('bolt')} ${esc(a.label)}</button>`).join('')
             + WORKFLOW_ACTIONS.filter((a) => a.when(closed, item.type)).map((a) =>
                 `<button class="ea-btn td-stageaction td-stageaction--alt" data-wfa="${esc(a.id)}"
-                         title="${esc(a.title)}">${icon(a.icon)} ${esc(a.label)}</button>`).join('');
+                         title="${esc(textOf(a.title, item.type))}">${icon(a.icon)} ${esc(textOf(a.label, item.type))}</button>`).join('');
     };
 
     /* ── refinement checklist ───────────────────────────────────── */
@@ -1129,7 +1221,7 @@ function mountItem(host, props, ctx) {
         if (item.type === 'project') {
             const ref = itemRef(item);
             const inside = ITEMS.filter((x) => x.projectRef === ref && Number(x.id) !== Number(item.id));
-            const open = inside.filter((x) => x.status !== 'done' && x.status !== 'dropped');
+            const open = inside.filter((x) => !isClosedItem(x));
             const late = open.filter((x) => x.dueState === 'overdue');
             const undated = open.filter((x) => x.dueState === 'none');
             $('[data-slot="refinement"]').innerHTML = inside.length
@@ -1150,14 +1242,23 @@ function mountItem(host, props, ctx) {
         // data that was never true — nothing anywhere copied or resolved them —
         // and it left tasks looking covered by criteria that described something
         // else.
-        if (item.type === 'task') {
+        // So does any type that has no `ready` status — a type of the project's
+        // own that is never refined, or a story whose `refined` was taken off
+        // (STORY-0073): the gate is its `ready` status, so with none there is
+        // nothing for the five checks to unlock. A type the table does not know
+        // reads as a story, as its ladder does.
+        if (item.type === 'task' || (typeInfo('backlog', item.type) && !roleStatus('backlog', item.type, 'ready'))) {
             const met = (item.criteria || []).filter((c) => c.done).length;
             const total = (item.criteria || []).length;
             $('[data-slot="refinement"]').innerHTML = total
                 ? `<ul class="bd-gaps${met === total ? ' bd-gaps--met' : ''}">
                        <li>${met} of ${total} acceptance criteria met</li>
                    </ul>`
-                : `<div class="td-dim">A task goes straight from draft to in progress.
+                : item.type === 'task'
+                    ? `<div class="td-dim">A task goes straight from draft to in progress.
+                   Give it acceptance criteria below if what "done" means is worth
+                   writing down.</div>`
+                    : `<div class="td-dim">${esc(typeWithArticle('backlog', item.type).replace(/^a/, 'A'))} is never refined.
                    Give it acceptance criteria below if what "done" means is worth
                    writing down.</div>`;
             return;
@@ -1270,7 +1371,12 @@ function mountItem(host, props, ctx) {
     const renderChildren = () => {
         const box = $('[data-slot="childrenbox"]');
         const kids = Array.isArray(item.childItems) ? item.childItems : [];
-        box.hidden = childTypesFor(item.type).length === 0 && kids.length === 0;
+        const canFile = childTypesFor(item.type).length > 0;
+        box.hidden = !canFile && kids.length === 0;
+        // Children it already has stay listed; New files none when no type may
+        // go under this one any more (a retired child type, STORY-0073).
+        const newChild = box.querySelector('[data-a="addchild"]');
+        if (newChild) newChild.disabled = !canFile;
         $('[data-slot="children"]').innerHTML = kids.length
             ? kids.map((c) => `
                 <div class="bd-childrow" data-child="${c.id}">
@@ -1279,7 +1385,7 @@ function mountItem(host, props, ctx) {
                     <span class="bd-childrow__title">${esc(c.title)}</span>
                     <span class="td-dim bd-childrow__who">${esc(c.assignee || '')}</span>
                     ${TRACKER ? (duePill(c) || '<span></span>') : `<span class="td-dim bd-childrow__points">${esc(c.points || '')}</span>`}
-                    ${statusPill(c.status)}
+                    ${statusPill(c.status, c.type)}
                 </div>`).join('')
             : '<div class="td-dim bd-children__empty">No children yet.</div>';
     };
@@ -1310,9 +1416,9 @@ function mountItem(host, props, ctx) {
         const acts = actionsFor('backlog', model.type, model.status);
         showContextMenu(e.clientX, e.clientY, [
             ...moves.map((m) => ({
-                label: m.label, icon: m.to === 'dropped' ? 'block' : 'swap_horiz',
+                label: m.label, icon: isDropped(model.type, m.to) ? 'block' : 'swap_horiz',
                 action: `move:${m.to}:${m.label}`,
-                disabled: isGated(m.to) && refinementGaps(model).length > 0,
+                disabled: isGated(m.to, model?.type) && refinementGaps(model).length > 0,
             })),
             ...acts.map((a) => ({ label: a.label, icon: 'bolt', action: `act:${a.id}` })),
             ...(moves.length || acts.length ? [{ separator: true }] : []),
@@ -1345,7 +1451,7 @@ function mountItem(host, props, ctx) {
                     await patchItem(model.id, patch);
                     await broadcast();
                     await refreshChildren();
-                    statusLine(`${ref} → ${humanizeItemStatus(patch.status || model.status)}.`);
+                    statusLine(`${ref} → ${humanizeItemStatus(patch.status || model.status, patch.type || model.type)}.`);
                 } catch (err) { statusLine(`Could not move ${ref}: ${err?.message || err}`); }
                 return;
             }
@@ -1353,9 +1459,11 @@ function mountItem(host, props, ctx) {
                 case 'open': ctx.wm?.openInTabFromContext?.(ctx, KIND.item, props); break;
                 case 'open-window': ctx.wm?.navigate?.(KIND.item, props, { ctx, dest: 'window' }); break;
                 case 'open-split-h': ctx.wm?.navigate?.(KIND.item, props, { ctx, dest: 'split-h' }); break;
-                case 'add-child':
-                    openNewItem(ctx.wm, { kind: childTypesFor(model.type)[0] || 'task', parent: model.id, ctx });
+                case 'add-child': {
+                    const kind = childTypesFor(model.type)[0];
+                    if (kind) openNewItem(ctx.wm, { kind, parent: model.id, ctx });
                     break;
+                }
                 case 'delete':
                     if (await confirmDelete(model, { onStatus: statusLine })) { await broadcast(); await refreshChildren(); }
                     break;
@@ -1529,7 +1637,7 @@ function mountItem(host, props, ctx) {
                 <div class="td-wentry__head">
                     <b>${esc(c.author)}</b>
                     <span class="td-dim td-mono">${esc(formatStamp(c.date))}</span>
-                    ${statusTag(c.note)}
+                    ${statusTag(c.note, item.type)}
                     ${editButtonHTML()}
                 </div>
                 <div class="td-wentry__text td-md">${md(c.body)}</div>
@@ -1679,6 +1787,8 @@ function mountItem(host, props, ctx) {
     };
 
     const save = async ({ auto = false } = {}) => {
+        // A retype is waiting for where its status goes; the answer goes with the save.
+        if (asking) { statusLine('Choose the status for the new type first.'); return; }
         const fieldError = customFieldsCtl?.validate();
         if (fieldError) {
             statusLine(`Not saved: ${fieldError}`);
@@ -1687,7 +1797,8 @@ function mountItem(host, props, ctx) {
         }
         const editsAtStart = edits;
         try {
-            const shows = (f) => !isHidden('backlog', item.type, f);
+            const drawn = formType || item.type;
+            const shows = (f) => !isHidden('backlog', drawn, f);
             const patch = {
                 title: fval('title'),
                 type: fval('type'),
@@ -1702,6 +1813,9 @@ function mountItem(host, props, ctx) {
             if (shows('labels')) patch.labels = fval('labels') ? fval('labels').split(',').map((s) => s.trim()).filter(Boolean) : [];
             const fields = customFieldsCtl?.collect() || {};
             if (Object.keys(fields).length) patch.fields = fields;
+            // Where a retype lands a status the new type has no match for, as
+            // the user chose it when the type changed (STORY-0071).
+            if (landing && landing.type === patch.type && Object.keys(landing.statusMap).length) patch.statusMap = landing.statusMap;
             // Sent only when it CHANGED, as on the ticket page. An ordinary save of a
             // record written before the field existed must not insert a `reporter:`
             // line nobody typed.
@@ -1711,15 +1825,34 @@ function mountItem(host, props, ctx) {
             // Only send what the rendered form actually had: a row that was not
             // drawn must not reach the record, or retyping a story to a project
             // would post the parent the form never showed.
-            if ((item.type === 'project' || item.type === 'epic') && shows('phase')) patch.phase = fval('phase');
-            if (parentTypesFor(item.type).length > 0) patch.parent = parentPicker ? parentPicker.value() : 0;
-            if (item.type !== 'project' && shows('points')) patch.points = fval('points');
+            if (typeAuthorsPhase('backlog', drawn) && shows('phase')) patch.phase = fval('phase');
+            if (showsParent(drawn)) patch.parent = parentPicker ? parentPicker.value() : 0;
+            if (drawn !== 'project' && shows('points')) patch.points = fval('points');
             // An auto-save says which version it started from and does not
             // redraw the page under somebody typing (see the bug page's save).
             if (auto) { patch.autosave = true; if (item.updatedRaw || item.updated) patch.expectUpdated = item.updatedRaw || item.updated; }
             const saved = await patchItem(item.id, patch);
             if (auto) {
                 item = { ...item, updated: saved.updated, updatedRaw: saved.updated, fields: saved.fields };
+                onDisk = { type: saved.type || onDisk.type, status: saved.status || onDisk.status };
+                // A retype (and the status the bridge mapped it to) is where the
+                // record IS now: its moves, chevrons, refinement and Convert
+                // follow it — the old type's would be refused. The form is not
+                // redrawn under somebody typing; only the read-only Status is.
+                if (onDisk.type !== item.type || onDisk.status !== item.status) {
+                    const retyped = onDisk.type !== item.type;
+                    item = { ...item, type: onDisk.type, status: onDisk.status, ...(retyped ? { ladder: saved.ladder } : {}) };
+                    const st = host.querySelector('[data-f="status"]');
+                    if (st) {
+                        const known = statusKnown('backlog', item.type, item.status);
+                        st.value = known ? humanizeItemStatus(item.status, item.type) : item.status;
+                        st.classList.toggle('td-unknown', !known);
+                        if (known) st.removeAttribute('title');
+                    }
+                    renderStages();
+                    renderRefinement();
+                }
+                if (landing?.type === patch.type) landing = null;      // done: the record is that type now
                 customFieldsCtl?.rebase(saved.fields || {});
                 if (edits === editsAtStart) {
                     dirty = false;
@@ -1742,7 +1875,8 @@ function mountItem(host, props, ctx) {
     };
     autosave = attachAutosave({
         statusEl: $('[data-slot="savestate"]'),
-        isDirty: () => dirty,
+        // Not while the retype question is open: its answer is part of the save.
+        isDirty: () => dirty && !asking,
         save,
         ref: () => itemRef(item || { id, type: 'task' }),
     });
@@ -1784,7 +1918,7 @@ function mountItem(host, props, ctx) {
             if (!patch) { statusLine('Status unchanged.'); return; }
             apply(await patchItem(item.id, patch));
             await broadcast();
-            statusLine(`${itemRef(item)} → ${humanizeItemStatus(item.status)}.`);
+            statusLine(`${itemRef(item)} → ${humanizeItemStatus(item.status, item.type)}.`);
         } catch (err) { statusLine(`Transition failed: ${err?.message || err}`); }
     };
 
@@ -1823,6 +1957,45 @@ function mountItem(host, props, ctx) {
     };
     host.addEventListener('input', onFieldEdit);
     host.addEventListener('change', onFieldEdit);
+
+    // A change of type (STORY-0071). The type's own fields follow at once, as on
+    // the bug page: the new type's are asked for, and a value only the old type
+    // has stays in the file, shown as "not in the schema" — a save sends only
+    // the fields the new type has, so nothing is lost and nothing refused. And
+    // where the status has no match in the new type, the user says where it
+    // goes now, not at the save — an auto-save cannot ask; cancelling puts the
+    // type back.
+    // The same change event has already marked the page edited, which with
+    // auto-save on schedules a save. While the question is open that save
+    // waits (`asking`, read by the auto-save's isDirty): run, it would post the
+    // new type with no answer, the bridge would send the status to the start,
+    // and neither the answer nor a Cancel could undo it. Once answered, the
+    // save is scheduled again, now with `landing` to send.
+    const onTypeChange = async (e) => {
+        if (!e.target.matches('[data-f="type"]') || !item) return;
+        const next = e.target.value;
+        const was = onDisk.type || item.type;
+        customFieldsCtl?.setType(next || was);
+        landing = null;
+        if (!next || next === was) return;
+        asking = true;
+        let asked;
+        try {
+            asked = await landingStatus({ fromStore: 'backlog', fromType: was, status: onDisk.status || item.status,
+                toType: next, what: itemRef(item) });
+        } finally { asking = false; }
+        if (e.target.value !== next) return;      // changed again while it asked
+        if (!asked) {
+            typeSelect?.set(was);
+            customFieldsCtl?.setType(was);
+            statusLine(`${itemRef(item)} keeps its type.`);
+        } else {
+            landing = { type: next, statusMap: asked.statusMap };
+        }
+        // The save held back while it asked (other edits may be waiting too).
+        if (dirty) autosave?.edited();
+    };
+    host.addEventListener('change', onTypeChange);
 
     // Checklist interaction. Delegated, because renderAcceptance replaces the
     // whole list on every change.
@@ -1918,10 +2091,10 @@ function mountItem(host, props, ctx) {
         else if (act === 'desc-cancel') { descRaw = false; renderDesc(); }
         else if (act === 'desc-save') { await saveDescription(); descRaw = false; renderDesc(); }
         else if (act === 'addchild') {
-            openNewItem(ctx.wm, {
-                kind: childTypesFor(item.type)[0] || 'task',
-                parent: item.id, ctx,
-            });
+            // The button is disabled when no type may be filed under this one
+            // (every child type retired, STORY-0073); nothing to fall back to.
+            const kind = childTypesFor(item.type)[0];
+            if (kind) openNewItem(ctx.wm, { kind, parent: item.id, ctx });
         }
         else if (act === 'attachchild') await attachChild();
         else if (act === 'picklink') await pickLink();
@@ -1936,7 +2109,8 @@ function mountItem(host, props, ctx) {
     const convertThis = async () => {
         if (dirty) { statusLine('Save or cancel your edits first — the conversion copies what is on disk.'); return; }
         try {
-            const made = await convertRecord({ from: itemRef(item), store: 'backlog', title: item.title || '' });
+            const made = await convertRecord({ from: itemRef(item), store: 'backlog', title: item.title || '',
+                fromType: item.type, status: item.status });
             if (!made) { statusLine('Not converted.'); return; }
             const { loadData } = await import('./data.js');
             await loadData();
@@ -1991,6 +2165,7 @@ function mountItem(host, props, ctx) {
             live.dispose();
             host.removeEventListener('contextmenu', onChildMenu);
             host.removeEventListener('change', onCriteriaChange);
+            host.removeEventListener('change', onTypeChange);
             host.removeEventListener('keydown', onCriteriaKey);
             destroyWidgets();
             for (const w of linkWidgets) { try { w.destroy(); } catch { /* already gone */ } }

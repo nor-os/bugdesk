@@ -3,9 +3,11 @@
  *
  * IMPORTS NOTHING BUT instance.js, deliberately — which itself imports only core/page_config.js:
  * `scripts/test-ui.mjs` can exercise it with no store stubs and no `fetch`, and it can never
- * create a cycle, so every other ticketdesk module is free to reach for it. `BACKLOG_PREFIXES` is a copy of backlog_data.js's `TYPE_PREFIX` for that same reason; a drift
- * test pins the two together and against `server/BacklogItem.cs`'s `Prefixes`, so the copy cannot
- * wander.
+ * create a cycle, so every other ticketdesk module is free to reach for it. `DEFAULT_BACKLOG_PREFIXES`
+ * is the UI's one copy of the record-type table's seeded prefixes (`server/RecordTypes.cs`'s
+ * `BacklogPrefixes`) for that same reason — schema.js's table reads its prefixes from here — and a
+ * drift test pins it, and `BACKLOG_PREFIXES` built from it, against the C# literal, so the copy
+ * cannot wander.
  *
  * A BARE NUMBER IS STORE-RELATIVE — in a bug's links it is a bug, in an item's links it is an
  * item — which is why the origin store is a parameter, never an assumption. `blocks 47` means two
@@ -31,12 +33,36 @@ import { CONFIG } from './instance.js';
  * could never share. */
 const NUMBERING = CONFIG.numbering || {};
 
-const DEFAULT_BACKLOG = { project: 'PROJ', epic: 'EPIC', story: 'STORY', task: 'TASK' };
+/** The seeded prefixes, before a project renames them (server/RecordTypes.cs). */
+export const DEFAULT_BACKLOG_PREFIXES = Object.freeze({ project: 'PROJ', epic: 'EPIC', story: 'STORY', task: 'TASK' });
+export const DEFAULT_BUG_PREFIX = 'BUG';
+const DEFAULT_BACKLOG = DEFAULT_BACKLOG_PREFIXES;
 
-/** The bug store has exactly one prefix; the backlog has one per type. */
-export const BUG_PREFIX = String(NUMBERING.bugs?.prefix || 'BUG').toUpperCase();
-export const BACKLOG_PREFIXES = Object.fromEntries(Object.entries(DEFAULT_BACKLOG)
-    .map(([t, p]) => [t, String(NUMBERING.backlog?.prefix?.[t] || p).toUpperCase()]));
+/** The bug store's shared prefix; the backlog has one per type. A custom bug
+ *  type may have one of its own (STORY-0067), and then the numbering's
+ *  `bugs.prefix` is a map whose `"*"` is the shared one. */
+const BUG_PREFIX_NODE = NUMBERING.bugs?.prefix;
+const BUG_TYPE_PREFIXES = BUG_PREFIX_NODE && typeof BUG_PREFIX_NODE === 'object'
+    ? Object.fromEntries(Object.entries(BUG_PREFIX_NODE).filter(([t, p]) => t !== '*' && p).map(([t, p]) => [t, String(p).toUpperCase()]))
+    : {};
+export const BUG_PREFIX = String((BUG_PREFIX_NODE && typeof BUG_PREFIX_NODE === 'object' ? BUG_PREFIX_NODE['*'] : BUG_PREFIX_NODE)
+    || DEFAULT_BUG_PREFIX).toUpperCase();
+/** `map[key]` only when the map holds the key itself: a type name the project
+ *  chose may be `constructor` or `toString`, which a plain object answers
+ *  from its prototype — a reference would be written with a function's text. */
+const ownKey = (map, key) => (map && typeof map === 'object' && Object.hasOwn(map, key) ? map[key] : undefined);
+
+/** The prefix a bug of type `type` is filed and referred to under: its type's
+ *  own, when the project gave it one, else the shared one. */
+export const bugPrefixOf = (type) => ownKey(BUG_TYPE_PREFIXES, type) || BUG_PREFIX;
+/** Each backlog type's current prefix: the record-type table's, when this
+ *  copy's bridge sent one (its types, with the prefixes its numbering gives
+ *  them), otherwise the seed renamed by the numbering. */
+const SENT_TYPES = Array.isArray(CONFIG.schema?.recordTypes?.backlog) ? CONFIG.schema.recordTypes.backlog : null;
+export const BACKLOG_PREFIXES = SENT_TYPES
+    ? Object.fromEntries(SENT_TYPES.filter((t) => t?.name && t.prefix).map((t) => [t.name, String(t.prefix).toUpperCase()]))
+    : Object.fromEntries(Object.entries(DEFAULT_BACKLOG)
+        .map(([t, p]) => [t, String(ownKey(NUMBERING.backlog?.prefix, t) || p).toUpperCase()]));
 
 const padOf = (store) => {
     const n = Number(store === 'bugs' ? NUMBERING.bugs?.pad : NUMBERING.backlog?.pad);
@@ -47,13 +73,20 @@ const padOf = (store) => {
  *  the store and type it names. What a typed reference is checked against. */
 const KNOWN = (() => {
     const out = new Map([[BUG_PREFIX, { store: 'bugs', type: '' }]]);
+    for (const [t, p] of Object.entries(BUG_TYPE_PREFIXES)) if (!out.has(p)) out.set(p, { store: 'bugs', type: t });
     for (const p of NUMBERING.bugs?.previous || []) out.set(String(p).toUpperCase(), { store: 'bugs', type: '' });
-    if (!out.has('BUG')) out.set('BUG', { store: 'bugs', type: '' });
+    if (!out.has(DEFAULT_BUG_PREFIX)) out.set(DEFAULT_BUG_PREFIX, { store: 'bugs', type: '' });
     for (const [t, p] of Object.entries(BACKLOG_PREFIXES)) if (!out.has(p)) out.set(p, { store: 'backlog', type: t });
     for (const [t, list] of Object.entries(NUMBERING.backlog?.previous || {})) {
         for (const p of list || []) if (!out.has(String(p).toUpperCase())) out.set(String(p).toUpperCase(), { store: 'backlog', type: t });
     }
     for (const [t, p] of Object.entries(DEFAULT_BACKLOG)) if (!out.has(p)) out.set(p, { store: 'backlog', type: t });
+    // A custom backlog type's default prefix — its name in capitals — is always
+    // read, as a built-in default is (Numbering.cs).
+    for (const t of SENT_TYPES || []) {
+        const p = t?.custom && String(t.name || '').replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 12);
+        if (p && !out.has(p)) out.set(p, { store: 'backlog', type: t.name });
+    }
     return out;
 })();
 
@@ -95,7 +128,7 @@ export function parseRef(token, selfStore = 'bugs') {
     const id = Number(m[3]);
     if (!(id > 0)) return null;
     const prefix = m[2].toUpperCase();
-    if (KNOWN.get(prefix)?.store === 'bugs') return { store: 'bugs', id, prefix: BUG_PREFIX, type: '' };
+    if (KNOWN.get(prefix)?.store === 'bugs') return bugRef(id, KNOWN.get(prefix).type);
     const type = backlogTypeFor(prefix);
     return type ? { store: 'backlog', id, prefix, type } : null;
 }
@@ -114,8 +147,10 @@ export function formatRef(ref, selfStore = 'bugs') {
     if (ref.store === selfStore) return String(Number(ref.id));
     // Always the CURRENT prefix: a reference written today uses today's name,
     // whatever the record's file was called when it was made.
-    const prefix = ref.store === 'bugs' ? BUG_PREFIX
-        : (BACKLOG_PREFIXES[ref.type] || BACKLOG_PREFIXES.task);
+    // A bug type of the project's own may have a prefix of its own (STORY-0067);
+    // every other bug type shares the store's.
+    const prefix = ref.store === 'bugs' ? bugPrefixOf(ref.type)
+        : (ownKey(BACKLOG_PREFIXES, ref.type) || BACKLOG_PREFIXES.task);
     return `${prefix}-${padId(ref.store, Number(ref.id))}`;
 }
 
@@ -130,7 +165,7 @@ export function formatRef(ref, selfStore = 'bugs') {
 export function displayRef(ref) {
     if (!(Number(ref?.id) > 0)) return '';
     if (ref.store === 'bugs') return `#${Number(ref.id)}`;
-    return `${BACKLOG_PREFIXES[ref.type] || ref.prefix || BACKLOG_PREFIXES.task}-${padId('backlog', Number(ref.id))}`;
+    return `${ownKey(BACKLOG_PREFIXES, ref.type) || ref.prefix || BACKLOG_PREFIXES.task}-${padId('backlog', Number(ref.id))}`;
 }
 
 /** Store AND id. Without the store half, bug #7 claims every `implements STORY-7` in the backlog. */
@@ -149,9 +184,11 @@ export function parseKey(key) {
     return m ? parseRef(m[2], m[1]) : null;
 }
 
-/** @returns {Ref} */
-export function bugRef(id) {
-    return { store: 'bugs', id: Number(id), prefix: BUG_PREFIX, type: '' };
+/** @param {number|string} id
+ *  @param {string} [type]  the bug's type, when known — it picks a custom type's own prefix
+ *  @returns {Ref} */
+export function bugRef(id, type = '') {
+    return { store: 'bugs', id: Number(id), prefix: bugPrefixOf(type), type: type || '' };
 }
 
 /** @returns {Ref} the reference an ITEMS row names itself by. */
@@ -160,7 +197,7 @@ export function itemRefOf(item) {
     return {
         store: 'backlog',
         id: Number(item?.id),
-        prefix: BACKLOG_PREFIXES[type] || BACKLOG_PREFIXES.task,
+        prefix: ownKey(BACKLOG_PREFIXES, type) || BACKLOG_PREFIXES.task,
         type,
     };
 }

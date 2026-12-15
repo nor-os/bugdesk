@@ -289,6 +289,11 @@
    backlog items has to be distinguishable at a glance from the work items
    around it. */
 .bd-type--bug .material-symbols-outlined { color: var(--color-danger, #c74e4e); }
+/* A type with a colour of its own (Settings › Record types, STORY-0068). The
+   stylesheet cannot know a name the project chose, so the colour comes with
+   the glyph as an inline variable (schema.js `typeColorAttrs`); after the
+   rules above, so it wins over a class a type of either store also carries. */
+.bd-type--own .material-symbols-outlined { color: var(--bd-type-color); }
 
 /* ── Status pills ───────────────────────────────────────────────── */
 
@@ -308,6 +313,11 @@
 .bd-status--review      { color: #ce9178; background: rgb(206 145 120 / 12%); border-color: #7a5545; }
 .bd-status--done        { color: var(--color-success, #3fb950); background: rgb(63 185 80 / 12%); border-color: #2a6b34; }
 .bd-status--dropped     { color: var(--text-dim, #666); background: transparent; border-color: #3a3a3a; text-decoration: line-through; }
+/* A status of the project's own that plays no role and WAITS (on somebody
+   else, on a date): no built-in status looks like that, so it has its own
+   pill. One with a role wears that role's pill above; a finished one with
+   none wears `done`'s (schema.js `statusLook`). */
+.bd-status--waiting     { color: #9cdcfe; background: rgb(156 220 254 / 10%); border-color: #3d6a85; border-style: dashed; }
 
 /* ── Acceptance-criteria progress ───────────────────────────────── */
 
@@ -951,7 +961,14 @@ tr[draggable="true"]:active { cursor: grabbing; }
     margin: 0 0 4px;
 }
 .bd-schema__fhdr, .bd-schema .bd-schema__frow { grid-template-columns: 44px 1fr 1.2fr 120px 64px 26px; }
-.bd-schema__shdr, .bd-schema .bd-schema__srow { grid-template-columns: 44px 1fr 1.2fr 120px 1fr 26px; }
+.bd-schema__shdr, .bd-schema .bd-schema__srow { grid-template-columns: 44px 1fr 1.2fr 120px 1fr 150px 26px; }
+/* A custom type's lifecycle: no `after` (the order is the list's), a role. */
+.bd-schema__shdr--life, .bd-schema .bd-schema__srow--life { grid-template-columns: 44px 1fr 1.2fr 120px 1fr 26px; }
+/* A built-in type's own statuses (STORY-0073): the name fixed, a label, what it
+   counts as (fixed too), a role, and Remove / Use again. A removed one is
+   struck through, as a dropped status is, so it reads as off the lifecycle. */
+.bd-schema__shdr--builtin, .bd-schema .bd-schema__srow--builtin { grid-template-columns: 1fr 1.2fr 90px 1fr 120px; }
+.bd-schema .bd-schema__srow--removed code { text-decoration: line-through; opacity: .6; }
 .bd-schema__fhdr, .bd-schema__shdr { font-size: 10.5px; color: var(--text-dim, #666); }
 .bd-schema__values {
     grid-column: 2 / -2;
@@ -1202,3 +1219,16 @@ tr[draggable="true"]:active { cursor: grabbing; }
 
 /* The delete dialog's list of what sits under the record (delete_item.js). */
 .bd-delete-kids { margin: 4px 0 8px; padding-left: 18px; }
+
+/* How a record ends (STORY-0064): one block per finished status — which
+   resolutions it asks for and the one it preselects — then the store's own
+   part of the catalogue, one row per resolution. */
+.bd-schema__ends { margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--border-subtle, #333); border-radius: var(--radius-sm, 4px); }
+.bd-schema__endshead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.bd-schema__endshead select { margin-left: auto; }
+.bd-schema__enddef { display: inline-flex; align-items: center; gap: 6px; }
+.bd-schema__enddef select { margin-left: 0; }
+.bd-schema__endpick { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; }
+.bd-schema__endpick label { display: inline-flex; align-items: center; gap: 4px; }
+.bd-schema__shead--sub { margin-top: 10px; }
+.bd-schema .bd-schema__rrow { display: grid; grid-template-columns: 1fr 1.2fr 26px; align-items: center; gap: 6px; margin: 0 0 4px; }

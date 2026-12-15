@@ -911,6 +911,117 @@ await t('the burndown settings switch unit and scope, and the tile draws step, i
     await backlogData.loadBacklog();
 });
 
+await t('a Decision holding tasks is offered as a burndown scope, saved as {kind: \'decision\', id} (STORY-0069)', async () => {
+    // A type of the project's own, under an epic or a project; nothing lists it
+    // as a parent, so the tasks under it are filed there by hand.
+    const DECISION = { custom: true, label: 'Decision', plural: 'Decisions', parents: ['epic', 'project'], fields: [], hidden: [],
+        statuses: [{ name: 'proposed', label: 'Proposed', category: 'active', role: 'start' },
+            { name: 'decided', label: 'Decided', category: 'finished', role: 'done' }] };
+    schema.setSchema({ types: { backlog: { ...WITH_RISK.types.backlog, decision: DECISION } } });
+    server.records['/backlog'] = { items: [
+        item(5, 'decision', 'proposed', 'ann', ''),
+        ...ITEMS().map((i) => (i.id === 1 || i.id === 4 ? { ...i, parent: 5 } : i)),
+    ] };
+    server.records['/dashboards/status_history'] = { history: { 4: [{ date: '2026-09-12', from: 'review', to: 'done' }] } };
+    await backlogData.loadBacklog();
+    L = mountLive();
+    await L.page.ready; await tick(10);
+    tileOf(L.page, 'c-new')._onConfigClick();
+    const form = await fillForm({ bd_source: 'backlog', bd_plot: 'burndown', bd_t_backlog_story: false, bd_filter_backlog: '' });
+    const row = (n) => form.querySelector(`[data-field-row="${n}"]`);
+    // The kinds a store has always offered keep their places; the project's own come last.
+    assert.deepEqual(options(form, 'bd_scope'), ['all', 'epic', 'phase', 'project', 'decision']);
+    assert.equal(form.querySelector('[name="bd_scope"] option[value="decision"]').textContent.trim(), 'One decision');
+    await fillForm({ bd_scope: 'decision' });
+    assert.ok(!row('bd_scope_decision_backlog').hidden && row('bd_epic_backlog').hidden, 'the Decision picker is not the one shown');
+    assert.deepEqual(options(form, 'bd_scope_decision_backlog'), ['5']);
+    await fillForm({ bd_scope_decision_backlog: '5', bd_unit: 'items', bd_from: '2026-09-01', bd_to: '2026-09-12' });
+    await submit(form);
+    await tick(20);
+    const tile = tileOf(L.page, 'c-new');
+    const saved = { source: 'backlog', plot: 'burndown', unit: 'items', scope: { kind: 'decision', id: 5 }, from: '2026-09-01', to: '2026-09-12' };
+    assert.deepEqual(tile.config.binding, saved);
+    assert.deepEqual(tile.data.series[0].y.slice(9, 12), [2, 2, 1], 'items 1 and 4 under the Decision: 4 done on 09-12');
+    // The Decision gives its tasks back: nothing lists it as a parent and it
+    // holds nothing, so it is no longer offered. The tile's settings still
+    // open on it, and a Save that changes nothing else keeps it.
+    server.records['/backlog'] = { items: [item(5, 'decision', 'proposed', 'ann', ''), ...ITEMS()] };
+    await backlogData.loadBacklog();
+    tile._onConfigClick();
+    const again = await fillForm({});
+    assert.equal(again.querySelector('[name="bd_scope"]').value, 'decision');
+    assert.equal(again.querySelector('[name="bd_scope_decision_backlog"]').value, '5');
+    await submit(again);
+    await tick(20);
+    assert.deepEqual(tileOf(L.page, 'c-new').config.binding, saved, 'the saved scope was widened by a Save');
+    L.page.destroy();
+    schema.setSchema(WITH_RISK);
+    server.records['/backlog'] = { items: ITEMS() };
+    await backlogData.loadBacklog();
+});
+
+await t('an unconfigured project\'s burndown scope select is the one it always had, whatever holds what (STORY-0069)', async () => {
+    // A story holding a task, and a task holding one by hand: neither type was
+    // ever a scope, and a project that configures nothing sees no new option.
+    schema.setSchema(null);
+    server.records['/backlog'] = { items: [
+        item(5, 'epic', 'in-progress', 'ann', ''),
+        ...ITEMS().map((i) => (i.id === 3 ? { ...i, parent: 1 } : i.id === 4 ? { ...i, parent: 3 } : i)),
+    ] };
+    await backlogData.loadBacklog();
+    L = mountLive();
+    await L.page.ready; await tick(10);
+    // A tile with no settings: one saved with a scope keeps that scope's kind.
+    tileOf(L.page, 'c-new').update(null, { binding: null });
+    tileOf(L.page, 'c-new')._onConfigClick();
+    const form = await fillForm({ bd_source: 'backlog', bd_plot: 'burndown' });
+    assert.deepEqual(options(form, 'bd_scope'), ['all', 'epic', 'phase', 'project']);
+    assert.deepEqual([...form.querySelector('[name="bd_scope"]').options].map((o) => o.textContent.trim()),
+        ['All records', 'One epic', 'One phase', 'One project']);
+    assert.deepEqual([...form.querySelectorAll('[name^="bd_scope_"], [name^="bd_story_"], [name^="bd_task_"]')].map((x) => x.name), []);
+    assert.ok(form.querySelector('[name="bd_epic_backlog"]') && form.querySelector('[name="bd_project_backlog"]'));
+    document.querySelectorAll('[data-action="cancel"]').forEach((b) => b.click());
+    await tick(10);
+    L.page.destroy();
+    schema.setSchema(WITH_RISK);
+    server.records['/backlog'] = { items: ITEMS() };
+    await backlogData.loadBacklog();
+});
+
+await t('a type of the project\'s own named like a field of the form gets a picker of its own (STORY-0069)', async () => {
+    // `filter` is a legal type name; holding a task makes it a scope. Its picker
+    // must not be the store's Filter select.
+    const FILTER = { custom: true, label: 'Filter', plural: 'Filters', parents: [], fields: [], hidden: [],
+        statuses: [{ name: 'open', label: 'Open', category: 'active', role: 'start' },
+            { name: 'closed', label: 'Closed', category: 'finished', role: 'done' }] };
+    schema.setSchema({ types: { backlog: { ...WITH_RISK.types.backlog, filter: FILTER } } });
+    server.records['/backlog'] = { items: [item(9, 'filter', 'open', 'ann', ''), ...ITEMS().map((i) => (i.id === 4 ? { ...i, parent: 9 } : i))] };
+    await backlogData.loadBacklog();
+    L = mountLive();
+    await L.page.ready; await tick(10);
+    // A tile with no settings: one saved with a scope keeps that scope's kind.
+    tileOf(L.page, 'c-new').update(null, { binding: null });
+    tileOf(L.page, 'c-new')._onConfigClick();
+    const form = await fillForm({ bd_source: 'backlog', bd_plot: 'burndown' });
+    assert.equal(form.querySelectorAll('[name="bd_filter_backlog"]').length, 1, 'two fields share the name bd_filter_backlog');
+    assert.ok(options(form, 'bd_filter_backlog').includes(''), 'the Filter select lost its options');
+    assert.ok(options(form, 'bd_scope').includes('filter'));
+    await fillForm({ bd_scope: 'filter', bd_filter_backlog: '' });
+    const row = (n) => form.querySelector(`[data-field-row="${n}"]`);
+    assert.ok(!row('bd_filter_backlog').hidden && !row('bd_scope_filter_backlog').hidden);
+    assert.deepEqual(options(form, 'bd_scope_filter_backlog'), ['9']);
+    await fillForm({ bd_scope_filter_backlog: '9' });
+    await submit(form);
+    await tick(20);
+    const b = tileOf(L.page, 'c-new').config.binding;
+    assert.deepEqual(b.scope, { kind: 'filter', id: 9 });
+    assert.equal(b.filter, undefined, 'the scope\'s record id was stored as the tile\'s filter');
+    L.page.destroy();
+    schema.setSchema(WITH_RISK);
+    server.records['/backlog'] = { items: ITEMS() };
+    await backlogData.loadBacklog();
+});
+
 console.log('\nTracker records, tracker switched off (STORY-0038)');
 
 await t('without a tracker the source is not offered, and a saved tracker tile explains itself', async () => {

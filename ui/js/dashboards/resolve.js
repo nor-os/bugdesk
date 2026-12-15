@@ -15,9 +15,12 @@
  *     valueField?: string,              the numeric field (sum / avg / histogram)
  *     from?, to?: 'YYYY-MM-DD',         perWeek's and burndown's range
  *     unit?: 'points' | 'items',        burndown (bugs: always items)
- *     scope?: {kind: 'epic' | 'project', id} | {kind: 'phase', phase} | {kind: 'all'},
+ *     scope?: {kind: <type>, id} | {kind: 'phase', phase} | {kind: 'all'},
  *                                       burndown over the backlog or the tracker
- *                                       (STORY-0037; a PROJ record STORY-0038)
+ *                                       (STORY-0037; a PROJ record STORY-0038):
+ *                                       one record and everything under it, the
+ *                                       kind naming its type — 'epic', 'project',
+ *                                       or any type that holds others (STORY-0069)
  *     sort?: 'due' | 'updated' | 'created' | 'ref',   a list tile's order (STORY-0047)
  *     open?: boolean,                   a list tile: open records only (the default)
  *   }
@@ -338,10 +341,17 @@ function scopeRows(src, scope, rows) {
         if (!scope.phase) return { empty: 'Choose a phase in the tile\'s settings.' };
         return { rows: rows.filter((r) => src.phaseOf(r) === scope.phase), due: '' };
     }
-    if (scope.kind === 'epic' || scope.kind === 'project') {
+    // One record and everything under it. The kind names the record's type,
+    // which is what the settings offered it under — an epic and a project as
+    // the saved bindings always said, and since STORY-0069 any type that holds
+    // others — but the scope is the RECORD: it is found by its id, whatever
+    // its type is now (a record retyped since, a type retired), as an epic
+    // binding always was. The type only words the message.
+    if (scope.kind === 'epic' || scope.kind === 'project' || (scope.id !== undefined && scope.id !== null && scope.id !== '')) {
         const all = src.rows();
         const epic = all.find((r) => String(src.idOf(r)) === String(scope.id));
-        if (!epic) return { empty: `The ${scope.kind} #${scope.id} no longer exists. Pick another one in the tile's settings.` };
+        const noun = String(src.typeLabel?.(scope.kind) || scope.kind).toLowerCase();
+        if (!epic) return { empty: `The ${noun} #${scope.id} no longer exists. Pick another one in the tile's settings.` };
         const byId = new Map(all.map((r) => [String(src.idOf(r)), r]));
         const under = (r) => {          // any ancestor is the epic (cycles stop)
             const seen = new Set();
@@ -377,6 +387,7 @@ async function burndownTile(src, binding, filtered, today) {
         status: src.statusOf,
         history: (r) => hist[String(src.idOf(r))],
         finished: src.isFinished,
+        dropped: src.isDropped,
         weight: points ? (r) => {
             const raw = src.pointsOf(r);
             if (raw === null || raw === undefined || String(raw).trim() === '') return 0;

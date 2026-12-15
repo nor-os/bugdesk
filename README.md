@@ -358,9 +358,10 @@ that is not on it adds that person**, and the `/bugs` and `/backlog` skills add
 the people they find in the git history. Edit it directly — add, rename, change
 an agent name, remove — from **Settings › Team**, the hamburger menu's
 **BugDesk › Team…**, or the change-your-name
-dialog. Override the path with `BUGDESK_PROJECT`. `GET /api/project` reports the
+dialog. A project whose `projects.toml` entry names a `config` folder reads
+`<config>/project.json` and nothing else. `GET /api/project` reports the
 resolved `path`, which is the quickest way to see which file the running UI has
-in force; an agent works it out from the same three rules, in the same order.
+in force; an agent works it out from the same rules, in the same order.
 
 Each person's agent name is **derived** as `<name>_agent`. It is not a decision
 worth making per project, and two people whose assistants both sign as `agent`
@@ -466,6 +467,7 @@ Same-origin JSON, backed by the markdown files:
 | GET  | `/api/project` | the shared config: the collaborator roster and the flat assignee list |
 | POST | `/api/project/collaborators` | replace the roster (what the Settings editor saves) |
 | POST | `/api/project/collaborator` | add or update one person, without sending the whole roster |
+| GET  | `/api/project/schema` | the record-type table: every type of each store with its label, prefix, icon, parents and statuses (with their categories, roles and resolutions), each store's resolution catalogue, the schema it was built from, and any warnings — see `docs/record-types.md` |
 | POST | `/api/attachments` | upload one image (base64), returns its `/attachments/…` URL |
 | GET  | `/api/search` | fulltext across both stores — titles, descriptions, criteria and comments — ranked, with a snippet (`limit` up to 1000) |
 | DELETE | `/api/backlog/{id}` | delete a record to `trash/`; `?children=cascade\|promote` decides what happens to what was under it |
@@ -640,17 +642,32 @@ itself. The tokens are merged into `links`, never replacing them, and each
 
 ## Resolutions
 
-A finished record says how it ended in one frontmatter line, `resolution:`,
-one of `fixed`, `wont-fix`, `cannot-reproduce`, `not-a-bug`,
-`works-as-designed` or `duplicate` (both stores; no line while it has not
-ended). Closing a bug, dropping an item, or moving either into a custom
-finished status asks for it in the move's message dialog (Fixed first for a
-bug, Won't fix for a drop); a move to `done` does not ask, and a move out of a
-finished status removes the line. A flow that sets or clears `resolution`
-itself is not asked. The field is on both record pages and in both filter
-editors, and a flow can set it, clear it and test it. A type can hide it in
-Settings › Record types; its moves then do not ask for it either. A value
-typed by hand that is not one of the six is kept as it is.
+A finished record says how it ended in one frontmatter line, `resolution:`
+(both stores; no line while it has not ended). The word comes from the
+store's catalogue: the six built-in ones — `fixed`, `wont-fix`,
+`cannot-reproduce`, `not-a-bug`, `works-as-designed` and `duplicate` — then
+any the project adds under `resolutions.<store>` in its `project.json`.
+
+Each finished status says which of those words it allows and which it
+preselects. Out of the box `closed` and `dropped` allow the whole catalogue,
+defaulting to Fixed and Won't fix, and `done` asks for none. A project can
+narrow or widen a built-in status's list and change its default
+(`overrides.<status>.resolutions` and `.resolution`), and gives its own
+finished statuses theirs, in Settings › Record types. Closing a bug, dropping
+an item, or moving either into a finished status that allows a word asks for
+it in the move's message dialog, its default first; a move into a status that
+asks for none does not ask, and a move out of a finished status removes the
+line. A new word that is not in the catalogue, or that the status the record
+ends in does not allow, is refused before anything is written, and marking a
+record a duplicate needs `duplicate` allowed on the status it ends in. A word a
+record already holds is kept as it is, even when its status no longer allows
+it.
+
+A flow that sets or clears `resolution` itself is not asked. The field is on
+both record pages and in both filter editors, and a flow can set it, clear it
+and test it. A type can hide it in Settings › Record types; its moves then do
+not ask for it either. The whole contract is in
+[docs/record-types.md](docs/record-types.md).
 
 ## Finished work gets out of the way
 

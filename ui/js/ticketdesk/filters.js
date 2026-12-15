@@ -12,7 +12,8 @@
  */
 
 import {
-    RESOLUTIONS, customFilterFields, isFinished, isSnoozed, markHiddenFilterFields, snoozeConfigured, storeStatuses,
+    builtinStatusNames, customFilterFields, isFinished, isSnoozed, markHiddenFilterFields, recordTypes, resolutionCatalogue,
+    snoozeConfigured, statusOptions, storeStatuses,
 } from './schema.js';
 import { emptyFilter } from '@flexdesk/widgets';
 import { createFilterModel } from './filter_engine.js';
@@ -34,7 +35,11 @@ export const SCOPE = 'bugs';
  * raw machine status (open/investigation/testing/closed) rather than the
  * humanised label, `updated` reads t.sla (BugDesk has no SLA — that column
  * carries `updated`), and lastCommentAuthor collapses null to the sentinel
- * 'none' so "nobody has commented" is a selectable enum option. */
+ * 'none' so "nobody has commented" is a selectable enum option.
+ *
+ * The enums over the record-type table — type, status, resolution — are
+ * GETTERS: they read the table each time they are asked (STORY-0068), as
+ * everything that lists types does, rather than what it said at load. */
 
 export const FILTER_FIELDS = [
     { key: 'id', label: 'Bug', type: 'text', get: (t) => t.id || '' },
@@ -46,8 +51,10 @@ export const FILTER_FIELDS = [
     },
     {
         key: 'status', label: 'Status', type: 'enum',
-        // The project's own statuses (Settings › Record types) join the four.
-        options: ['open', 'investigation', 'testing', 'closed', ...storeStatuses('bugs').map((s) => s.name)],
+        // The record-type table's: the four built-in, then the project's own
+        // (Settings › Record types) — the statuses a bug type of the project's
+        // own walks among them (STORY-0068). Read when asked, not at load.
+        get options() { return statusOptions('bugs'); },
         get: (t) => t.rawStatus || '',
     },
     {
@@ -55,9 +62,23 @@ export const FILTER_FIELDS = [
         // (epic → story → task), and one vocabulary meaning two things across
         // two stores is exactly the confusion this rename removes. The value on
         // disk is still `task`, so no existing bug file had to be rewritten —
-        // see typeCode/typeLabelOf in ./data.js.
+        // see typeCode/typeLabelOf in ./data.js. The codes are the record-type
+        // table's, one per bug type: BUG, REG and CHORE for the built-ins, and
+        // a type of the project's own its own (STORY-0068). A built-in type is
+        // its bare code, as it always was, so an unconfigured project's chart
+        // by type still reads BUG / REG / CHORE (a tile's Type boxes name them
+        // through typeLabelOf, as before); a type of the project's own carries
+        // its label, so the editor, the boxes and a chart say "Incident". A
+        // RETIRED type stays, marked: it files nothing new, but its bugs are
+        // still there to be found, and a view saved on it still loads and
+        // still shows what it asks for.
         key: 'type', label: 'Type', type: 'enum',
-        options: ['BUG', 'REG', 'CHORE'],
+        get options() {
+            return recordTypes('bugs').map((x) => {
+                if (!x.custom) return x.code;   // a built-in type is never retired
+                return { value: x.code, label: x.retired ? `${x.label} (retired)` : x.label };
+            });
+        },
         get: (t) => t.type || '',
     },
     {
@@ -78,7 +99,8 @@ export const FILTER_FIELDS = [
     {
         // How it ended (STORY-0050): '' — "none" — while it has not.
         key: 'resolution', label: 'Resolution', type: 'enum',
-        options: [...RESOLUTIONS.map(([value, label]) => ({ value, label })), { value: 'none', label: 'none' }],
+        // The store's whole catalogue (the record-type table's resolutions).
+        get options() { return [...resolutionCatalogue('bugs').map((r) => ({ value: r.name, label: r.label })), { value: 'none', label: 'none' }]; },
         get: (r) => r.resolution || 'none',
     },
     { key: 'summary', label: 'Summary', type: 'text', get: (t) => t.summary || '' },
@@ -157,8 +179,10 @@ export const BUILTIN_FILTERS = [
         key: 'testing', label: 'Testing', icon: 'bug_report', builtin: true,
         expr: { kind: 'group', op: 'AND', children: [{ kind: 'clause', field: 'status', op: 'is', value: 'testing' }] },
     },
-    // One view per custom status (Settings › Record types), beside the built-in ones.
-    ...storeStatuses('bugs').map((st) => ({
+    // One view per custom status (Settings › Record types), beside the built-in
+    // ones. A type of the project's own lists its whole lifecycle, built-in
+    // words it reuses included: those have their view already.
+    ...storeStatuses('bugs').filter((st) => !builtinStatusNames('bugs').includes(st.name)).map((st) => ({
         key: `status-${st.name}`, label: st.label || st.name, builtin: true,
         icon: { waiting: 'hourglass_top', finished: 'do_not_disturb_on' }[st.category] || 'radio_button_checked',
         expr: { kind: 'group', op: 'AND', children: [{ kind: 'clause', field: 'status', op: 'is', value: st.name }] },

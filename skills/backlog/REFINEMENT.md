@@ -48,8 +48,12 @@ than no check at all, because now the two disagree in front of the user.
 | 1 | Has a title that names the outcome | title is under 8 characters |
 | 2 | Has a description | description is empty, or still the `_(no description provided)_` placeholder |
 | 3 | Has at least one acceptance criterion | `## Acceptance criteria` is empty or still `_(not refined yet)_` |
-| 4 | Has an estimate | `points:` is empty |
-| 5 | Sits under a parent | `parent:` is empty — **epics are exempt** |
+| 4 | Has an estimate | `points:` is empty — unless the type hides `points` |
+| 5 | Sits under a parent | `parent:` is empty — **epics are exempt**, and so are projects and any type of the project's own whose `parents` is `[]` |
+
+A type of the project's own is refined only when its lifecycle has a status
+holding the `ready` role (see *Record types* in [SKILL.md](SKILL.md)); the pass
+moves it there, not to `refined`, and runs the same five checks.
 
 If any check fails, the item stays `draft`. Say which check failed and what you
 need in order to pass it; don't quietly promote it anyway, and don't invent an

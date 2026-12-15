@@ -1768,6 +1768,436 @@ await t('Record types: unsaved changes are still there when you come back', asyn
     put('fetch', realFetchLocal);
 });
 
+await t('Record types: a save keeps the roles and overrides the page does not edit (STORY-0066)', async () => {
+    const realFetchLocal = globalThis.fetch;
+    const schemaMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    schemaMod.setSchema({ types: { backlog: { story: { fields: [], hidden: [], overrides: { draft: { role: '' } },
+        statuses: [{ name: 'triage', label: 'Triage', category: 'active', after: '', role: 'start' }] } } }, warnings: [] });
+    const posts = fakeApi({ 'POST /api/project/schema': (b) => ({ ok: true, schema: { types: b.schema, warnings: [] } }) });
+    const { mountRecordTypes } = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema_editor.js')).href);
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const cleanup = mountRecordTypes(el, { store: 'backlog', type: 'story' });
+    const label = el.querySelector('[data-status="0"] [data-k="label"]');
+    label.value = 'Triaging';
+    label.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    el.querySelector('[data-act="save"]').click();
+    await tick(); await tick();
+    const sent = posts.find((p) => p.path === '/api/project/schema')?.body.schema.backlog.story;
+    assert.ok(sent, 'the schema was saved');
+    assert.deepEqual(sent.statuses, [{ name: 'triage', label: 'Triaging', category: 'active', after: '', role: 'start' }]);
+    assert.deepEqual(sent.overrides, { draft: { role: '' } });
+    cleanup();
+    el.remove();
+    schemaMod.setSchema(null);
+    put('fetch', realFetchLocal);
+});
+
+await t('Record types: a finished status lists its resolutions and a default, saved with the catalogue (STORY-0064)', async () => {
+    const realFetchLocal = globalThis.fetch;
+    const schemaMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    schemaMod.setSchema({ types: { backlog: { story: { fields: [], hidden: [], statuses: [
+        { name: 'shelved', label: 'Shelved', category: 'finished', after: '' },
+        { name: 'parked', label: 'Parked', category: 'waiting', after: '' }] } } }, warnings: [] });
+    let refuse = true;
+    const posts = fakeApi({ 'POST /api/project/schema': (b) => (refuse
+        ? { ok: false, error: 'x', problems: ['Story: Shelved allows the resolution \'parked-for-good\', which is not in the resolution catalogue.'] }
+        : { ok: true, schema: { types: b.schema, warnings: [] } }) });
+    const { mountRecordTypes } = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema_editor.js')).href);
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const cleanup = mountRecordTypes(el, { store: 'backlog', type: 'story' });
+    const change = (sel, value) => {
+        const x = el.querySelector(sel);
+        assert.ok(x, `no ${sel}`);
+        if (value === true || value === false) x.checked = value; else x.value = value;
+        x.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    };
+    // Every finished status of the type, built in or not; an open one has none.
+    assert.deepEqual([...el.querySelectorAll('[data-ends]')].map((x) => x.dataset.ends), ['b:done', 'b:dropped', 'c:0']);
+    assert.equal(el.querySelector('[data-endmode="b:done"]').value, 'none', 'done asks for none, as seeded');
+    assert.equal(el.querySelector('[data-enddef="b:dropped"]').value, 'wont-fix');
+    // Shelved: one of these — it starts from its default — then duplicate too, preselected.
+    change('[data-endmode="c:0"]', 'some');
+    assert.deepEqual([...el.querySelectorAll('[data-endpick="c:0"]')].filter((x) => x.checked).map((x) => x.value), ['wont-fix']);
+    change('[data-endpick="c:0"][value="duplicate"]', true);
+    change('[data-enddef="c:0"]', 'duplicate');
+    // A resolution of the project's own, offered at once.
+    el.querySelector('[data-add="resolution"]').click();
+    const label = el.querySelector('[data-res="0"] [data-rk="label"]');
+    label.value = 'Parked for good';
+    label.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    label.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    assert.ok(el.querySelector('[data-endpick="c:0"][value="parked-for-good"]'), 'the new resolution is not offered');
+    change('[data-endpick="c:0"][value="parked-for-good"]', true);
+    // Done: any resolution — "*", so the row still reads "any" and follows the catalogue.
+    change('[data-endmode="b:done"]', 'any');
+    assert.equal(el.querySelector('[data-endmode="b:done"]').value, 'any', 'the choice just made does not flip');
+    assert.equal(el.querySelector('[data-endpick="b:done"]'), null, 'no list of boxes for "any"');
+    assert.ok([...el.querySelectorAll('[data-enddef="b:done"] option')].some((o) => o.value === 'parked-for-good'),
+        'any offers the project\'s own resolution too');
+
+    el.querySelector('[data-act="save"]').click();
+    await tick(); await tick();
+    assert.match(el.querySelector('.bd-schema__problems')?.textContent || '', /not in the resolution catalogue/, 'the refusal is not shown');
+    const { schema: sent, resolutions } = posts[0].body;
+    assert.deepEqual(sent.backlog.story.statuses, [
+        { name: 'shelved', label: 'Shelved', category: 'finished', after: '', resolutions: ['wont-fix', 'duplicate', 'parked-for-good'], resolution: 'duplicate' },
+        { name: 'parked', label: 'Parked', category: 'waiting', after: '' }]);
+    assert.deepEqual(sent.backlog.story.overrides, { done: { resolutions: '*' } });
+    assert.deepEqual(resolutions.backlog, [{ name: 'parked-for-good', label: 'Parked for good' }], 'the catalogue is not sent with the schema');
+
+    // Saved: the problem goes; a save that changes neither sends nothing more.
+    refuse = false;
+    el.querySelector('[data-act="save"]').click();
+    await tick(); await tick();
+    assert.equal(el.querySelector('.bd-schema__problems'), null);
+    assert.equal(posts.length, 2);
+    cleanup();
+    el.remove();
+    schemaMod.setSchema(null);
+    put('fetch', realFetchLocal);
+});
+
+/* STORY-0067: types of the project's own, made and kept on this page. */
+
+const typeInput = (el, sel, value, kind = 'input') => {
+    const x = el.querySelector(sel);
+    assert.ok(x, `no ${sel}`);
+    x.value = value;
+    x.dispatchEvent(new dom.window.Event(kind, { bubbles: true }));
+};
+
+await t('Record types: New type, blank — Question in the backlog, with its prefix saved in the same write, then a reload', async () => {
+    const realFetchLocal = globalThis.fetch;
+    const schemaMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const { CONFIG } = await import(pathToFileURL(join(UI, 'ticketdesk', 'instance.js')).href);
+    schemaMod.setSchema({ types: {}, warnings: [] });
+    const hadNumbering = CONFIG.numbering;
+    CONFIG.numbering = { bugs: { prefix: 'BUG', pad: 4, start: 1, step: 1 },
+        backlog: { prefix: { project: 'PROJ', epic: 'EPIC', story: 'STORY', task: 'TASK' }, pad: 4, start: 1, step: 1 } };
+    const posts = fakeApi({ 'POST /api/project/schema': (b) => ({ ok: true, schema: { types: b.schema, warnings: [] },
+        numbering: { ...CONFIG.numbering, backlog: { ...CONFIG.numbering.backlog, prefix: { ...CONFIG.numbering.backlog.prefix, ...b.numbering.backlog } } } }) });
+    const { mountRecordTypes } = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema_editor.js')).href);
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    let reloaded = 0;
+    const cleanup = mountRecordTypes(el, { store: 'backlog', type: 'story', reload: () => { reloaded++; } });
+    try {
+        el.querySelector('[data-newtype="backlog"]').click();
+        assert.ok(el.querySelector('[data-mk="label"]'), 'no New type form');
+        // A name that is a built-in type is refused on the page, before any save.
+        typeInput(el, '[data-mk="label"]', 'Story');
+        el.querySelector('[data-make="create"]').click();
+        assert.match(el.querySelector('.bd-schema__problems')?.textContent || '', /'story' is a built-in type/);
+        // The label fills in the name, the plural and the prefix until they are typed.
+        typeInput(el, '[data-mk="label"]', 'Question');
+        assert.deepEqual(['name', 'plural', 'prefix'].map((k) => el.querySelector(`[data-mk="${k}"]`).value), ['question', 'Questions', 'QUESTION']);
+        typeInput(el, '[data-mk="prefix"]', 'Q');
+        typeInput(el, '[data-mk="icon"]', 'help');
+        el.querySelector('[data-make="create"]').click();
+        // On the new type: what it is, and a lifecycle to begin with — Open, then Done.
+        assert.match(el.querySelector('.bd-schema__h').textContent, /Backlog › Question/);
+        assert.ok(el.querySelector('[data-store="backlog"][data-type="question"]'), 'not in the list');
+            assert.deepEqual([...el.querySelectorAll('[data-status]')].map((r) => [r.querySelector('[data-k="name"]').value,
+            r.querySelector('[data-lk="category"]').value, r.querySelector('[data-lk="role"]').value]),
+        [['open', 'active', 'start'], ['done', 'finished', 'done']]);
+        assert.equal(el.querySelector('[data-num="prefix"]').value, 'Q');
+        // A status of its own, put between them, with a role.
+        el.querySelector('[data-add="status"]').click();
+        typeInput(el, '[data-status="2"] [data-k="label"]', 'Waiting for answer');
+        typeInput(el, '[data-status="2"] [data-k="name"]', 'asked');
+        typeInput(el, '[data-status="2"] [data-lk="category"]', 'waiting', 'change');
+        el.querySelector('[data-up="status:2"]').click();
+        typeInput(el, '[data-status="1"] [data-lk="role"]', 'work', 'change');
+        el.querySelector('[data-act="save"]').click();
+        await tick(); await tick(); await tick();
+        assert.equal(el.querySelector('.bd-schema__problems'), null, el.querySelector('.bd-schema__problems')?.textContent);
+        const { schema, numbering } = posts.find((p) => p.path === '/api/project/schema').body;
+        assert.deepEqual(schema.backlog.question, {
+            custom: true, label: 'Question', plural: 'Questions', icon: 'help', parents: [], retired: false, fields: [], hidden: [],
+            statuses: [
+                { name: 'open', label: 'Open', category: 'active', role: 'start' },
+                { name: 'asked', label: 'Waiting for answer', category: 'waiting', role: 'work' },
+                { name: 'done', label: 'Done', category: 'finished', role: 'done' },
+            ],
+        });
+        assert.deepEqual(numbering, { backlog: { question: 'Q' } }, 'the prefix rides with the schema');
+        assert.equal(posts.some((p) => p.path === '/api/project/numbering'), false, 'no second write');
+        assert.equal(posts.some((p) => p.path === '/api/project/workflow'), false, 'a blank type copies no workflow');
+        assert.equal(reloaded, 1, 'the page did not reload');
+        assert.equal(schemaMod.recordTypes('backlog').find((x) => x.name === 'question')?.prefix, 'Q');
+    } finally {
+        CONFIG.numbering = hadNumbering;
+        cleanup();
+        el.remove();
+        schemaMod.setSchema(null);
+        put('fetch', realFetchLocal);
+    }
+});
+
+await t('Record types: New type from a copy — Decision takes story\'s statuses, fields and hidden fields, and its moves and actions', async () => {
+    const realFetchLocal = globalThis.fetch;
+    const schemaMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const wfMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow.js')).href);
+    schemaMod.setSchema({ types: { backlog: { story: { fields: [{ name: 'asked_by', label: 'Asked by', type: 'text', required: false, values: [] }],
+        hidden: ['points'], statuses: [{ name: 'parked', label: 'Parked', category: 'waiting', after: 'refined' }] } } }, warnings: [] });
+    const moves = [{ from: 'draft', label: 'Refine', to: 'refined' }];
+    wfMod.setWorkflow({ backlog: { story: { moves } }, types: { backlog: { story: [{ id: 'ship', label: 'Ship' }] } },
+        flows: [{ id: 'notify', label: 'Notify', store: 'backlog', types: ['story'] }] });
+    const posts = fakeApi({
+        'POST /api/project/schema': (b) => ({ ok: true, schema: { types: b.schema, warnings: [] } }),
+        'POST /api/project/workflow': (b) => ({ ok: true, workflow: b.workflow }),
+    });
+    const { mountRecordTypes } = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema_editor.js')).href);
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    let reloaded = 0;
+    const cleanup = mountRecordTypes(el, { store: 'backlog', type: 'story', reload: () => { reloaded++; } });
+    try {
+        // A built-in type shows its lifecycle, read-only, with roles and categories.
+        const life = [...el.querySelectorAll('.bd-schema__life li')].map((li) => li.textContent.replace(/\s+/g, ' ').trim());
+        assert.equal(life.length, 7);
+        assert.match(life[0], /Draft draft Active · start/);
+        assert.match(life[2], /Parked parked Waiting.* · added/);
+        assert.match(life[6], /Dropped dropped Finished · dropped/);
+        el.querySelector('[data-newtype="backlog"]').click();
+        typeInput(el, '[data-mk="from"]', 'story', 'change');
+        typeInput(el, '[data-mk="label"]', 'Decision');
+        el.querySelector('[data-make="create"]').click();
+        assert.deepEqual([...el.querySelectorAll('[data-status] [data-k="name"]')].map((x) => x.value),
+            ['draft', 'refined', 'parked', 'in-progress', 'review', 'done', 'dropped']);
+        el.querySelector('[data-act="save"]').click();
+        await tick(); await tick(); await tick(); await tick();
+        assert.equal(el.querySelector('.bd-schema__problems'), null, el.querySelector('.bd-schema__problems')?.textContent);
+        const sent = posts.find((p) => p.path === '/api/project/schema').body;
+        const d = sent.schema.backlog.decision;
+        assert.deepEqual([d.custom, d.label, d.plural, d.from, d.parents], [true, 'Decision', 'Decisions', 'story', ['epic', 'project']]);
+        assert.deepEqual(d.fields, [{ name: 'asked_by', label: 'Asked by', type: 'text', required: false, values: [] }]);
+        assert.deepEqual(d.hidden, ['points']);
+        assert.deepEqual(d.statuses.map((s) => [s.name, s.role || '']),
+            [['draft', 'start'], ['refined', 'ready'], ['parked', ''], ['in-progress', 'work'], ['review', 'review'], ['done', 'done'], ['dropped', 'dropped']]);
+        assert.equal(d.statuses.some((s) => 'after' in s), false, 'a whole lifecycle has no after');
+        assert.equal(sent.numbering, undefined, 'a backlog type given no prefix files under its name');
+        // The moves and actions, copied in the workflow save; the flow is open to it too.
+        const wf = posts.find((p) => p.path === '/api/project/workflow')?.body.workflow;
+        assert.ok(wf, 'the workflow was not saved');
+        assert.deepEqual(wf.backlog.decision, { moves });
+        assert.deepEqual(wf.types.backlog.decision, [{ id: 'ship', label: 'Ship' }]);
+        assert.deepEqual(wf.flows[0].types, ['story', 'decision']);
+        assert.deepEqual(wf.backlog.story, { moves }, 'the original keeps its own');
+        assert.equal(reloaded, 1);
+    } finally {
+        cleanup();
+        el.remove();
+        schemaMod.setSchema(null);
+        wfMod.setWorkflow(null);
+        put('fetch', realFetchLocal);
+    }
+});
+
+await t('Record types: Retire and Restore a type of the project\'s own; Delete asks, and a refusal says why', async () => {
+    const realFetchLocal = globalThis.fetch;
+    const schemaMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const idea = { custom: true, label: 'Idea', plural: 'Ideas', parents: [], retired: false, fields: [], hidden: [],
+        statuses: [{ name: 'open', label: 'Open', category: 'active', role: 'start' }, { name: 'taken', label: 'Taken', category: 'finished', role: 'done' }] };
+    schemaMod.setSchema({ types: { backlog: { idea } }, warnings: [] });
+    assert.ok(schemaMod.offeredTypes('backlog').some((x) => x.name === 'idea'), 'not offered before it is retired');
+    let refuse = false;
+    const posts = fakeApi({ 'POST /api/project/schema': (b) => (refuse
+        ? { ok: false, error: 'x', problems: ['Idea cannot be deleted: 3 ideas still have it as their type. Retire it instead.'] }
+        : { ok: true, schema: { types: b.schema, warnings: [] } }) });
+    const { mountRecordTypes } = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema_editor.js')).href);
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    let reloaded = 0;
+    const cleanup = mountRecordTypes(el, { store: 'backlog', type: 'idea', reload: () => { reloaded++; } });
+    try {
+        assert.equal(el.querySelector('[data-store="backlog"][data-type="idea"]').textContent.includes('retired'), false);
+        el.querySelector('[data-typeact="retire"]').click();
+        assert.ok(el.querySelector('[data-typeact="restore"]'), 'no Restore');
+        assert.match(el.querySelector('[data-store="backlog"][data-type="idea"]').textContent, /retired/);
+        el.querySelector('[data-act="save"]').click();
+        await tick(); await tick(); await tick();
+        assert.equal(posts.at(-1).body.schema.backlog.idea.retired, true);
+        assert.equal(reloaded, 1);
+        // Retired: no longer offered for filing, still in the table.
+        assert.equal(schemaMod.offeredTypes('backlog').some((x) => x.name === 'idea'), false, 'still offered when retired');
+        assert.equal(schemaMod.recordTypes('backlog').find((x) => x.name === 'idea')?.retired, true);
+        el.querySelector('[data-typeact="restore"]').click();
+        el.querySelector('[data-act="save"]').click();
+        await tick(); await tick(); await tick();
+        assert.equal(posts.at(-1).body.schema.backlog.idea.retired, false);
+        assert.equal(reloaded, 2);
+        // Delete asks first; refused, the type is still on the page with the reason.
+        refuse = true;
+        el.querySelector('[data-typeact="delete"]').click();
+        assert.match(el.querySelector('.bd-schema__confirm')?.textContent || '', /Delete the type Idea\?/);
+        el.querySelector('[data-yes="type"]').click();
+        assert.equal(el.querySelector('[data-type="idea"]'), null, 'still listed after Delete');
+        el.querySelector('[data-act="save"]').click();
+        await tick(); await tick(); await tick();
+        assert.equal('idea' in (posts.at(-1).body.schema.backlog || {}), false, 'the delete was not sent');
+        assert.match(el.querySelector('.bd-schema__problems')?.textContent || '', /Retire it instead/);
+        assert.equal(reloaded, 2, 'a refused save does not reload');
+        el.querySelector('[data-act="discard"]').click();
+        assert.ok(el.querySelector('[data-type="idea"]'), 'Discard brings it back');
+    } finally {
+        cleanup();
+        el.remove();
+        schemaMod.setSchema(null);
+        put('fetch', realFetchLocal);
+    }
+});
+
+await t('Record types: taking off a store\'s last customisation is saved — the store is sent as {}, not left out for the bridge to keep', async () => {
+    const realFetchLocal = globalThis.fetch;
+    const schemaMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    schemaMod.setSchema({ types: { backlog: { story: { fields: [], hidden: ['points'], statuses: [] } } }, warnings: [] });
+    const posts = fakeApi({ 'POST /api/project/schema': (b) => ({ ok: true, schema: { types: b.schema, warnings: [] } }) });
+    const { mountRecordTypes } = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema_editor.js')).href);
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const cleanup = mountRecordTypes(el, { store: 'backlog', type: 'story', reload: () => {} });
+    try {
+        const box = el.querySelector('[data-hide="points"]');
+        assert.ok(box && !box.checked, 'Points is not shown as hidden');
+        box.checked = true;
+        box.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+        el.querySelector('[data-act="save"]').click();
+        await tick(); await tick(); await tick();
+        assert.equal(el.querySelector('.bd-schema__problems'), null, el.querySelector('.bd-schema__problems')?.textContent);
+        const sent = posts.find((p) => p.path === '/api/project/schema')?.body;
+        assert.ok(sent, 'nothing was saved');
+        assert.deepEqual(sent.schema.backlog, {}, 'the emptied store must be named, or the bridge keeps the file\'s entry');
+    } finally {
+        cleanup();
+        el.remove();
+        schemaMod.setSchema(null);
+        put('fetch', realFetchLocal);
+    }
+});
+
+await t('Record types: deleting a type takes it out of the other types\' parents, so the delete can be saved', async () => {
+    const realFetchLocal = globalThis.fetch;
+    const schemaMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const life = [{ name: 'open', label: 'Open', category: 'active', role: 'start' }, { name: 'made', label: 'Made', category: 'finished', role: 'done' }];
+    const decision = { custom: true, label: 'Decision', plural: 'Decisions', parents: ['epic'], retired: false, fields: [], hidden: [], statuses: life };
+    const question = { custom: true, label: 'Question', plural: 'Questions', parents: ['decision', 'epic'], retired: false, fields: [], hidden: [], statuses: life };
+    schemaMod.setSchema({ types: { backlog: { decision, question } }, warnings: [] });
+    const posts = fakeApi({ 'POST /api/project/schema': (b) => ({ ok: true, schema: { types: b.schema, warnings: [] } }) });
+    const { mountRecordTypes } = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema_editor.js')).href);
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const cleanup = mountRecordTypes(el, { store: 'backlog', type: 'decision', reload: () => {} });
+    try {
+        el.querySelector('[data-typeact="delete"]').click();
+        el.querySelector('[data-yes="type"]').click();
+        el.querySelector('[data-act="save"]').click();
+        await tick(); await tick(); await tick();
+        const sent = posts.find((p) => p.path === '/api/project/schema')?.body;
+        assert.ok(sent, 'nothing was saved');
+        assert.equal('decision' in sent.schema.backlog, false);
+        assert.deepEqual(sent.schema.backlog.question.parents, ['epic'], 'the deleted type is still a parent');
+    } finally {
+        cleanup();
+        el.remove();
+        schemaMod.setSchema(null);
+        put('fetch', realFetchLocal);
+    }
+});
+
+await t('Record types: a new type may not take a name the other store has', async () => {
+    const realFetchLocal = globalThis.fetch;
+    const schemaMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const incident = { custom: true, label: 'Incident', plural: 'Incidents', parents: [], retired: false, fields: [], hidden: [],
+        statuses: [{ name: 'open', label: 'Open', category: 'active', role: 'start' }, { name: 'done', label: 'Done', category: 'finished', role: 'done' }] };
+    schemaMod.setSchema({ types: { bugs: { incident } }, warnings: [] });
+    const posts = fakeApi({ 'POST /api/project/schema': (b) => ({ ok: true, schema: { types: b.schema, warnings: [] } }) });
+    const { mountRecordTypes } = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema_editor.js')).href);
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const cleanup = mountRecordTypes(el, { store: 'backlog', type: 'story', reload: () => {} });
+    try {
+        el.querySelector('[data-newtype="backlog"]').click();
+        typeInput(el, '[data-mk="label"]', 'Incident');
+        el.querySelector('[data-make="create"]').click();
+        assert.match(el.querySelector('.bd-schema__problems')?.textContent || '', /Bugs already has a type called 'incident'/);
+        assert.equal(posts.length, 0);
+    } finally {
+        cleanup();
+        el.remove();
+        schemaMod.setSchema(null);
+        put('fetch', realFetchLocal);
+    }
+});
+
+await t('Record types: a type deleted and made again as a copy, in one sitting, ends with the copy\'s moves and actions', async () => {
+    const realFetchLocal = globalThis.fetch;
+    const schemaMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const wfMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow.js')).href);
+    const decision = { custom: true, label: 'Decision', plural: 'Decisions', parents: [], retired: false, fields: [], hidden: [],
+        statuses: [{ name: 'open', label: 'Open', category: 'active', role: 'start' }, { name: 'made', label: 'Made', category: 'finished', role: 'done' }] };
+    schemaMod.setSchema({ types: { backlog: { decision } }, warnings: [] });
+    const moves = [{ from: 'draft', label: 'Refine', to: 'refined' }];
+    wfMod.setWorkflow({ backlog: { story: { moves }, decision: { moves: [{ from: 'open', label: 'Decide', to: 'made' }] } },
+        types: { backlog: { story: [{ id: 'ship', label: 'Ship' }], decision: [{ id: 'old', label: 'Old' }] } } });
+    const posts = fakeApi({
+        'POST /api/project/schema': (b) => ({ ok: true, schema: { types: b.schema, warnings: [] } }),
+        'POST /api/project/workflow': (b) => ({ ok: true, workflow: b.workflow }),
+    });
+    const { mountRecordTypes } = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema_editor.js')).href);
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const cleanup = mountRecordTypes(el, { store: 'backlog', type: 'decision', reload: () => {} });
+    try {
+        el.querySelector('[data-typeact="delete"]').click();
+        el.querySelector('[data-yes="type"]').click();
+        el.querySelector('[data-newtype="backlog"]').click();
+        typeInput(el, '[data-mk="from"]', 'story', 'change');
+        typeInput(el, '[data-mk="label"]', 'Decision');
+        el.querySelector('[data-make="create"]').click();
+        assert.equal(el.querySelector('.bd-schema__problems'), null, el.querySelector('.bd-schema__problems')?.textContent);
+        el.querySelector('[data-act="save"]').click();
+        await tick(); await tick(); await tick(); await tick();
+        const wf = posts.find((p) => p.path === '/api/project/workflow')?.body.workflow;
+        assert.ok(wf, 'the workflow was not saved');
+        assert.deepEqual(wf.backlog.decision, { moves }, 'the drop of the old type took the copy\'s moves');
+        assert.deepEqual(wf.types.backlog.decision, [{ id: 'ship', label: 'Ship' }]);
+    } finally {
+        cleanup();
+        el.remove();
+        schemaMod.setSchema(null);
+        wfMod.setWorkflow(null);
+        put('fetch', realFetchLocal);
+    }
+});
+
+await t('a retired type is still filtered on, and its moves still edited; Add child never offers it (STORY-0067)', async () => {
+    const schemaMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const { typesHere } = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow_editor.js')).href);
+    const idea = { custom: true, label: 'Idea', plural: 'Ideas', parents: ['epic'], retired: true, fields: [], hidden: [],
+        statuses: [{ name: 'open', label: 'Open', category: 'active', role: 'start' }, { name: 'taken', label: 'Taken', category: 'finished', role: 'done' }] };
+    schemaMod.setSchema({ types: { backlog: { idea } }, warnings: [] });
+    try {
+        const here = typesHere().filter((x) => x.store === 'backlog').map((x) => [x.type, x.label]);
+        assert.deepEqual(here.at(-1), ['idea', 'Idea (retired)']);
+        assert.equal(schemaMod.childTypes('backlog', 'epic').includes('idea'), false);
+        assert.equal(schemaMod.childTypes('backlog', 'epic').includes('story'), true);
+    } finally {
+        schemaMod.setSchema(null);
+    }
+});
+
+await t('Settings › Workflow ties a refusal to a type of the project\'s own whose name has digits or dashes', async () => {
+    const { typeActionAt } = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow_page.js')).href);
+    assert.deepEqual(typeActionAt('workflow.types.backlog.follow-up[2].flow'), { store: 'backlog', type: 'follow-up', index: 2 });
+    assert.deepEqual(typeActionAt('workflow.types.bugs.q2[0]'), { store: 'bugs', type: 'q2', index: 0 });
+    assert.deepEqual(typeActionAt('workflow.types.backlog.story[1]'), { store: 'backlog', type: 'story', index: 1 });
+    assert.equal(typeActionAt('workflow.flows[0]'), null);
+    assert.equal(typeActionAt(undefined), null);
+});
+
 await t('Team: the roster on the page, saved with its own Save', async () => {
     const realFetchLocal = globalThis.fetch;
     const posts = fakeApi({
@@ -2784,6 +3214,51 @@ await t('a closed bug is not offered the action', async () => {
     m.done();
 });
 
+await t('the bug page names the duplicate act by where the type puts it down (STORY-0066)', async () => {
+    const schema = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    // A chore put down as its own `wontdo`, which holds the dropped role.
+    schema.setSchema({ types: { bugs: { task: { fields: [], hidden: [], statuses: [
+        { name: 'new', label: 'New', category: 'active', role: 'start', after: '' },
+        { name: 'wontdo', label: 'Won\'t do', category: 'finished', role: 'dropped', after: '' }],
+        overrides: { open: { role: '' } } } } }, warnings: [] });
+    const chore = await mountTicketPage(bug42({ type: 'task', status: 'new', stage: 0 }));
+    const btn = chore.host.querySelector('[data-wfa="duplicate"]');
+    assert.ok(btn, 'no duplicate action on an open chore');
+    assert.match(btn.textContent, /Mark as duplicate and drop/);
+    assert.match(btn.title, /and drop this one/);
+    chore.done();
+    const bug = await mountTicketPage(bug42({ status: 'investigation', stage: 1 }));
+    assert.match(bug.host.querySelector('[data-wfa="duplicate"]').textContent, /Mark as duplicate and close/);
+    bug.done();
+    schema.setSchema(null);
+});
+
+// The search mask's Status select holds labels ("Closed"). The rule above the
+// search says asking for a status explicitly includes the finished bugs; the
+// old test compared that label with the machine word `closed`, never matched,
+// and a search for Status = Closed came back empty. It now asks the category.
+await t('a bug search for a finished status finds the finished bugs without "include closed" (STORY-0066)', async () => {
+    const m = await mountTicketPage(bug42({ status: 'closed', stage: 3 }),
+        { others: [bug42({ id: 43, status: 'open', stage: 0, title: 'Still broken' })] });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const page = createTicketDeskContent({ eventBus: null }).ticket(host, { mode: 'search' }, {});
+    await tick(); await tick();
+    const search = async (status) => {
+        host.querySelector('[data-f="status"]').value = status;
+        host.querySelector('[data-a="dosearch"]').click();
+        await tick();
+        return host.querySelector('[data-slot="results"] .td-group__title').textContent;
+    };
+    assert.match(await search('Closed'), /Results — 1 bug(?!s)/, 'Status = Closed found no closed bug');
+    assert.doesNotMatch(await search('Closed'), /closed not searched/);
+    const any = await search('(any)');
+    assert.match(any, /Results — 1 bug(?!s)/);
+    assert.match(any, /1 closed not searched/, 'a bare search took the finished bugs in');
+    page.destroy?.(); host.remove();
+    m.done();
+});
+
 /* ── reporter is shown, never guessed ────────────────────────────────
  *
  * `reporter == ""` means "the configured human" and is never backfilled: a guess
@@ -3224,6 +3699,1374 @@ console.log('\nRecord schema');
         assert.ok(notice.querySelector('button'), 'no button to set it up');
         schema.setSchema({ types: { backlog: { story: { fields: [schema.SNOOZE_FIELD], hidden: [], statuses: [] } } } });
         assert.equal(schema.snoozeNotice('backlog'), null, 'a notice where the field exists');
+    });
+
+    schema.setSchema(null);
+}
+
+/* ── the record-type table (EPIC-0063, STORY-0065) ─────────────────────
+ *
+ * schema.js is the UI's copy of the bridge's RecordTypes table: the seed when no
+ * bridge sent one (as here), the bridge's own when it did. Every module reads
+ * the types, statuses and resolutions through it, at call time — so these set a
+ * table the way the config would and check what the other modules then say. */
+
+console.log('\nRecord-type table');
+{
+    const schema = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const wf = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow.js')).href);
+    const bugData = await import(pathToFileURL(join(UI, 'ticketdesk', 'data.js')).href);
+    const names = (list) => list.map((x) => x.name);
+    schema.setSchema(null);
+
+    await t('with no table from a bridge, the seed: the built-in types in order', () => {
+        assert.deepEqual(names(schema.recordTypes('bugs')), ['bug', 'regression', 'task']);
+        assert.deepEqual(names(schema.recordTypes('backlog')), ['project', 'epic', 'story', 'task']);
+        assert.deepEqual(schema.recordTypes('bugs').map((x) => [x.label, x.code, x.prefix, x.icon]),
+            [['Bug', 'BUG', 'BUG', 'bug_report'], ['Regression', 'REG', 'BUG', 'history'], ['Chore', 'CHORE', 'BUG', 'build']]);
+        assert.deepEqual(schema.recordTypes('backlog').map((x) => x.prefix), ['PROJ', 'EPIC', 'STORY', 'TASK']);
+        assert.equal(schema.typeInfo('backlog', 'story').plural, 'Stories');
+        assert.equal(schema.typeInfo('backlog', 'widget'), null, 'an unknown type is not in the table');
+    });
+
+    await t('statuses come with their category and role; the ladder leaves out dropped', () => {
+        assert.deepEqual(schema.statusesOf('backlog', 'epic').map((x) => [x.name, x.category, x.role]), [
+            ['draft', 'active', 'start'], ['refined', 'active', 'ready'], ['in-progress', 'active', 'work'],
+            ['done', 'finished', 'done'], ['dropped', 'finished', 'dropped']]);
+        assert.deepEqual(schema.ladderOf('backlog', 'epic'), ['draft', 'refined', 'in-progress', 'done']);
+        assert.equal(schema.roleStatus('bugs', 'regression', 'work'), 'investigation');
+        assert.equal(schema.roleStatus('bugs', 'bug', 'dropped'), null, 'a bug type has no dropped role');
+        assert.equal(schema.roleStatus('backlog', 'task', 'review'), null, 'a task is never in review');
+    });
+
+    await t('an unknown type is read as a story (or a bug), with every move rather than none', () => {
+        assert.deepEqual(schema.ladderOf('backlog', 'widget'), ['draft', 'refined', 'in-progress', 'review', 'done']);
+        assert.deepEqual(wf.statusesOf('backlog', 'widget'), ['draft', 'refined', 'in-progress', 'review', 'done', 'dropped']);
+        assert.deepEqual(schema.ladderOf('bugs', 'gizmo'), ['open', 'investigation', 'testing', 'closed']);
+        assert.equal(bugData.typeCode('gizmo'), 'CHORE', 'reads as a Chore, as it always has');
+    });
+
+    await t('resolutions belong to finished statuses, with the defaults of today', () => {
+        const six = ['fixed', 'wont-fix', 'cannot-reproduce', 'not-a-bug', 'works-as-designed', 'duplicate'];
+        assert.deepEqual(names(schema.resolutionCatalogue('bugs')), six);
+        assert.deepEqual(names(schema.resolutionsFor('bugs', 'bug', 'closed')), six);
+        assert.equal(schema.defaultResolutionFor('bugs', 'bug', 'closed'), 'fixed');
+        assert.deepEqual(names(schema.resolutionsFor('backlog', 'story', 'dropped')), six);
+        assert.equal(schema.defaultResolutionFor('backlog', 'story', 'dropped'), 'wont-fix');
+        assert.deepEqual(schema.resolutionsFor('backlog', 'story', 'done'), [], 'done asks for none');
+        assert.deepEqual(schema.resolutionsFor('bugs', 'bug', 'testing'), [], 'an open status asks for none');
+    });
+
+    await t('a project\'s custom statuses are in the table where withCustomStatuses always put them', () => {
+        schema.setSchema({ types: { bugs: { bug: { fields: [], hidden: [], statuses: [
+            { name: 'blocked', label: 'Blocked', category: 'waiting', after: 'investigation' },
+            { name: 'wontfix', label: 'Won\'t fix', category: 'finished', after: '' },
+        ] } } } });
+        const legacy = schema.withCustomStatuses('bugs', 'bug', ['open', 'investigation', 'testing', 'closed']);
+        assert.deepEqual(names(schema.statusesOf('bugs', 'bug')), legacy);
+        assert.deepEqual(wf.statusesOf('bugs', 'bug'), legacy);
+        assert.deepEqual(schema.ladderOf('bugs', 'bug'), ['open', 'investigation', 'testing', 'closed'], 'never a rung');
+        assert.equal(schema.defaultResolutionFor('bugs', 'bug', 'wontfix'), 'fixed');
+        assert.deepEqual(wf.statusesOf('bugs'), legacy, 'any bug: the first type\'s, then the others\' own');
+    });
+
+    await t('a table the bridge sends is the one every module reads, at call time', () => {
+        const status = (name, category, role, more = {}) => ({ name, label: name, category, role, ...more });
+        schema.setSchema({
+            types: {},
+            recordTypes: {
+                bugs: [
+                    { name: 'bug', label: 'Defect', prefix: 'BUG', parents: [], statuses: [status('open', 'active', 'start'), status('closed', 'finished', 'done')], ladder: ['open', 'closed'] },
+                    { name: 'question', label: 'Question', prefix: 'Q', parents: [], statuses: [status('asked', 'active', 'start'), status('answered', 'finished', 'done', { resolutions: ['fixed'], resolution: 'fixed' })] },
+                    { name: 'note', label: 'Note', prefix: 'BUG', parents: [], statuses: [status('open', 'active', 'start')] },
+                ],
+                backlog: [
+                    { name: 'story', label: 'Story', prefix: 'STORY', parents: [], statuses: [status('draft', 'active', 'start')] },
+                    { name: 'decision', label: 'Decision', prefix: 'DEC', parents: ['story'], retired: true, statuses: [status('proposed', 'active', 'start')] },
+                ],
+            },
+            resolutions: { bugs: [{ name: 'fixed', label: 'Fixed' }, { name: 'answered', label: 'Answered' }] },
+        });
+        assert.equal(schema.typeInfo('bugs', 'bug').label, 'Defect');
+        assert.equal(bugData.typeLabelOf(bugData.typeCode('bug')), 'Defect');
+        // A bug type's filter code: its own prefix, or its name in capitals.
+        assert.equal(bugData.typeCode('question'), 'Q');
+        assert.equal(bugData.typeCode('note'), 'NOTE');
+        assert.equal(bugData.machineType('Question'), 'question');
+        assert.deepEqual(wf.statusesOf('bugs', 'question'), ['asked', 'answered']);
+        assert.equal(schema.roleStatus('bugs', 'question', 'start'), 'asked');
+        assert.deepEqual(names(schema.resolutionsFor('bugs', 'question', 'answered')), ['fixed']);
+        assert.deepEqual(names(schema.resolutionCatalogue('bugs')), ['fixed', 'answered']);
+        // Decision hangs under a story, but it is retired: Add child never
+        // offers a type that makes no new records (STORY-0067).
+        assert.deepEqual(schema.childTypes('backlog', 'story'), []);
+        assert.deepEqual(schema.parentTypes('backlog', 'decision'), ['story']);
+        assert.equal(schema.typeInfo('bugs', 'question').plural, 'Questions', 'plural defaults to label + s');
+        assert.deepEqual(names(schema.offeredTypes('backlog')), ['story'], 'a retired type is not offered');
+        assert.deepEqual(names(schema.recordTypes('backlog')), ['story', 'decision'], 'but it is still in the table');
+        // What New item asks for: a built-in's own; any other type its store's
+        // everyday type's — so a type the table gains is never asked for nothing.
+        assert.deepEqual(schema.typeInfo('backlog', 'story').newFields, ['points', 'due', 'acceptance']);
+        assert.deepEqual(schema.typeInfo('backlog', 'decision').newFields, ['points', 'due', 'acceptance']);
+        assert.deepEqual(schema.typeInfo('bugs', 'question').newFields, ['severity']);
+    });
+
+    await t('a project\'s own types read from the schema when no bridge table came, with codes that never collide (STORY-0067)', () => {
+        const life = [{ name: 'open', label: 'Open', category: 'active', role: 'start' },
+            { name: 'shut', label: 'Shut', category: 'finished', role: 'done' }, { name: 'binned', label: 'Binned', category: 'finished', role: 'dropped' }];
+        schema.setSchema({ types: {
+            // `reg` would take the regression's filter code REG.
+            bugs: { reg: { custom: true, label: 'Register', plural: 'Registers', statuses: life },
+                incident: { custom: true, label: 'Incident', retired: true, statuses: life } },
+            backlog: { question: { custom: true, label: 'Question', parents: ['epic'], icon: 'help', statuses: life } },
+        } });
+        const q = schema.typeInfo('backlog', 'question');
+        assert.deepEqual([q.label, q.plural, q.prefix, q.icon, q.custom, q.parents], ['Question', 'Questions', 'QUESTION', 'help', true, ['epic']]);
+        assert.deepEqual(schema.ladderOf('backlog', 'question'), ['open', 'shut'], 'a dropped status is no rung');
+        assert.deepEqual(wf.statusesOf('backlog', 'question'), ['open', 'shut', 'binned']);
+        assert.equal(schema.typeInfo('bugs', 'incident').icon, 'label', 'no icon of its own: label');
+        const codes = schema.recordTypes('bugs').map((x) => x.code);
+        assert.equal(new Set(codes).size, codes.length, `codes collide: ${codes}`);
+        assert.notEqual(bugData.typeCode('reg'), bugData.typeCode('regression'));
+        // The bug mask round trip: code → label → name never turns a type of the
+        // project's own into a Chore, retired or not, and the select offers it.
+        for (const name of ['reg', 'incident', 'bug', 'task']) {
+            assert.equal(bugData.machineType(bugData.typeLabelOf(bugData.typeCode(name))), name, name);
+        }
+        assert.ok(bugData.bugTypeLabels(bugData.typeCode('incident')).includes('Incident'), 'a retired type\'s record keeps its type');
+        assert.equal(bugData.bugTypeLabels(bugData.typeCode('bug')).includes('Incident'), false, 'and it is not offered to others');
+        assert.equal(schema.typeNameProblem('backlog', 'bug').length > 0, true, 'a name of the other store\'s');
+        assert.match(schema.typeNameProblem('backlog', 'all'), /reserved/);
+        assert.match(schema.typeNameProblem('backlog', 'constructor'), /reserved/);
+        assert.match(schema.typeNameProblem('backlog', 'question', ['question']), /already has a type called 'question'/);
+        assert.equal(schema.typeNameProblem('bugs', 'incident-2'), '');
+        // A type name means one type in the whole project: not one the other store has.
+        assert.match(schema.typeNameProblem('backlog', 'incident', ['story'], ['incident']), /Bugs already has a type called 'incident'/);
+        assert.equal(schema.defaultPrefixOf('epic2'), 'EPIC');
+        schema.setSchema(null);
+    });
+
+    await t('the seed says what New item asks each built-in type for', () => {
+        schema.setSchema(null);
+        const fields = (store) => Object.fromEntries(schema.recordTypes(store).map((x) => [x.name, x.newFields]));
+        assert.deepEqual(fields('bugs'), { bug: ['severity'], regression: ['severity'], task: ['severity'] });
+        assert.deepEqual(fields('backlog'), {
+            project: ['phase', 'due'], epic: ['phase', 'points', 'due', 'acceptance'],
+            story: ['points', 'due', 'acceptance'], task: ['points', 'due', 'acceptance'],
+        });
+    });
+
+    await t('a finished word of the other store still counts as finished', () => {
+        // The old store-agnostic map: a bug hand-edited to `done`, or a converted
+        // bug whose history says `review -> done`, is out of the open queues.
+        schema.setSchema(null);
+        assert.equal(schema.isFinished('bugs', 'bug', 'done'), true);
+        assert.equal(schema.isFinished('bugs', 'bug', 'dropped'), true);
+        assert.equal(schema.isFinished('backlog', 'story', 'closed'), true);
+        assert.equal(schema.isFinished('bugs', 'bug', 'draft'), false);
+        assert.equal(schema.isFinished('backlog', 'story', 'open'), false);
+    });
+
+    await t('outside tracker mode the tracker-only project is not offered, but is drawn', () => {
+        schema.setSchema(null);
+        assert.deepEqual(names(schema.offeredTypes('backlog')), ['epic', 'story', 'task']);
+        assert.ok(schema.typeInfo('backlog', 'project'));
+    });
+
+    await t('no UI module keeps a list of type names of its own; only the seeds do', () => {
+        // The seeds: schema.js (the table) and refs.js (the default prefixes).
+        // One place still names built-in types for what it DOES, not as a list of
+        // the types there are — the starter dashboard's "stories and tasks" tile —
+        // and is allowed by name. The burndown's scope kinds were the other, until
+        // they came from the table (STORY-0069).
+        const [readdirSync, readFileSync] = [rdSettings, rfSettings];
+        const T = '(?:bug|regression|project|epic|story|task)';
+        const TYPE = `'${T}'`;
+        const shapes = [
+            new RegExp(`\\[\\s*${TYPE}\\s*,\\s*${TYPE}`),           // ['epic', 'story', …]
+            /^\s*(?:bug|regression|project|epic|story)\s*:\s*\[/m,      // story: ['draft', …] — a ladder per type
+            new RegExp(`\\{\\s*${T}\\s*:[^}\\n]*\\b${T}\\s*:`),      // { bug: 'BUG', regression: 'REG' … }
+            /\b(?:id|value):\s*'(?:regression|epic)'/,                  // { value: 'epic', label: 'Epic' } — a select of types
+            // A map keyed by type, one key a line — epic: { phase: true, … },
+            // story: { … } — the per-type field table New item used to keep.
+            // Two type keys, so one `project: {` (a view's place) is not one.
+            new RegExp(`^\\s*${T}\\s*:\\s*\\{[\\s\\S]*?^\\s*${T}\\s*:\\s*\\{`, 'm'),
+        ];
+        const allowed = new Set(['ticketdesk/schema.js', 'ticketdesk/refs.js', 'dashboards/homes.js']);
+        const offenders = [];
+        const walk = (dir, rel = '') => {
+            for (const e of readdirSync(join(UI, dir, rel), { withFileTypes: true })) {
+                const r = rel ? `${rel}/${e.name}` : e.name;
+                if (e.isDirectory()) walk(dir, r);
+                else if (e.name.endsWith('.js') && !allowed.has(`${dir}/${r}`)) {
+                    const src = readFileSync(join(UI, dir, r), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+                    if (shapes.some((rx) => rx.test(src))) offenders.push(`${dir}/${r}`);
+                }
+            }
+        };
+        for (const dir of ['ticketdesk', 'dashboards', 'tiling', 'core', 'help']) walk(dir);
+        assert.deepEqual(offenders, []);
+    });
+
+    schema.setSchema(null);
+}
+
+/* ── the hierarchy over types of the project's own (STORY-0069) ────────
+ *
+ * A type lists the types that may hold it (`parents`): a guide for the pickers,
+ * never a rule — the bridge refuses only a missing parent and a cycle. A type
+ * that holds others rolls up like an epic: finished only with everything under
+ * it, and a burndown can be scoped to one. A Question hangs under an epic or a
+ * story (the contract's example), a Decision under an epic or a project, and a
+ * Note under a Question — which makes the Question a container of the table's
+ * own. A task under a Decision is written by hand: no type lists it. */
+
+console.log('\nHierarchy over types of the project\'s own');
+{
+    const schema = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const st = (name, category, role = '') => ({ name, label: name[0].toUpperCase() + name.slice(1), category, ...(role ? { role } : {}) });
+    const QUESTION = { custom: true, label: 'Question', plural: 'Questions', icon: 'help', parents: ['epic', 'story'],
+        fields: [], hidden: ['points'],
+        statuses: [st('open', 'active', 'start'), st('answering', 'active', 'work'), st('answered', 'finished', 'done'), st('dropped', 'finished', 'dropped')] };
+    const DECISION = { custom: true, label: 'Decision', plural: 'Decisions', icon: 'gavel', parents: ['epic', 'project'], fields: [], hidden: [],
+        statuses: [st('proposed', 'active', 'start'), st('discussing', 'active', 'work'), st('decided', 'finished', 'done'), st('superseded', 'finished')] };
+    const NOTE = { custom: true, label: 'Note', parents: ['question'], fields: [], hidden: [],
+        statuses: [st('open', 'active', 'start'), st('answered', 'finished', 'done')] };
+    const TYPES = { types: { backlog: { question: QUESTION, decision: DECISION, note: NOTE } }, warnings: [] };
+    schema.setSchema(TYPES);
+
+    await t('a type of the project\'s own lists its parents, its first allowed parent first, and the mirror holds', () => {
+        assert.deepEqual(picker.parentTypesFor('question'), ['epic', 'story']);
+        assert.deepEqual(picker.parentTypesFor('decision'), ['epic', 'project']);
+        // Add child preselects the type whose CONVENTIONAL parent this is.
+        assert.deepEqual(picker.childTypesFor('epic'), ['story', 'question', 'decision']);
+        assert.deepEqual(picker.childTypesFor('question'), ['note']);
+        assert.deepEqual(picker.childTypesFor('story'), ['task'], 'a Question may sit under a story, but it is not the story\'s usual child');
+        for (const parent of schema.recordTypes('backlog').map((x) => x.name)) {
+            for (const child of picker.childTypesFor(parent)) assert.ok(picker.parentTypesFor(child).includes(parent), `${parent} → ${child}`);
+        }
+    });
+
+    await t('container types: what some type lists as a parent, plus a project and an epic, in the table\'s order', () => {
+        assert.deepEqual(schema.containerTypes('backlog'), ['project', 'epic', 'story', 'question']);
+        schema.setSchema(null);
+        assert.deepEqual(schema.containerTypes('backlog'), ['project', 'epic', 'story'], 'unconfigured: the levels a task and a story hang from');
+        schema.setSchema(TYPES);
+    });
+
+    await t('a container of the project\'s own writes its own phase; the built-in types keep what they had', () => {
+        assert.equal(schema.authorsPhase('backlog', 'epic'), true);
+        assert.equal(schema.authorsPhase('backlog', 'project'), true);
+        assert.equal(schema.authorsPhase('backlog', 'story'), false, 'a story is a container, and still inherits its epic\'s phase');
+        assert.equal(schema.authorsPhase('backlog', 'question'), true, 'a Note hangs under it');
+        assert.deepEqual(schema.typeInfo('backlog', 'question').newFields, ['phase', 'points', 'due', 'acceptance']);
+        assert.equal(schema.authorsPhase('backlog', 'decision'), false, 'blank, and nothing lists it: it inherits, as a story does');
+        assert.deepEqual(schema.typeInfo('backlog', 'decision').newFields, ['points', 'due', 'acceptance']);
+        // A container that hides its phase is not asked for one.
+        schema.setSchema({ types: { backlog: { question: { ...QUESTION, hidden: ['phase'] }, note: NOTE } } });
+        assert.equal(schema.authorsPhase('backlog', 'question'), false);
+        schema.setSchema(TYPES);
+    });
+
+    await t('refinement exempts a top-level type of the project\'s own, never one that lists parents', () => {
+        const rule = backlogData.REFINEMENT_RULES.find((r) => r.key === 'parent');
+        schema.setSchema({ types: { backlog: { decision: { ...DECISION, parents: [] }, question: QUESTION } } });
+        assert.equal(rule.test({ type: 'decision', parent: 0 }), true, 'a top-level Decision');
+        assert.equal(rule.test({ type: 'question', parent: 0 }), false, 'a Question belongs under something');
+        assert.equal(rule.test({ type: 'question', parent: 3 }), true);
+        assert.equal(rule.test({ type: 'epic', parent: 0 }), true, 'an epic, as always');
+        assert.equal(rule.test({ type: 'story', parent: 0 }), false, 'a story, as always');
+        schema.setSchema(TYPES);
+    });
+
+    await t('a story is finished only once the Question under it is; a Decision only once its tasks are', () => {
+        const mark = (rows) => Object.fromEntries(backlogData.markFinished(rows).map((i) => [i.id, i.finished]));
+        const rows = [
+            { id: 1, type: 'epic', status: 'done', parent: 0 },
+            { id: 2, type: 'story', status: 'done', parent: 1 },
+            { id: 3, type: 'question', status: 'answering', parent: 2 },
+            { id: 5, type: 'decision', status: 'decided', parent: 1 },
+            { id: 6, type: 'task', status: 'draft', parent: 5 },
+        ];
+        assert.deepEqual(mark(rows), { 1: 'no', 2: 'no', 3: 'no', 5: 'no', 6: 'no' });
+        const answered = rows.map((r) => (r.id === 3 ? { ...r, status: 'answered' } : r));
+        assert.deepEqual(mark(answered), { 1: 'no', 2: 'yes', 3: 'yes', 5: 'no', 6: 'no' }, 'the story waits for its Question only');
+        // `superseded` is finished without the `done` role: it counts all the same.
+        const all = answered.map((r) => (r.id === 6 ? { ...r, status: 'done' } : r.id === 5 ? { ...r, status: 'superseded' } : r));
+        assert.deepEqual(mark(all), { 1: 'yes', 2: 'yes', 3: 'yes', 5: 'yes', 6: 'yes' });
+    });
+
+    // A store with a Question under a story, a Decision holding a task by hand,
+    // and a Question whose parent (a task) its type does not list.
+    const STORE = [
+        { id: 1, type: 'epic', title: 'Auth rewrite', status: 'in-progress', parent: 0, criteria: [] },
+        { id: 2, type: 'story', title: 'Log in with SSO', status: 'in-progress', parent: 1, criteria: [] },
+        { id: 3, type: 'question', title: 'Which IdP first?', status: 'open', parent: 2, criteria: [] },
+        { id: 5, type: 'decision', title: 'Session store', status: 'discussing', parent: 1, criteria: [] },
+        { id: 6, type: 'task', title: 'Benchmark Redis', status: 'draft', parent: 5, criteria: [] },
+        { id: 7, type: 'question', title: 'Is Redis allowed?', status: 'open', parent: 6, criteria: [] },
+        { id: 8, type: 'task', title: 'Unrelated task', status: 'draft', parent: 2, criteria: [] },
+    ];
+    // The store the sections before this one left loaded, put back at the end.
+    const before = { items: backlogData.ITEMS, phases: backlogData.PHASES };
+    const realFetchHere = globalThis.fetch;
+    put('fetch', async (url) => {
+        const path = pageUrl(url);
+        if (path.endsWith('/api/backlog')) return { ok: true, json: async () => ({ ok: true, items: STORE }) };
+        if (path.endsWith('/api/backlog/meta')) return { ok: true, json: async () => ({ ok: true, phases: [] }) };
+        return { ok: true, json: async () => ({ ok: true }) };
+    });
+    await backlogData.loadBacklog();
+
+    await t('a Question under a story shows in the backlog tree, under the story, and holds it open', () => {
+        const rows = backlogData.treeRows(() => true);
+        const at = (id) => rows.find((r) => r.id === id);
+        assert.equal(at(3).depth, 2, 'epic › story › question');
+        assert.ok(at(2).hasChildren);
+        assert.equal(at(2).finished, 'no');
+        assert.equal(at(7).depth, 3, 'a parent of a type the Question does not list still reads: epic › decision › task › question');
+        // Filtered to Questions alone, each still hangs from its ancestors.
+        const only = backlogData.treeRows((i) => i.type === 'question');
+        assert.deepEqual(only.map((r) => [r.id, r.context]), [[1, true], [2, true], [3, false], [5, true], [6, true], [7, false]]);
+    });
+
+    await t('a burndown can be scoped to any type of the project\'s own that holds others: a container, and a Decision holding tasks', () => {
+        // An epic and a project first, as the select always had them; then the
+        // project's own types in the table's order. A story (a container by the
+        // table) and a task (holding a Question by hand) are built-in types and
+        // keep what they had: neither was ever a scope. A Note holds nothing.
+        assert.deepEqual(backlogData.scopeTypes().map((x) => [x.name, x.label, x.seed]),
+            [['epic', 'Epic', true], ['project', 'Project', true], ['question', 'Question', false], ['decision', 'Decision', false]]);
+        // Unconfigured, the same store offers what it always did.
+        schema.setSchema(null);
+        assert.deepEqual(backlogData.scopeTypes().map((x) => x.name), ['epic', 'project']);
+        schema.setSchema(TYPES);
+    });
+
+    await t('a phase passed down through any type says which record it comes from', async () => {
+        // The Decision carries p2; the task under it inherits it. The read-only
+        // field names the Decision, not "the owning project or epic".
+        const items = STORE.map((i) => (i.id === 5 ? { ...i, phase: 'p2', effectivePhase: 'p2' } : i.id === 6 || i.id === 7 ? { ...i, effectivePhase: 'p2' } : i));
+        const record = { ...items.find((i) => i.id === 6), stage: 0, ladder: [], phase: '', effectivePhase: 'p2', assignee: '', reporter: '',
+            due: '', points: '', subsystem: '', labels: [], links: [], created: '2026-09-01', updated: '2026-09-09', description: '',
+            acceptance: '', comments: [], children: 1, ancestors: [], childItems: [] };
+        const realFetchLocal = globalThis.fetch;
+        put('fetch', async (url) => {
+            const path = pageUrl(url);
+            if (/\/api\/backlog\/6$/.test(path)) return { ok: true, json: async () => ({ ok: true, item: record }) };
+            if (path.endsWith('/api/backlog')) return { ok: true, json: async () => ({ ok: true, items }) };
+            if (path.endsWith('/api/backlog/meta')) return { ok: true, json: async () => ({ ok: true, phases: ['p2'] }) };
+            return { ok: true, json: async () => ({ ok: true, settings: {} }) };
+        });
+        await backlogData.loadBacklog();
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const page = createBacklogContent({ eventBus: null }).item(host, { id: '6' }, { wm: null });
+        await tick(); await tick(); await tick();
+        const field = [...host.querySelectorAll('[data-slot="record"] input[readonly]')].find((x) => x.value === 'p2');
+        assert.ok(field, 'no read-only phase field showing p2');
+        assert.equal(field.title, `Inherited from ${backlogData.ITEMS.find((i) => i.id === 5).ref}`);
+        page.destroy?.();
+        host.remove();
+        put('fetch', realFetchLocal);
+        await backlogData.loadBacklog();
+    });
+
+    await t('the parent picker preselects what the type lists, and still shows a parent written by hand', async () => {
+        const done = picker.openItemPicker({ types: picker.parentTypesFor('question'), title: 'Parent for this question', current: 6 });
+        await tick();
+        const listed = [...document.querySelectorAll('.bd-picker__row .bd-picker__ref')].map((x) => x.textContent);
+        const on = [...document.querySelectorAll('.bd-picker__chip--on')].map((c) => c.dataset.type);
+        document.querySelector('.bd-picker [data-a="cancel"]').click();
+        assert.equal(await done, null);
+        assert.deepEqual(on, ['epic', 'story']);
+        assert.ok(listed.includes('EPIC-0001') && listed.includes('STORY-0002'), JSON.stringify(listed));
+        assert.ok(listed.includes('TASK-0006'), `the current parent, a task, is not shown: ${JSON.stringify(listed)}`);
+        assert.ok(!listed.includes('TASK-0008'), 'another task is shown, though no task is a Question\'s parent');
+    });
+
+    // Leave the store as the sections before this one left it: later ones read it.
+    schema.setSchema(null);
+    put('fetch', async () => ({ ok: true, json: async () => ({ ok: true, items: before.items, phases: before.phases }) }));
+    await backlogData.loadBacklog();
+    put('fetch', realFetchHere);
+}
+
+/* ── types of the project's own wherever a built-in type shows (STORY-0068) ─
+ *
+ * A Question (backlog, its own field `asked_by`, required, and no estimate), an
+ * Incident (bugs, its own prefix INC) and a retired Idea that still has a
+ * record. Each surface that lists, files, filters, counts, searches or opens a
+ * record is asked about them, with the table set the way the config would set
+ * it — and every one reads it when asked, not at load. */
+
+console.log('\nTypes of the project\'s own wherever a built-in type shows');
+{
+    const schema = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const newItem = await import(pathToFileURL(join(UI, 'ticketdesk', 'new_item.js')).href);
+    const bugFilters = await import(pathToFileURL(join(UI, 'ticketdesk', 'filters.js')).href);
+    const blFilters = await import(pathToFileURL(join(UI, 'ticketdesk', 'backlog_filters.js')).href);
+    const records = await import(pathToFileURL(join(UI, 'ticketdesk', 'records.js')).href);
+    const { CONFIG, KIND } = await import(pathToFileURL(join(UI, 'ticketdesk', 'instance.js')).href);
+    const help = await import(pathToFileURL(join(UI, 'help', 'help_service.js')).href);
+    const palette = await import(pathToFileURL(join(UI, 'tiling', 'command_palette.js')).href);
+    const searchResults = await import(pathToFileURL(join(UI, 'tiling', 'search_results.js')).href);
+    const { taxonomy } = await import(pathToFileURL(join(UI, 'tiling', 'kind_taxonomy.js')).href);
+    const series = await import(pathToFileURL(join(UI, 'dashboards', 'series.js')).href);
+
+    const st = (name, label, category, role = '') => ({ name, label, category, ...(role ? { role } : {}) });
+    const QUESTION = { custom: true, label: 'Question', plural: 'Questions', icon: 'help', color: '#7b61ff', parents: ['epic', 'story'],
+        fields: [{ name: 'asked_by', label: 'Asked by', type: 'text', required: true, values: [] }], hidden: ['points'],
+        statuses: [st('open', 'Open', 'active', 'start'), st('answering', 'Answering', 'active', 'work'),
+            st('waiting-on-them', 'Waiting on them', 'waiting'), st('answered', 'Answered', 'finished', 'done'),
+            st('dropped', 'Dropped', 'finished', 'dropped')] };
+    const IDEA = { custom: true, label: 'Idea', plural: 'Ideas', parents: ['epic'], retired: true, fields: [], hidden: [],
+        statuses: [st('open', 'Open', 'active', 'start'), st('taken', 'Taken', 'finished', 'done')] };
+    const INCIDENT = { custom: true, label: 'Incident', plural: 'Incidents', icon: 'emergency', parents: [], fields: [], hidden: [],
+        statuses: [st('open', 'Open', 'active', 'start'), st('mitigated', 'Mitigated', 'waiting'), st('resolved', 'Resolved', 'finished', 'done')] };
+    const TYPES = { types: { bugs: { incident: INCIDENT }, backlog: { question: QUESTION, idea: IDEA } }, warnings: [] };
+    // The prefixes the project gave its own types, as the config carries them.
+    const hadNumbering = CONFIG.numbering;
+    CONFIG.numbering = { bugs: { prefix: { '*': 'BUG', incident: 'INC' } }, backlog: { prefix: { question: 'Q' } } };
+    schema.setSchema(TYPES);
+
+    const STORE = [
+        { id: 1, type: 'epic', title: 'Auth rewrite', status: 'in-progress', parent: 0, criteria: [] },
+        { id: 2, type: 'question', title: 'Which IdP first?', status: 'answering', parent: 1, criteria: [], fields: { asked_by: 'Dana' } },
+        { id: 3, type: 'question', title: 'Is Redis allowed?', status: 'waiting-on-them', parent: 1, criteria: [] },
+        { id: 4, type: 'idea', title: 'An old idea', status: 'open', parent: 1, criteria: [] },
+        { id: 5, type: 'story', title: 'Log in with SSO', status: 'draft', parent: 1, criteria: [] },
+    ];
+    const before = { items: backlogData.ITEMS, phases: backlogData.PHASES };
+    const realFetchHere = globalThis.fetch;
+    const storeFetch = async (url) => {
+        const path = pageUrl(url);
+        if (path.endsWith('/api/backlog')) return { ok: true, json: async () => ({ ok: true, items: STORE }) };
+        if (path.endsWith('/api/backlog/meta')) return { ok: true, json: async () => ({ ok: true, phases: [] }) };
+        return { ok: true, json: async () => ({ ok: true, settings: {} }) };
+    };
+    put('fetch', storeFetch);
+    await backlogData.loadBacklog();
+    const item = (id) => backlogData.ITEMS.find((i) => i.id === id);
+    const incidentBug = { bugId: 3, id: '#3', rawType: 'incident', type: 'INC', summary: 'The lights went out',
+        status: 'Mitigated', rawStatus: 'mitigated', assignee: '', fields: {}, labels: [], links: [] };
+
+    await t('New item offers a Question and an Incident beside the built-in types, never the retired Idea', () => {
+        const kinds = newItem.newItemKinds();
+        assert.deepEqual(kinds.map((k) => k.id), ['bug', 'regression', 'chore', 'incident', 'epic', 'story', 'task', 'question']);
+        const q = kinds.find((k) => k.id === 'question');
+        assert.deepEqual([q.store, q.value, q.label, q.icon], ['backlog', 'question', 'Question', 'help']);
+        assert.equal(kinds.find((k) => k.id === 'incident').store, 'bugs');
+        // Its fields are its settings': a blank type is asked what a story is,
+        // its Parent row because an epic or a story may hold it.
+        assert.deepEqual(newItem.fieldsFor('question'), { points: true, due: true, acceptance: true, parent: true });
+        assert.deepEqual(newItem.fieldsFor('incident'), { severity: true });
+    });
+
+    await t('a Question is filed from New item with its own field, its parent, and nothing it hides', async () => {
+        const status = Object.assign(document.createElement('div'), { id: 'sim-status' });
+        const host = document.createElement('div');
+        const actions = document.createElement('div');
+        document.body.append(status, host, actions);
+        const posts = [];
+        put('fetch', async (url, opts) => {
+            if (opts?.method === 'POST' && pageUrl(url).endsWith('/api/backlog')) {
+                const body = JSON.parse(opts.body);
+                posts.push(body);
+                return { ok: true, json: async () => ({ ok: true, item: { id: 9, type: body.type, title: body.title } }) };
+            }
+            return storeFetch(url);
+        });
+        const navigated = [];
+        const page = newItem.mountNewItem(host, { kind: 'question', parent: 1 },
+            { pageActions: actions, wm: { navigate: (kind, props) => navigated.push([kind, props]) } });
+        try {
+            const row = (name) => host.querySelector(`[data-row="${name}"]`);
+            assert.equal(row('points').hidden, true, 'a Question hides its estimate');
+            assert.equal(row('severity').hidden, true, 'a backlog type is asked no severity');
+            assert.equal(row('parent').hidden, false, 'an epic or a story may hold a Question');
+            assert.equal(row('due').hidden, false);
+            const asked = host.querySelector('[data-cfrow="asked_by"]');
+            assert.ok(asked, 'its own field is not asked for');
+            assert.ok(asked.querySelector('label').classList.contains('td-req'), 'a required field is marked');
+            assert.equal(host.querySelector('.ea-picker__display').value, 'EPIC-0001 — Auth rewrite', 'the parent it was opened with');
+            host.querySelector('[data-f="title"]').value = 'Who signs it off?';
+            host.querySelector('[data-f="points"]').value = '5';
+            actions.querySelector('[data-a="create"]').click();
+            await tick(); await tick();
+            assert.equal(posts.length, 0, 'filed without its required field');
+            assert.match(status.textContent, /Asked by/);
+            const input = asked.querySelector('[data-cf="asked_by"]');
+            input.value = 'Dana';
+            input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+            actions.querySelector('[data-a="create"]').disabled = false;
+            actions.querySelector('[data-a="create"]').click();
+            for (let i = 0; i < 6; i++) await tick();
+            assert.equal(posts.length, 1, status.textContent);
+            assert.deepEqual([posts[0].type, posts[0].parent, posts[0].fields, posts[0].points], ['question', 1, { asked_by: 'Dana' }, ''],
+                'a hidden estimate is never sent');
+            assert.equal(status.textContent, 'Q-0009 created.');
+            assert.equal(navigated[0][0], KIND.item);
+            assert.match(navigated[0][1].label, /^Q-0009 — Who signs it off\?/);
+        } finally {
+            page.destroy();
+            host.remove(); actions.remove(); status.remove();
+            put('fetch', storeFetch);
+            await backlogData.loadBacklog();
+        }
+    });
+
+    await t('the Type and Status filters offer types of the project\'s own and their statuses, by their labels', () => {
+        const opts = (fields, key) => fields.find((f) => f.key === key).options
+            .map((o) => (typeof o === 'object' ? [o.value, o.label] : [o, o]));
+        // Bugs: the built-in codes, bare as they always were, then the
+        // Incident's own (its prefix), by its label.
+        assert.deepEqual(opts(bugFilters.FILTER_FIELDS, 'type'), [['BUG', 'BUG'], ['REG', 'REG'], ['CHORE', 'CHORE'], ['INC', 'Incident']]);
+        assert.deepEqual(dashSources.getSource('bugs').types().map((x) => x.label), ['Bug', 'Regression', 'Chore', 'Incident'],
+            'a tile\'s Type boxes name every bug type');
+        const bugStatus = opts(bugFilters.FILTER_FIELDS, 'status');
+        assert.deepEqual(bugStatus.slice(0, 4), [['open', 'open'], ['investigation', 'investigation'], ['testing', 'testing'],
+            ['closed', 'closed']], 'the built-in four first, by their names as before');
+        assert.ok(bugStatus.some(([v, l]) => v === 'mitigated' && l === 'Mitigated'), JSON.stringify(bugStatus));
+        // Backlog: what may be filed, then the retired Idea, marked.
+        assert.deepEqual(opts(blFilters.FILTER_FIELDS, 'type'),
+            [['epic', 'Epic'], ['story', 'Story'], ['task', 'Task'], ['question', 'Question'], ['idea', 'Idea (retired)']]);
+        const itemStatus = opts(blFilters.FILTER_FIELDS, 'status');
+        assert.ok(itemStatus.some(([v, l]) => v === 'answering' && l === 'Answering'));
+        assert.ok(itemStatus.some(([v, l]) => v === 'waiting-on-them' && l === 'Waiting on them'));
+        assert.ok(itemStatus.some(([v, l]) => v === 'in-progress' && l === 'in-progress'), 'a built-in status keeps its name');
+        assert.ok(itemStatus.some(([v, l]) => v === 'dropped' && l === 'dropped'), 'a type of the project\'s own that walks a built-in one');
+        // And they select what they say.
+        const type = (v) => ({ kind: 'group', op: 'AND', children: [{ kind: 'clause', field: 'type', op: 'is', value: v }] });
+        assert.deepEqual(backlogData.ITEMS.filter(blFilters.matcherFor(type('question'))).map((i) => i.id), [2, 3]);
+        assert.equal(bugFilters.matcherFor(type('INC'))(incidentBug), true);
+    });
+
+    await t('an unconfigured project\'s Type and Status filters, chart axes and search read exactly as before', () => {
+        schema.setSchema(null);
+        try {
+            const field = (fields, key) => fields.find((f) => f.key === key);
+            assert.deepEqual(field(bugFilters.FILTER_FIELDS, 'type').options, ['BUG', 'REG', 'CHORE']);
+            assert.deepEqual(field(bugFilters.FILTER_FIELDS, 'status').options, ['open', 'investigation', 'testing', 'closed']);
+            assert.deepEqual(field(blFilters.FILTER_FIELDS, 'status').options, backlogData.STATUSES);
+            assert.ok(field(blFilters.FILTER_FIELDS, 'status').options.every((o) => typeof o === 'string'));
+            const byStatus = series.groupCount([{ s: 'in-progress' }, { s: 'draft' }], { ...field(blFilters.FILTER_FIELDS, 'status'), get: (r) => r.s });
+            assert.deepEqual(byStatus.x, ['draft', 'in-progress']);
+            const byType = series.groupCount([{ t: 'REG' }, { t: 'BUG' }], { ...field(bugFilters.FILTER_FIELDS, 'type'), get: (r) => r.t });
+            assert.deepEqual(byType.x, ['BUG', 'REG']);
+            // The bridge sends labels for every hit; built-in words show raw.
+            const chore = { store: 'bugs', id: 7, ref: 'BUG-0007', type: 'task', typeLabel: 'Chore', typeIcon: 'build', custom: false,
+                title: 'Bump deps', status: 'investigation', statusLabel: 'Investigation', customStatus: false, where: 'title', snippet: '' };
+            assert.deepEqual(searchResults.searchRow(chore).slice(2, 5), ['task', 'Bump deps', 'investigation']);
+            assert.equal(palette.hitStatus(chore), 'investigation');
+            // A built-in type in a status of the project's own: that one by its label.
+            const blocked = { ...chore, status: 'blocked', statusLabel: 'Blocked', customStatus: true };
+            assert.deepEqual(searchResults.searchRow(blocked).slice(2, 5), ['task', 'Bump deps', 'Blocked']);
+        } finally { schema.setSchema(TYPES); }
+    });
+
+    await t('a status name two types call differently says both its labels, not the first type\'s', () => {
+        const DECISION = { custom: true, label: 'Decision', plural: 'Decisions', parents: [], fields: [], hidden: [],
+            statuses: [st('open', 'Proposed', 'active', 'start'), st('decided', 'Decided', 'finished', 'done')] };
+        schema.setSchema({ ...TYPES, types: { ...TYPES.types, backlog: { ...TYPES.types.backlog, decision: DECISION } } });
+        try {
+            const field = blFilters.FILTER_FIELDS.find((f) => f.key === 'status');
+            assert.deepEqual(field.options.find((o) => o.value === 'open'), { value: 'open', label: 'Open / Proposed' });
+            assert.equal(series.keyLabel(field, 'open'), 'Open / Proposed');
+            assert.equal(series.keyLabel(field, 'decided'), 'Decided');
+        } finally { schema.setSchema(TYPES); }
+    });
+
+    await t('a view saved on a type that is later retired still loads, and still lists its records', () => {
+        const idea = { kind: 'group', op: 'AND', children: [
+            { kind: 'clause', field: 'type', op: 'is', value: 'idea' }, { kind: 'clause', field: 'status', op: 'is', value: 'open' }] };
+        // Saved while Idea was offered …
+        schema.setSchema({ ...TYPES, types: { ...TYPES.types, backlog: { ...TYPES.types.backlog, idea: { ...IDEA, retired: false } } } });
+        assert.ok(blFilters.validateFilter(idea).ok);
+        assert.deepEqual(backlogData.ITEMS.filter(blFilters.matcherFor(idea)).map((i) => i.id), [4]);
+        // … and read once it is retired.
+        schema.setSchema(TYPES);
+        assert.ok(blFilters.validateFilter(idea).ok, JSON.stringify(blFilters.validateFilter(idea).errors));
+        assert.deepEqual(blFilters.MODEL.unknownFields(idea), []);
+        assert.deepEqual(backlogData.ITEMS.filter(blFilters.matcherFor(idea)).map((i) => i.id), [4]);
+        assert.equal(blFilters.describeFilter(idea), 'Type is idea AND Status is open');
+        // A bug type retired the same way keeps its code in the bug filter.
+        schema.setSchema({ ...TYPES, types: { ...TYPES.types, bugs: { incident: { ...INCIDENT, retired: true } } } });
+        const inc = bugFilters.FILTER_FIELDS.find((f) => f.key === 'type').options.find((o) => o.value === 'INC');
+        assert.equal(inc?.label, 'Incident (retired)');
+        assert.equal(bugFilters.matcherFor({ kind: 'clause', field: 'type', op: 'is', value: 'INC' })(incidentBug), true);
+        schema.setSchema(TYPES);
+    });
+
+    await t('a dashboard tile counts, lists and charts by a type of the project\'s own and its statuses', async () => {
+        const src = dashSources.getSource('backlog');
+        assert.ok(src.types().some((x) => x.value === 'question' && x.label === 'Question'), 'no Question box in the tile');
+        assert.ok(src.types().some((x) => x.value === 'idea' && x.label === 'Idea (retired)'), 'a tile saved on Idea loses it');
+        const kpi = await dashResolve.resolveTile(src, { source: 'backlog', plot: 'count', types: ['question'] }, { kind: 'kpi' });
+        assert.equal(kpi.data.value, 2);
+        const byStatus = await dashResolve.resolveTile(src, { source: 'backlog', plot: 'count', field: 'status', types: ['question'] });
+        assert.deepEqual([byStatus.data.series[0].x, byStatus.data.series[0].y], [['Answering', 'Waiting on them'], [1, 1]]);
+        const byType = await dashResolve.resolveTile(src, { source: 'backlog', plot: 'count', field: 'type' });
+        const at = (s, label) => s.y[s.x.indexOf(label)];
+        assert.equal(at(byType.data.series[0], 'Question'), 2, JSON.stringify(byType.data.series[0]));
+        assert.equal(at(byType.data.series[0], 'Idea (retired)'), 1);
+        const list = await dashResolve.resolveTile(src, { source: 'backlog', types: ['question'] }, { kind: 'list' });
+        const rows = list.data.rows;
+        assert.deepEqual(rows.map((r) => [r.lead, r.icon, r.iconTitle]), [['Q-0002', 'help', 'Question'], ['Q-0003', 'help', 'Question']]);
+        assert.match(rows[0].cells.at(-1).className, /\bbd-status--answering\b.*\bbd-status--in-progress\b/, 'answering plays work');
+        assert.match(rows[1].cells.at(-1).className, /\bbd-status--waiting\b/, 'a waiting status with no role');
+        // The bug store: its own type is a box, and a list row wears its icon.
+        const bugs = dashSources.getSource('bugs');
+        assert.ok(bugs.types().some((x) => x.value === 'INC' && x.label === 'Incident'));
+        assert.equal(bugs.listRow(incidentBug).icon, 'emergency');
+        assert.equal(bugs.listRow({ ...incidentBug, rawType: 'regression', type: 'REG' }).icon, 'bug_report', 'a Regression as always');
+    });
+
+    await t('lists, pickers and the tree draw a type of the project\'s own with its icon, colour and pills', async () => {
+        const row = records.itemRow(item(2));
+        assert.deepEqual([row.label, row.icon, row.typeLabel], ['Q-0002', 'help', 'Question']);
+        assert.equal(records.bugRow(incidentBug).icon, 'emergency');
+        assert.equal(records.bugRow({ ...incidentBug, rawType: 'task', type: 'CHORE' }).icon, 'bug_report', 'a Chore as always');
+        assert.deepEqual(schema.typeColorAttrs('backlog', 'question'), { className: ' bd-type--own', style: ' style="--bd-type-color:#7b61ff"' });
+        assert.deepEqual(schema.typeColorAttrs('backlog', 'story'), { className: '', style: '' }, 'a built-in type: its class, as before');
+        assert.equal(backlogData.statusPillClass('question', 'answering'), 'bd-status bd-status--answering bd-status--in-progress');
+        assert.equal(backlogData.statusPillClass('question', 'waiting-on-them'), 'bd-status bd-status--waiting-on-them bd-status--waiting');
+        assert.equal(backlogData.statusPillClass('idea', 'taken'), 'bd-status bd-status--taken bd-status--done');
+        assert.equal(backlogData.statusPillClass('story', 'in-progress'), 'bd-status bd-status--in-progress', 'a built-in status: its own class');
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const page = createBacklogContent({ eventBus: null }).backlog(host, { filter: 'all' }, { wm: null });
+        await tick(); await tick();
+        try {
+            const glyph = host.querySelector('.bd-type--question');
+            assert.ok(glyph, 'no Question in the tree');
+            assert.ok(glyph.classList.contains('bd-type--own'));
+            assert.equal(glyph.style.getPropertyValue('--bd-type-color'), '#7b61ff');
+            assert.equal(glyph.textContent.trim(), 'help');
+            assert.equal(glyph.title, 'Question');
+            assert.equal(host.querySelector('.bd-type--story').getAttribute('style'), null, 'a story is drawn as it always was');
+        } finally {
+            page.destroy?.();
+            host.remove();
+        }
+    });
+
+    /** The item page over a stubbed bridge, for one record of STORE. */
+    const openItem = async (id) => {
+        const rec = { ...STORE.find((i) => i.id === id), ladder: [], stage: 0, phase: '', effectivePhase: '', assignee: '', reporter: '',
+            due: '', effectiveDue: '', points: '', subsystem: 'unsorted', labels: [], links: [], created: '', updated: '',
+            description: 'Kept as written.', acceptance: '', comments: [], children: 0, ancestors: [], childItems: [] };
+        put('fetch', async (url) => (new RegExp(`/api/backlog/${id}$`).test(pageUrl(url))
+            ? { ok: true, json: async () => ({ ok: true, item: rec }) } : storeFetch(url)));
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        // What a saved layout hands back: the kind and the props it stored.
+        const page = createBacklogContent({ eventBus: null }).item(host, { id: String(id), label: 'whatever it said then' }, { wm: null });
+        await tick(); await tick(); await tick();
+        return { host, done: () => { page.destroy?.(); host.remove(); put('fetch', storeFetch); } };
+    };
+
+    await t('a saved tab of a Question opens it; one of a retired type still opens its record', async () => {
+        // The tab and its breadcrumb read the record as the table names it.
+        assert.equal(taxonomy.labelOf(KIND.item, { id: '2', label: 'stale' }), 'Q-0002');
+        assert.deepEqual(taxonomy.ancestors(KIND.item, { id: '2' }).map((a) => a.props.label), ['EPIC-0001']);
+        assert.equal(taxonomy.labelOf(KIND.item, { id: '4', label: 'stale' }), 'IDEA-0004');
+        const q = await openItem(2);
+        try {
+            assert.equal(q.host.querySelector('[data-f="title"]').value, 'Which IdP first?');
+            assert.equal(q.host.querySelector('[data-slot="record"] input.td-mono').value, 'Q-0002');
+            assert.equal(q.host.querySelector('[data-f="type"]').value, 'question');
+        } finally { q.done(); }
+        const idea = await openItem(4);
+        try {
+            assert.equal(idea.host.querySelector('[data-f="title"]').value, 'An old idea');
+            // Its type is kept, marked, so an ordinary save never retypes it.
+            assert.equal(idea.host.querySelector('[data-f="type"]').value, 'idea');
+            assert.match(idea.host.querySelector('[data-slot="record"]').textContent, /Idea \(retired\)/);
+        } finally { idea.done(); }
+    });
+
+    await t('search shows a type of the project\'s own by its label, its status by its label, and its own icon', () => {
+        const hit = { store: 'backlog', id: 2, ref: 'Q-0002', type: 'question', typeLabel: 'Question', typeIcon: 'help', custom: true,
+            title: 'Which IdP first?', status: 'answering', statusLabel: 'Answering', where: 'title', snippet: '' };
+        assert.equal(palette.resultIcon(hit), 'help');
+        assert.equal(palette.resultIcon({ ...hit, type: 'story', typeIcon: 'article', custom: false }), taxonomy.meta('item').icon,
+            'a built-in type wears its kind\'s icon, as always');
+        assert.equal(palette.resultIcon({ store: 'bugs', type: 'incident', typeIcon: 'emergency', custom: true }), 'emergency');
+        assert.equal(palette.resultIcon({ store: 'bugs', type: 'regression', typeIcon: 'history', custom: false }), 'bug_report');
+        const cells = searchResults.searchRow(hit);
+        assert.deepEqual([cells[2], cells[4]], ['Question', 'Answering']);
+        assert.deepEqual(searchResults.searchRow({ ...hit, typeLabel: undefined, statusLabel: undefined }).slice(2, 5),
+            ['question', 'Which IdP first?', 'answering'], 'an older bridge: the names');
+    });
+
+    await t('the help has a Record types topic, and ends it with the types this project has', async () => {
+        const svc = new help.HelpService();
+        assert.ok(svc.getTopics()['record-types'], 'no Record types topic');
+        assert.ok(svc.searchTopics('custom type').some((x) => x.id === 'record-types'));
+        const table = { schema: { recordTypes: { bugs: schema.recordTypes('bugs'), backlog: schema.recordTypes('backlog') } } };
+        const own = help.projectTypesSection(table);
+        assert.match(own, /## The types in this project/);
+        assert.match(own, /\| \*\*Question\*\* \(the project's own\) \| Backlog \| `Q-` \| Open → Answering → Waiting on them → Answered → Dropped \|/);
+        assert.match(own, /\| \*\*Idea\*\* \(the project's own, retired\) \| Backlog \|/);
+        assert.match(own, /\| \*\*Incident\*\* \(the project's own\) \| Bugs \| `INC-` \|/);
+        assert.match(own, /\| \*\*Chore\*\* \| Bugs \| `BUG-` \| Open → Investigation → Testing → Closed \|/);
+        assert.equal(help.projectTypesSection({}), '', 'no table from the bridge: nothing added');
+        // On a page whose config carries the table, the topic ends with it.
+        const cfg = dom.window.__BUGDESK_CONFIG__;
+        const had = cfg.schema;
+        cfg.schema = table.schema;
+        try {
+            const md = (await new help.HelpService().loadTopic('record-types')).markdown;
+            assert.match(md, /Retiring a type[\s\S]*## The types in this project[\s\S]*\*\*Question\*\*/);
+        } finally { cfg.schema = had; }
+    });
+
+    await t('a label in the help\'s types table is text: no link, attribute, tag or emphasis comes out of it', () => {
+        const evil = '[Help](#" onmouseover="onerror=alert;throw 1)';
+        const js = '[Q](javascript:onerror=alert;throw 1)';
+        const table = { schema: { recordTypes: { bugs: [], backlog: [
+            { name: 'trap', label: evil, custom: true, prefix: 'TRAP',
+              statuses: [{ name: 'a', label: js }, { name: 'b', label: '*loud* _quiet_ <b>x</b> a|b & "q"' }] },
+        ] } } };
+        const host = dom.window.document.createElement('div');
+        host.innerHTML = help.parseMarkdown(help.projectTypesSection(table));
+        assert.equal(host.querySelectorAll('a, img, b, em, script').length, 0, host.innerHTML);
+        assert.equal([...host.querySelectorAll('*')].some((el) => [...el.attributes].some((a) => /^on/i.test(a.name))), false, host.innerHTML);
+        const row = host.querySelector('tbody tr');
+        assert.equal(row.children.length, 4, 'a | in a label splits no cell');
+        assert.ok(row.children[0].textContent.includes(evil), row.children[0].textContent);
+        assert.equal(row.children[3].textContent, `${js} → *loud* _quiet_ <b>x</b> a|b & "q"`);
+        // The link rule itself: no script scheme, no way out of the attribute.
+        const links = dom.window.document.createElement('div');
+        links.innerHTML = help.parseMarkdown('[a](javascript:alert(1)) [b](java\tscript:x) [c](#" onclick="x) [d](https://example.com/x) [e](#record-types)');
+        const hrefs = [...links.querySelectorAll('a')].map((a) => a.getAttribute('href'));
+        assert.deepEqual(hrefs.slice(0, 2), ['#', '#']);
+        assert.equal(links.querySelector('[onclick]'), null, links.innerHTML);
+        assert.ok(hrefs.includes('https://example.com/x') && hrefs.includes('#record-types'), JSON.stringify(hrefs));
+    });
+
+    // Leave everything as the sections before this one left it.
+    schema.setSchema(null);
+    CONFIG.numbering = hadNumbering;
+    put('fetch', async () => ({ ok: true, json: async () => ({ ok: true, items: before.items, phases: before.phases }) }));
+    await backlogData.loadBacklog();
+    put('fetch', realFetchHere);
+}
+
+/* ── retype and convert across types of the project's own (STORY-0071) ──
+ *
+ * A record that changes type keeps its status where the new type has it, and
+ * otherwise lands where the status MEANS the same — its role, then for a
+ * built-in status the built-in order, then its category. Only where nothing
+ * matches does the page ask, and it sends the answer as `statusMap`. A convert
+ * offers the other store's types of the project's own and maps the same way
+ * when one is on either side. These hold schema.js `mapStatus` to the bridge's
+ * rule, and check that both record pages and the convert dialog ask exactly
+ * then, and that a retype never sends a value its new type would refuse. */
+
+console.log('\nRetype and convert across types of the project\'s own');
+{
+    const schema = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const retype = await import(pathToFileURL(join(UI, 'ticketdesk', 'retype.js')).href);
+    const convert = await import(pathToFileURL(join(UI, 'ticketdesk', 'convert.js')).href);
+    const st = (name, label, category, role = '') => ({ name, label, category, ...(role ? { role } : {}) });
+    const QUESTION = { custom: true, label: 'Question', plural: 'Questions', icon: 'help', parents: ['epic', 'story'],
+        fields: [{ name: 'asked_by', label: 'Asked by', type: 'text', required: false, values: [] }], hidden: [],
+        statuses: [st('open', 'Open', 'active', 'start'), st('pondering', 'Pondering', 'active'),
+            st('answering', 'Answering', 'active', 'work'), st('waiting-on-them', 'Waiting on them', 'waiting'),
+            st('answered', 'Answered', 'finished', 'done'), st('dropped', 'Dropped', 'finished', 'dropped')] };
+    const IDEA = { custom: true, label: 'Idea', plural: 'Ideas', parents: [], retired: true, fields: [], hidden: [],
+        statuses: [st('open', 'Open', 'active', 'start'), st('taken', 'Taken', 'finished', 'done')] };
+    const INCIDENT = { custom: true, label: 'Incident', plural: 'Incidents', icon: 'emergency', parents: [], fields: [], hidden: [],
+        statuses: [st('open', 'Open', 'active', 'start'), st('triage', 'Triage', 'active', 'work'),
+            st('mitigated', 'Mitigated', 'waiting'), st('resolved', 'Resolved', 'finished', 'done')] };
+    const TYPES = { types: { bugs: { incident: INCIDENT }, backlog: { question: QUESTION, idea: IDEA } }, warnings: [] };
+    const map = (fromStore, fromType, status, toStore, toType) => {
+        const m = schema.mapStatus(fromStore, fromType, status, toStore, toType);
+        return [m.status, m.how];
+    };
+    const modalForm = () => document.querySelector('.twm-managed-window form');
+    const settle = async () => { for (let i = 0; i < 8; i++) await tick(); };
+    // What the sections after this one expect the backlog to hold, put back after each page.
+    const before = { items: backlogData.ITEMS, phases: backlogData.PHASES };
+    const restoreBacklog = async (realFetchHere) => {
+        put('fetch', async () => ({ ok: true, json: async () => ({ ok: true, items: before.items, phases: before.phases }) }));
+        await backlogData.loadBacklog();
+        put('fetch', realFetchHere);
+    };
+
+    await t('an unconfigured project maps every built-in retype as the bridge always clamped it, and never asks', () => {
+        schema.setSchema(null);
+        assert.deepEqual(map('backlog', 'story', 'review', 'backlog', 'task'), ['in-progress', 'order'], 'clamped DOWN, never done');
+        assert.deepEqual(map('backlog', 'story', 'review', 'backlog', 'epic'), ['in-progress', 'order']);
+        assert.deepEqual(map('backlog', 'story', 'refined', 'backlog', 'task'), ['draft', 'order']);
+        assert.deepEqual(map('backlog', 'epic', 'refined', 'backlog', 'project'), ['draft', 'order']);
+        assert.deepEqual(map('backlog', 'story', 'dropped', 'backlog', 'task'), ['dropped', 'same']);
+        assert.deepEqual(map('bugs', 'bug', 'testing', 'bugs', 'task'), ['testing', 'same']);
+        for (const store of ['bugs', 'backlog']) {
+            for (const from of schema.recordTypes(store)) {
+                for (const to of schema.recordTypes(store)) {
+                    for (const s of from.statuses) {
+                        assert.equal(schema.statusNeedsChoice(store, from.name, s.name, store, to.name), false,
+                            `${from.name} ${s.name} → ${to.name} would ask`);
+                    }
+                }
+            }
+        }
+        // A status nobody configured goes to the start unasked, as it always did.
+        assert.deepEqual(map('backlog', 'story', 'weird', 'backlog', 'task'), ['draft', 'start']);
+        assert.equal(schema.statusNeedsChoice('backlog', 'story', 'weird', 'backlog', 'task'), false);
+    });
+
+    await t('a Question being answered becomes an in-progress story; a status with no match asks', () => {
+        schema.setSchema(TYPES);
+        try {
+            assert.deepEqual(map('backlog', 'question', 'answering', 'backlog', 'story'), ['in-progress', 'role'], 'work → work');
+            assert.deepEqual(map('backlog', 'story', 'in-progress', 'backlog', 'question'), ['answering', 'role']);
+            assert.deepEqual(map('backlog', 'question', 'answered', 'backlog', 'task'), ['done', 'role']);
+            assert.deepEqual(map('backlog', 'story', 'review', 'backlog', 'question'), ['open', 'start'], 'a question has no review');
+            assert.deepEqual(map('backlog', 'question', 'pondering', 'backlog', 'story'), ['draft', 'start']);
+            assert.equal(schema.statusNeedsChoice('backlog', 'question', 'pondering', 'backlog', 'story'), true);
+            assert.equal(schema.statusNeedsChoice('backlog', 'question', 'answering', 'backlog', 'story'), false);
+            // Across the stores, as a convert maps it: by role, then by category.
+            assert.deepEqual(map('backlog', 'question', 'answering', 'bugs', 'bug'), ['investigation', 'role']);
+            assert.deepEqual(map('bugs', 'incident', 'mitigated', 'backlog', 'question'), ['waiting-on-them', 'category']);
+            assert.deepEqual(map('bugs', 'bug', 'testing', 'bugs', 'incident'), ['open', 'start']);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('the question offers the new type\'s statuses, the guess first chosen, and its answer is the statusMap', async () => {
+        schema.setSchema(TYPES);
+        try {
+            let form = null;
+            const chosen = await retype.landingStatus({ fromStore: 'backlog', fromType: 'question', status: 'pondering',
+                toType: 'story', what: 'Q-0002', ask: async (f) => { form = f; return { status: 'refined' }; } });
+            assert.deepEqual(chosen, { status: 'refined', statusMap: { pondering: 'refined' } });
+            assert.equal(form.title, 'Q-0002 as a Story: which status?');
+            assert.match(form.fields[0].section, /As a Question it is “Pondering”, and nothing in a Story plays that part/);
+            assert.deepEqual(form.fields[1].options.map((o) => o.value), ['draft', 'refined', 'in-progress', 'review', 'done', 'dropped']);
+            assert.deepEqual(form.defaults, { status: 'draft' });
+            // Cancelled: no save.
+            assert.equal(await retype.landingStatus({ fromStore: 'backlog', fromType: 'question', status: 'pondering',
+                toType: 'story', ask: async () => null }), null);
+            // A match by role asks nothing, and the bridge maps it itself.
+            let asked = 0;
+            assert.deepEqual(await retype.landingStatus({ fromStore: 'backlog', fromType: 'question', status: 'answering',
+                toType: 'story', ask: async () => { asked++; return null; } }), { status: 'in-progress', statusMap: {} });
+            assert.equal(asked, 0);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('Convert offers the other store\'s types of the project\'s own, never a retired one', () => {
+        schema.setSchema(TYPES);
+        try {
+            assert.deepEqual(convert.typesFor('backlog').map((o) => o.value), ['story', 'epic', 'task', 'question']);
+            assert.ok(convert.typesFor('backlog').some((o) => o.value === 'question' && o.label === 'Question'));
+            assert.deepEqual(convert.typesFor('bugs').map((o) => o.value), ['bug', 'regression', 'task', 'incident']);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('a convert into or out of a type of the project\'s own asks only where nothing matches, and sends the answer', async () => {
+        schema.setSchema(TYPES);
+        const realFetchHere = globalThis.fetch;
+        const sent = [];
+        put('fetch', async (url, opts) => {
+            sent.push(JSON.parse(opts.body));
+            return { ok: true, json: async () => ({ ok: true, created: { store: 'backlog', id: 9, ref: 'Q-0009', type: 'question' } }) };
+        });
+        try {
+            const forms = [];
+            // A bug in testing (review) into a Question, which has no review: asked.
+            const answers = [{ type: 'question' }, { status: 'answering' }];
+            const made = await convert.convertRecord({ from: 'BUG-0042', store: 'bugs', fromType: 'bug', status: 'testing',
+                ask: async (f) => { forms.push(f); return answers.shift(); } });
+            assert.equal(made.ref, 'Q-0009');
+            assert.ok(forms[0].fields[0].options.some((o) => o.value === 'question'), 'the Question is not offered');
+            assert.equal(forms[1].title, 'BUG-0042 as a Question: which status?');
+            assert.deepEqual(sent.at(-1), { from: 'BUG-0042', type: 'question', severity: '', actor: '', statusMap: { testing: 'answering' } });
+            // A bug being investigated into a Question: by role, nothing asked.
+            forms.length = 0;
+            await convert.convertRecord({ from: 'BUG-0042', store: 'bugs', fromType: 'bug', status: 'investigation',
+                ask: async (f) => { forms.push(f); return { type: 'question' }; } });
+            assert.equal(forms.length, 1);
+            assert.equal('statusMap' in sent.at(-1), false);
+            // Built-in to built-in: the start, as always, and never a question.
+            forms.length = 0;
+            await convert.convertRecord({ from: 'BUG-0042', store: 'bugs', fromType: 'bug', status: 'testing',
+                ask: async (f) => { forms.push(f); return { type: 'story' }; } });
+            assert.equal(forms.length, 1);
+            assert.deepEqual(sent.at(-1), { from: 'BUG-0042', type: 'story', severity: '', actor: '' });
+            // Cancelling the status question cancels the convert.
+            const before = sent.length;
+            const none = await convert.convertRecord({ from: 'BUG-0042', store: 'bugs', fromType: 'bug', status: 'testing',
+                ask: async (f) => (f.fields[0].name === 'type' ? { type: 'question' } : null) });
+            assert.equal(none, null);
+            assert.equal(sent.length, before, 'a cancelled convert was sent');
+        } finally { put('fetch', realFetchHere); schema.setSchema(null); }
+    });
+
+    const ITEMS_HERE = [
+        { id: 2, type: 'question', title: 'Is it worth it?', status: 'pondering', parent: 0, criteria: [], fields: { asked_by: 'Dana' } },
+        { id: 3, type: 'question', title: 'Which IdP first?', status: 'answering', parent: 0, criteria: [], fields: {} },
+    ];
+    const storeFetch = async (url) => {
+        const path = pageUrl(url);
+        if (path.endsWith('/api/backlog')) return { ok: true, json: async () => ({ ok: true, items: ITEMS_HERE }) };
+        if (path.endsWith('/api/backlog/meta')) return { ok: true, json: async () => ({ ok: true, phases: [] }) };
+        return { ok: true, json: async () => ({ ok: true, settings: {} }) };
+    };
+    const openQuestion = async (id) => {
+        const rec = { ...ITEMS_HERE.find((i) => i.id === id), ladder: [], stage: 0, phase: '', effectivePhase: '', assignee: '',
+            reporter: '', due: '', effectiveDue: '', points: '', subsystem: 'unsorted', labels: [], links: [], created: '', updated: '',
+            description: 'Kept as written.', acceptance: '', comments: [], children: 0, ancestors: [], childItems: [] };
+        const posts = [];
+        put('fetch', async (url, opts) => {
+            if (opts?.method === 'POST' && new RegExp(`/api/backlog/${id}$`).test(pageUrl(url))) {
+                posts.push(JSON.parse(opts.body));
+                return { ok: true, json: async () => ({ ok: true, item: rec }) };
+            }
+            return new RegExp(`/api/backlog/${id}$`).test(pageUrl(url))
+                ? { ok: true, json: async () => ({ ok: true, item: rec }) } : storeFetch(url);
+        });
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const page = createBacklogContent({ eventBus: null }).item(host, { id: String(id) }, { wm: null });
+        await settle();
+        const retypeTo = async (type) => {
+            const carrier = host.querySelector('[data-f="type"]');
+            carrier.value = type;
+            carrier.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+            await settle();
+        };
+        return { host, posts, retypeTo, save: async () => { host.querySelector('[data-a="save"]').click(); await settle(); },
+            done: () => { page.destroy?.(); host.remove(); } };
+    };
+
+    await t('the item page asks where a Question in a status with no match goes, and saves the answer with the retype', async () => {
+        schema.setSchema(TYPES);
+        const realFetchHere = globalThis.fetch;
+        put('fetch', storeFetch);
+        await backlogData.loadBacklog();
+        try {
+        const q = await openQuestion(2);
+        try {
+            await q.retypeTo('story');
+            const form = modalForm();
+            assert.ok(form, 'no question asked');
+            assert.match(form.textContent, /As a Question it is “Pondering”/);
+            form.querySelector('button[type="submit"]').click();
+            await settle();
+            assert.equal(modalForm(), null, 'the question stayed open');
+            // The Question's own field is not a story's: shown as kept, never sent.
+            assert.match(q.host.querySelector('[data-slot="customfields"]').textContent, /asked_by[\s\S]*not in the schema/);
+            await q.save();
+            const sent = q.posts.at(-1);
+            assert.equal(sent.type, 'story');
+            assert.deepEqual(sent.statusMap, { pondering: 'draft' });
+            assert.equal('fields' in sent, false, JSON.stringify(sent));
+        } finally { modalForm()?.querySelector('[data-action="cancel"]')?.click(); q.done(); }
+
+        // Cancelling puts the type back, and the save retypes nothing.
+        const c = await openQuestion(2);
+        try {
+            await c.retypeTo('task');
+            const form = modalForm();
+            assert.ok(form, 'no question asked');
+            form.querySelector('[data-action="cancel"]').click();
+            await settle();
+            assert.equal(c.host.querySelector('[data-f="type"]').value, 'question', 'the type was not put back');
+            await c.save();
+            assert.equal(c.posts.at(-1).type, 'question');
+            assert.equal('statusMap' in c.posts.at(-1), false);
+        } finally { modalForm()?.querySelector('[data-action="cancel"]')?.click(); c.done(); }
+
+        // Being answered: a story's in-progress by role — nothing asked, the bridge maps it.
+        const a = await openQuestion(3);
+        try {
+            await a.retypeTo('story');
+            assert.equal(modalForm(), null, 'asked about a status that has a match');
+            await a.save();
+            assert.equal(a.posts.at(-1).type, 'story');
+            assert.equal('statusMap' in a.posts.at(-1), false);
+        } finally { a.done(); }
+        } finally {
+            modalForm()?.querySelector('[data-action="cancel"]')?.click();
+            schema.setSchema(null);
+            await restoreBacklog(realFetchHere);
+        }
+    });
+
+    await t('the bug page asks where a bug in testing goes as an Incident, and saves the answer with the retype', async () => {
+        schema.setSchema(TYPES);
+        const realFetchHere = globalThis.fetch;
+        try {
+            const page = await mountTicketPage(bug42({ status: 'testing', stage: 2 }));
+            const sel = page.host.querySelector('[data-f="type"]');
+            sel.value = 'Incident';
+            sel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+            await settle();
+            const form = modalForm();
+            assert.ok(form, 'no question asked');
+            assert.match(form.textContent, /As a Bug it is “Testing”, and nothing in an Incident plays that part/);
+            form.querySelector('button[type="submit"]').click();
+            await settle();
+            page.host.querySelector('[data-a="save"]').click();
+            await settle();
+            const saved = page.posts.find((p) => /\/api\/bugs\/42$/.test(p.path));
+            assert.equal(saved?.body.type, 'incident');
+            assert.deepEqual(saved?.body.statusMap, { testing: 'open' });
+            page.done();
+            // Between the built-in bug types nothing is ever asked.
+            const plain = await mountTicketPage(bug42({ status: 'testing', stage: 2 }));
+            const s2 = plain.host.querySelector('[data-f="type"]');
+            s2.value = 'Regression';
+            s2.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+            await settle();
+            assert.equal(modalForm(), null);
+            plain.done();
+        } finally {
+            modalForm()?.querySelector('[data-action="cancel"]')?.click();
+            schema.setSchema(null);
+            await restoreBacklog(realFetchHere);
+        }
+    });
+
+    // With auto-save on, the change that opens the question has already
+    // scheduled a save. It must wait for the answer: run early it would post the
+    // new type with no statusMap, the bridge would send the status to the start,
+    // and neither the answer nor Cancel could take that back.
+    const inst = await import(pathToFileURL(join(UI, 'ticketdesk', 'instance.js')).href);
+    const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    await t('with auto-save on, the item page holds the save until the retype question is answered, and saves the answer', async () => {
+        schema.setSchema(TYPES);
+        const realFetchHere = globalThis.fetch;
+        put('fetch', storeFetch);
+        await backlogData.loadBacklog();
+        inst.CONFIG.saving = { autosave: 'debounce', autosaveSeconds: 1 };
+        try {
+            const q = await openQuestion(2);
+            try {
+                await q.retypeTo('story');
+                assert.ok(modalForm(), 'no question asked');
+                await waitMs(1300);
+                assert.equal(q.posts.length, 0, `auto-saved while the question was open: ${JSON.stringify(q.posts)}`);
+                modalForm().querySelector('button[type="submit"]').click();
+                await settle();
+                await waitMs(1300);
+                assert.equal(q.posts.length, 1, 'the held save never ran');
+                assert.equal(q.posts[0].type, 'story');
+                assert.equal(q.posts[0].autosave, true);
+                assert.deepEqual(q.posts[0].statusMap, { pondering: 'draft' });
+            } finally { modalForm()?.querySelector('[data-action="cancel"]')?.click(); q.done(); }
+
+            // Cancelled while the save waited: the type goes back, and no retype is ever posted.
+            const c = await openQuestion(2);
+            try {
+                await c.retypeTo('task');
+                assert.ok(modalForm(), 'no question asked');
+                await waitMs(1300);
+                assert.equal(c.posts.length, 0, 'auto-saved while the question was open');
+                modalForm().querySelector('[data-action="cancel"]').click();
+                await settle();
+                assert.equal(c.host.querySelector('[data-f="type"]').value, 'question');
+                await waitMs(1300);
+                assert.ok(c.posts.every((p) => p.type === 'question' && !('statusMap' in p)), JSON.stringify(c.posts));
+            } finally { modalForm()?.querySelector('[data-action="cancel"]')?.click(); c.done(); }
+        } finally {
+            inst.CONFIG.saving = null;
+            modalForm()?.querySelector('[data-action="cancel"]')?.click();
+            schema.setSchema(null);
+            await restoreBacklog(realFetchHere);
+        }
+    });
+
+    await t('with auto-save on, the bug page holds the save until the retype question is answered, and follows the status the bridge mapped', async () => {
+        schema.setSchema(TYPES);
+        const realFetchHere = globalThis.fetch;
+        inst.CONFIG.saving = { autosave: 'debounce', autosaveSeconds: 1 };
+        try {
+            // The bridge answers as it would: an Incident, in the status the user chose.
+            const page = await mountTicketPage(bug42({ status: 'testing', stage: 2 }),
+                { postBug: bug42({ type: 'incident', status: 'mitigated', stage: 2 }) });
+            const sel = page.host.querySelector('[data-f="type"]');
+            sel.value = 'Incident';
+            sel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+            await settle();
+            const form = modalForm();
+            assert.ok(form, 'no question asked');
+            await waitMs(1300);
+            const bugPosts = () => page.posts.filter((p) => /\/api\/bugs\/42$/.test(p.path));
+            assert.equal(bugPosts().length, 0, 'auto-saved while the question was open');
+            form.querySelector('select[name="status"], [name="status"]').value = 'mitigated';
+            form.querySelector('button[type="submit"]').click();
+            await settle();
+            await waitMs(1300);
+            assert.equal(bugPosts().length, 1, 'the held save never ran');
+            assert.equal(bugPosts()[0].body.type, 'incident');
+            assert.deepEqual(bugPosts()[0].body.statusMap, { testing: 'mitigated' });
+            // The page now stands where the file does: the next save sends no stale `testing`.
+            page.host.querySelector('[data-f="summary"]').value = 'Retitled';
+            page.host.querySelector('[data-f="summary"]').dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+            await waitMs(1300);
+            assert.equal(bugPosts().length, 2);
+            assert.equal(bugPosts()[1].body.status, 'mitigated');
+            assert.equal('statusMap' in bugPosts()[1].body, false);
+            page.done();
+        } finally {
+            inst.CONFIG.saving = null;
+            modalForm()?.querySelector('[data-action="cancel"]')?.click();
+            schema.setSchema(null);
+            await restoreBacklog(realFetchHere);
+        }
+    });
+
+    await t('the bug page asks only about the status on disk: a move not yet saved is checked against the new type instead', async () => {
+        schema.setSchema(TYPES);
+        const realFetchHere = globalThis.fetch;
+        const line = document.createElement('div');
+        line.id = 'sim-status';
+        document.body.appendChild(line);
+        try {
+            const page = await mountTicketPage(bug42({ status: 'investigation', stage: 1 }));
+            // The move's save fails, so `testing` is on the page and not on disk.
+            const stub = globalThis.fetch;
+            put('fetch', async (url, opts) => (opts?.method === 'POST'
+                ? { ok: true, json: async () => ({ ok: false, error: 'offline' }) } : stub(url, opts)));
+            [...page.host.querySelectorAll('[data-wf]')].find((b) => b.dataset.wf === 'testing').click();
+            await settle();
+            const ta = document.querySelector('.twm-managed-window textarea, .managed-window textarea');
+            assert.ok(ta, 'no message dialog for Hand to testing');
+            ta.value = 'Fixed in the branch.';
+            ta.closest('form').querySelector('button[type="submit"]').click();
+            await settle();
+            assert.match(line.textContent, /Save failed/);
+            const sel = page.host.querySelector('[data-f="type"]');
+            sel.value = 'Incident';
+            sel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+            await settle();
+            assert.equal(modalForm(), null, 'asked about a status the bridge would not map');
+            assert.match(line.textContent, /Incident has no status Testing/);
+            put('fetch', stub);
+            page.done();
+        } finally {
+            line.remove();
+            modalForm()?.querySelector('[data-action="cancel"]')?.click();
+            schema.setSchema(null);
+            await restoreBacklog(realFetchHere);
+        }
+    });
+}
+
+/* ── status roles (STORY-0066) ─────────────────────────────────────────
+ *
+ * Claim, handback, a new record's first status, a drop and a duplicate name no
+ * status of their own: each asks the type which status plays the part. With no
+ * project config that is exactly the built-in status it always was; these give
+ * a type's statuses other roles (a custom status that takes one, an override
+ * that takes one away) and check every surface follows. */
+
+console.log('\nStatus roles');
+{
+    const schema = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const wf = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow.js')).href);
+    const moves = await import(pathToFileURL(join(UI, 'ticketdesk', 'bug_transitions.js')).href);
+    const series = await import(pathToFileURL(join(UI, 'dashboards', 'series.js')).href);
+    const status = (name, label, category, role = '', after = '') => ({ name, label, category, after, ...(role ? { role } : {}) });
+    const ROLES = {
+        types: {
+            bugs: {
+                // A bug reviewed in its own `verify`, not in testing.
+                bug: { fields: [], hidden: [], statuses: [status('verify', 'Verify', 'active', 'review', 'investigation')],
+                       overrides: { testing: { role: '' } } },
+                // A chore starts in its own `new`, and can be put down as `wontdo`.
+                task: { fields: [], hidden: [], statuses: [status('new', 'New', 'active', 'start'),
+                    status('wontdo', 'Won\'t do', 'finished', 'dropped')], overrides: { open: { role: '' } } },
+            },
+            backlog: {
+                story: { fields: [], hidden: [], statuses: [
+                    status('triage', 'Triage', 'active', 'start'),
+                    status('scrapped', 'Scrapped', 'finished', 'dropped'),
+                    // Broken rules, as a hand edit could write them: the bridge
+                    // refuses them on save; read, the role is simply not held.
+                    status('doing', 'Doing', 'active', 'work'),
+                    status('parked', 'Parked', 'waiting', 'done'),
+                ], overrides: { draft: { role: '' }, dropped: { role: '' } } },
+            },
+        },
+        warnings: [],
+    };
+
+    await t('built-in statuses carry their roles: nothing changes for a built-in type', () => {
+        schema.setSchema(null);
+        assert.deepEqual(['start', 'work', 'review', 'done', 'dropped'].map((r) => schema.roleStatus('bugs', 'bug', r)),
+            ['open', 'investigation', 'testing', 'closed', null]);
+        assert.deepEqual(['start', 'ready', 'work', 'review', 'done', 'dropped'].map((r) => schema.roleStatus('backlog', 'story', r)),
+            ['draft', 'refined', 'in-progress', 'review', 'done', 'dropped']);
+        assert.equal(schema.roleStatus('backlog', 'task', 'review'), null, 'a task has no review');
+        assert.deepEqual([schema.startStatus('bugs', 'regression'), schema.putDownStatus('bugs', 'regression')], ['open', 'closed']);
+        assert.deepEqual([schema.startStatus('backlog', 'epic'), schema.putDownStatus('backlog', 'epic')], ['draft', 'dropped']);
+        // The duplicate act ends where it always did, worded as it always was.
+        assert.equal(wf.defaultActions('bugs', 'bug')[0].label, 'Mark as duplicate and close');
+        assert.equal(wf.defaultActions('backlog', 'task')[0].label, 'Mark as duplicate and drop');
+        const ends = (store, type) => wf.duplicateFlow(store, type).nodes.find((n) => n.type === 'set-status').config.status;
+        assert.deepEqual([ends('bugs', 'bug'), ends('backlog', 'story')], ['closed', 'dropped']);
+        assert.deepEqual(wf.duplicateFlow('bugs'), wf.duplicateFlow('bugs', 'bug'));
+        assert.equal(backlogData.isGated('refined', 'story'), true);
+        assert.equal(backlogData.isGated('refined'), true, 'no type: a story\'s');
+        assert.equal(backlogData.isGated('refined', 'task'), false, 'a task has no ready status');
+        assert.deepEqual(backlogData.stageActions({ type: 'story', status: 'dropped' }), [['Restore to draft', 'draft']]);
+    });
+
+    schema.setSchema(ROLES);
+
+    await t('a role moves with the project: start, dropped and review go where the type says', () => {
+        assert.equal(schema.startStatus('backlog', 'story'), 'triage');
+        assert.equal(schema.putDownStatus('backlog', 'story'), 'scrapped');
+        assert.equal(schema.roleOf('backlog', 'story', 'draft'), '', 'the override took it away');
+        assert.equal(schema.roleStatus('bugs', 'bug', 'review'), 'verify');
+        assert.equal(schema.startStatus('bugs', 'task'), 'new');
+        assert.equal(schema.putDownStatus('bugs', 'task'), 'wontdo', 'a dropped role wins over done');
+        assert.equal(schema.putDownStatus('bugs', 'bug'), 'closed', 'a bug type without one is closed');
+        // Other types of the store keep the seed's roles.
+        assert.equal(schema.startStatus('backlog', 'task'), 'draft');
+    });
+
+    await t('a role a status cannot hold is not held: one holder each, done and dropped finished', () => {
+        assert.equal(schema.roleStatus('backlog', 'story', 'work'), 'in-progress', 'the built-in keeps it');
+        assert.equal(schema.roleOf('backlog', 'story', 'doing'), '');
+        assert.equal(schema.roleOf('backlog', 'story', 'parked'), '', 'a waiting status cannot be done');
+        assert.equal(schema.roleStatus('backlog', 'story', 'done'), 'done');
+    });
+
+    await t('drop, restore and the way back follow the roles', () => {
+        assert.deepEqual(backlogData.stageActions({ type: 'story', status: 'scrapped' }), [['Restore to triage', 'triage']]);
+        const fromRefined = backlogData.stageActions({ type: 'story', status: 'refined' });
+        assert.deepEqual(fromRefined.at(-1), ['Drop', 'scrapped']);
+        assert.ok(!fromRefined.some(([, to]) => to === 'dropped'), 'nothing drops into a status that lost the role');
+        // `dropped` is still a status a story may hold — only no longer its drop.
+        assert.equal(schema.isFinished('backlog', 'story', 'dropped'), true);
+        const ends = (store, type) => wf.duplicateFlow(store, type).nodes.find((n) => n.type === 'set-status').config.status;
+        assert.deepEqual([ends('backlog', 'story'), ends('bugs', 'task'), ends('bugs', 'bug')], ['scrapped', 'wontdo', 'closed']);
+        assert.equal(wf.defaultActions('bugs', 'task')[0].label, 'Mark as duplicate and drop');
+        assert.equal(wf.defaultActions('bugs', 'bug')[0].label, 'Mark as duplicate and close');
+    });
+
+    await t('a bug\'s moves, messages and prompts follow its type\'s roles', () => {
+        // Starting work needs no message: start → work, whatever they are called.
+        assert.equal(moves.needsMessage('open', 'investigation', 'bug'), false);
+        assert.equal(moves.needsMessage('new', 'investigation', 'task'), false);
+        assert.equal(moves.needsMessage('open', 'investigation', 'task'), true, 'open is no longer a chore\'s start');
+        assert.equal(moves.messagePrompt('investigation', 'verify', 'bug'), 'What changed, and what to test');
+        assert.equal(moves.messagePrompt('investigation', 'testing', 'bug'), 'Message', 'testing is no longer the review');
+        assert.equal(moves.messagePrompt('investigation', 'new', 'task'), 'Why it goes back to new');
+        assert.equal(moves.messagePrompt('closed', 'open', 'bug'), 'Reopen message: what is wrong again');
+        // A chore put down as won't-do reopens to where a chore starts.
+        assert.deepEqual(moves.bugMoves('wontdo', 'task').at(-1), ['Reopen', 'new']);
+        assert.deepEqual(moves.bugMoves('new', 'task').find(([l]) => l === 'Close'), ['Close', 'closed']);
+    });
+
+    await t('a bug in a built-in status moves where the roles say: Close, Reopen, the handback', () => {
+        // The chore's start is its own `new`: a closed chore reopens there, the
+        // same place its won't-do one does, and nothing goes back to `open`.
+        assert.deepEqual(moves.bugMoves('closed', 'task'), [['Reopen', 'new']]);
+        assert.deepEqual(moves.bugMoves('testing', 'task').find(([l]) => l.startsWith('Back to N')), ['Back to New', 'new']);
+        assert.ok(!moves.bugMoves('investigation', 'task').some(([, to]) => to === 'open'), 'a chore is sent back to open');
+        // A bug reviewed in `verify` is handed there, offered once, and asked
+        // what to test.
+        const fromWork = moves.bugMoves('investigation', 'bug');
+        assert.deepEqual(fromWork[0], ['Hand to verify', 'verify']);
+        assert.equal(fromWork.filter(([, to]) => to === 'verify').length, 1, 'verify is offered twice');
+        assert.ok(!fromWork.some(([, to]) => to === 'testing'), 'the handback still goes to testing');
+        assert.equal(moves.messagePrompt('investigation', fromWork[0][1], 'bug'), 'What changed, and what to test');
+        // Built-in types keep the table exactly as it was.
+        assert.deepEqual(moves.bugMoves('investigation', 'regression'),
+            [['Hand to testing', 'testing'], ['Close', 'closed'], ['Back to open', 'open']]);
+        assert.deepEqual(moves.bugMoves('closed', 'regression'), [['Reopen', 'open']]);
+    });
+
+    await t('a done role moved off closed: Close goes to the new holder, and closed is still finished', () => {
+        schema.setSchema({ types: { bugs: { bug: { fields: [], hidden: [], overrides: { closed: { role: '' } },
+            statuses: [status('resolved', 'Resolved', 'finished', 'done')] } } }, warnings: [] });
+        try {
+            assert.deepEqual(moves.bugMoves('open', 'bug'), [['Start investigation', 'investigation'], ['Close', 'resolved']],
+                'Close is offered twice, or into closed');
+            assert.deepEqual(moves.bugMoves('closed', 'bug'), [['Reopen', 'open']], 'a finished bug is offered moves onward');
+            assert.deepEqual(moves.bugMoves('resolved', 'bug'), [['Back to Investigation', 'investigation'], ['Reopen', 'open']]);
+            assert.equal(moves.messagePrompt('testing', 'resolved', 'bug'), 'Close message: what fixed it, or why it is closed');
+        } finally {
+            schema.setSchema(ROLES);
+        }
+    });
+
+    await t('a custom status that holds a bug role is offered that role\'s moves: the handback leaves from the claim', () => {
+        const triage = (after) => ({ types: { bugs: { bug: { fields: [], hidden: [], overrides: { investigation: { role: '' } },
+            statuses: [status('triage', 'Triage', 'active', 'work', after), status('blocked', 'Blocked', 'waiting')] } } },
+        warnings: [] });
+        try {
+            for (const after of ['open', '']) {
+                schema.setSchema(triage(after));
+                assert.deepEqual(moves.bugMoves('open', 'bug')[0], ['Start triage', 'triage'], 'the claim goes to triage, and says so');
+                assert.deepEqual(moves.bugMoves('triage', 'bug'),
+                    [['Hand to testing', 'testing'], ['Close', 'closed'], ['Back to open', 'open'], ['Move to Blocked', 'blocked']],
+                    `triage (after '${after}') is offered the work status's moves`);
+                assert.equal(moves.needsMessage('open', 'triage', 'bug'), false, 'starting work needs a message');
+                assert.equal(moves.messagePrompt('triage', 'testing', 'bug'), 'What changed, and what to test');
+                // From review, the way back is to the status that now holds work.
+                assert.deepEqual(moves.bugMoves('testing', 'bug')[0], ['Back to Triage', 'triage']);
+            }
+            // A custom status that holds the review role is handed back like testing.
+            schema.setSchema(ROLES);
+            assert.deepEqual(moves.bugMoves('verify', 'bug').slice(0, 3),
+                [['Back to investigation', 'investigation'], ['Close', 'closed'], ['Back to open', 'open']]);
+            // A custom status with no role keeps the way back, Close and the others.
+            schema.setSchema(triage('open'));
+            // (Move to Triage is the way back already, so it is offered once.)
+            assert.deepEqual(moves.bugMoves('blocked', 'bug'), [['Back to Triage', 'triage'], ['Close', 'closed']]);
+        } finally {
+            schema.setSchema(ROLES);
+        }
+    });
+
+    await t('a custom status that holds the dropped role is offered once, as Drop', () => {
+        for (const status of ['refined', 'in-progress', 'triage']) {
+            const acts = backlogData.stageActions({ type: 'story', status });
+            assert.deepEqual(acts.filter(([, to]) => to === 'scrapped'), [['Drop', 'scrapped']], `from ${status}`);
+        }
+    });
+
+    await t('the categories keep driving the open views: a finished status of the project\'s is closed', () => {
+        assert.equal(backlogData.isClosedItem({ type: 'story', status: 'scrapped' }), true);
+        assert.equal(backlogData.isClosedItem({ type: 'story', status: 'parked' }), false, 'waiting is open, whatever role it claimed');
+        assert.equal(schema.statusCategory('bugs', 'task', 'wontdo'), 'finished');
+    });
+
+    await t('a burndown takes a record out of scope on the day it reaches its type\'s dropped status', () => {
+        const rows = [
+            { id: 1, created: '2026-12-01', updated: '2026-12-03', status: 'scrapped', type: 'story', history: [{ date: '2026-12-03', from: 'draft', to: 'scrapped' }] },
+            { id: 2, created: '2026-12-01', updated: '2026-12-01', status: 'triage', type: 'story', history: [] },
+        ];
+        const acc = {
+            created: (r) => r.created, updated: (r) => r.updated, status: (r) => r.status, history: (r) => r.history,
+            finished: (r, s) => schema.isFinished('backlog', r.type, s),
+            dropped: (r, s) => schema.roleOf('backlog', r.type, s) === 'dropped',
+            weight: () => 1,
+        };
+        const b = series.burndown(rows, acc, { from: '2026-12-01', to: '2026-12-04', today: '2026-12-04' });
+        assert.deepEqual(b.scope, [2, 2, 1, 1], 'out of the scope from the day it was scrapped');
+        assert.deepEqual(b.remaining, [2, 2, 1, 1]);
+        // Without the accessor, the status named `dropped` still is (older callers).
+        const { dropped: _, ...plain } = acc;
+        const old = series.burndown(rows, plain, { from: '2026-12-01', to: '2026-12-04', today: '2026-12-04' });
+        assert.deepEqual(old.scope, [2, 2, 2, 2], 'scrapped is merely finished: it burns down, in scope');
+        assert.deepEqual(old.remaining, [2, 2, 1, 1]);
+    });
+
+    await t('the record-types editor keeps the roles and overrides it does not show', () => {
+        const spec = schema.typeSpec('backlog', 'story');
+        assert.deepEqual(spec.overrides, { draft: { role: '' }, dropped: { role: '' } });
+        assert.equal(spec.statuses.find((x) => x.name === 'triage').role, 'start');
     });
 
     schema.setSchema(null);
@@ -3695,6 +5538,258 @@ console.log('\nLinks and resolutions');
         assert.deepEqual(rows.filter(bugFilters.MODEL.matcherFor(clause('duplicate'))).map((r) => r.id), ['#1']);
         assert.deepEqual(rows.filter(bugFilters.MODEL.matcherFor(clause('none'))).map((r) => r.id), ['#2']);
         assert.ok(itemFilters.FILTER_FIELDS.some((f) => f.key === 'resolution'), 'the backlog filters have no Resolution');
+    });
+}
+
+/* ── resolutions belong to finished statuses (STORY-0064) ──────────────
+ *
+ * A project whose story gains `answered` (answered, obsolete or duplicate,
+ * answered first) and `superseded` (obsolete only), whose story `dropped` allows
+ * only won't-fix or obsolete, and whose chore `closed` allows fixed or not-a-bug
+ * — as the bridge would send the table, and as the seed builds it from the
+ * schema alone. Every move, mask and check must follow the status. */
+
+console.log('\nResolutions per status');
+{
+    const schema = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const wf = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow.js')).href);
+    const mass = await import(pathToFileURL(join(UI, 'ticketdesk', 'mass_actions.js')).href);
+    const names = (list) => list.map((x) => x.name);
+    const six = ['fixed', 'wont-fix', 'cannot-reproduce', 'not-a-bug', 'works-as-designed', 'duplicate'];
+    const SIX = schema.RESOLUTIONS.map(([name, label]) => ({ name, label, builtin: true }));
+    const ENDS = {
+        types: {
+            bugs: { task: { fields: [], hidden: [], statuses: [], overrides: { closed: { resolutions: ['fixed', 'not-a-bug'] } } } },
+            backlog: { story: { fields: [], hidden: [], statuses: [
+                { name: 'answered', label: 'Answered', category: 'finished', after: '', resolutions: ['answered', 'obsolete', 'duplicate'], resolution: 'answered' },
+                { name: 'superseded', label: 'Superseded', category: 'finished', after: '', resolutions: ['obsolete', 'gone-missing'] },
+            ], overrides: { dropped: { resolutions: ['wont-fix', 'obsolete'], resolution: 'obsolete' } } } },
+        },
+        warnings: [],
+        resolutions: { bugs: SIX, backlog: [...SIX, { name: 'answered', label: 'Answered' }, { name: 'obsolete', label: 'Obsolete' }] },
+    };
+    const flow = (...nodes) => ({ nodes: [{ id: 'start', type: 'start', config: {} }, ...nodes],
+        connections: nodes.map((n, i) => ({ source: i ? nodes[i - 1].id : 'start', target: n.id, sourcePort: 'out', targetPort: 'in' })) });
+    const setRes = (value) => ({ id: 'r', type: 'set-field', config: { field: 'resolution', value } });
+    const toStatus = (status) => ({ id: 's', type: 'set-status', config: { status } });
+    const no = async () => null;
+
+    await t('an unconfigured project: closed offers the six and Fixed, dropped the six and Won\'t fix, done nothing', () => {
+        schema.setSchema(null);
+        assert.deepEqual(wf.resolutionField('bugs', 'bug', 'closed').options.map((o) => o.value), six);
+        assert.equal(wf.defaultResolution('bugs', 'closed', 'bug'), 'fixed');
+        assert.deepEqual(wf.resolutionField('backlog', 'story', 'dropped').options.map((o) => o.value), six);
+        assert.equal(wf.defaultResolution('backlog', 'dropped', 'story'), 'wont-fix');
+        assert.deepEqual(wf.resolutionField('backlog', 'story', 'done').options, []);
+        assert.equal(wf.endsRecord('backlog', 'story', 'review', 'done'), false);
+        assert.deepEqual(wf.resolutionField().options.map((o) => o.value), six, 'no status: the six');
+        assert.equal(wf.duplicateAllowed('bugs', 'bug') && wf.duplicateAllowed('backlog', 'story'), true);
+    });
+
+    await t('the seed builds each finished status\'s resolutions from the schema, as the bridge does', () => {
+        schema.setSchema(ENDS);
+        try {
+            const st = (type, name) => schema.statusesOf('backlog', type).find((x) => x.name === name);
+            assert.deepEqual([st('story', 'answered').resolutions, st('story', 'answered').resolution],
+                [['answered', 'obsolete', 'duplicate'], 'answered']);
+            // A name the catalogue lacks is not offered; no default of its own: the first it allows.
+            assert.deepEqual([st('story', 'superseded').resolutions, st('story', 'superseded').resolution], [['obsolete'], 'obsolete']);
+            assert.deepEqual([st('story', 'dropped').resolutions, st('story', 'dropped').resolution], [['wont-fix', 'obsolete'], 'obsolete']);
+            assert.deepEqual([st('task', 'dropped').resolutions, st('task', 'dropped').resolution], [undefined, 'wont-fix'], 'only the story changed');
+            assert.deepEqual(names(schema.resolutionsFor('bugs', 'task', 'closed')), ['fixed', 'not-a-bug']);
+            assert.equal(schema.defaultResolutionFor('bugs', 'task', 'closed'), 'fixed');
+            assert.deepEqual(names(schema.resolutionsFor('bugs', 'bug', 'closed')), six);
+            assert.deepEqual(names(schema.resolutionCatalogue('backlog')).slice(6), ['answered', 'obsolete']);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('"*" on a built-in status seeded with a list of its own is the whole catalogue', () => {
+        schema.setSchema({ ...ENDS, types: { backlog: { task: { fields: [], hidden: [], statuses: [], overrides: { done: { resolutions: '*' } } } } } });
+        try {
+            assert.deepEqual(names(schema.resolutionsFor('backlog', 'task', 'done')), [...six, 'answered', 'obsolete'], 'it follows the catalogue');
+            assert.equal(schema.defaultResolutionFor('backlog', 'task', 'done'), 'wont-fix', 'the store\'s default');
+            assert.deepEqual(names(schema.resolutionsFor('backlog', 'story', 'done')), [], 'another type keeps the seed');
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('moving into a finished status offers only what it allows, preselecting its default', async () => {
+        schema.setSchema(ENDS);
+        try {
+            let offered = null, ctx = null;
+            const patch = await wf.planMove({ store: 'backlog', record: { status: 'in-progress', type: 'story' },
+                move: { label: 'Answer', to: 'answered', message: true }, ask: no,
+                askMessage: async (_q, offer, where) => { offered = offer; ctx = where; return { comment: 'See the wiki', resolution: 'obsolete' }; } });
+            assert.deepEqual(offered, { resolution: 'answered' });
+            assert.equal(ctx.to, 'answered', 'the dialog is told where the move goes');
+            assert.deepEqual(wf.resolutionField('backlog', 'story', ctx.to).options.map((o) => o.value), ['answered', 'obsolete', 'duplicate']);
+            assert.deepEqual(patch, { status: 'answered', resolution: 'obsolete', comment: 'See the wiki' });
+            // With no dialog, the question after the flow offers the same.
+            const asked = [];
+            const drop = await wf.planMove({ store: 'backlog', record: { status: 'refined', type: 'story' },
+                move: { label: 'Drop', to: 'dropped' },
+                ask: async (form) => { asked.push(form); return { resolution: form.defaults.resolution }; }, askMessage: no });
+            assert.deepEqual(asked[0].fields[0].options.map((o) => o.value), ['wont-fix', 'obsolete']);
+            assert.deepEqual(drop, { status: 'dropped', resolution: 'obsolete' });
+            // A chore's Close: fixed or not a bug, Fixed first. A bug's: all six.
+            let chore = null;
+            await wf.planMove({ store: 'bugs', record: { status: 'testing', type: 'task' }, move: { label: 'Close', to: 'closed', message: true },
+                ask: no, askMessage: async (_q, offer, where) => { chore = [offer, wf.resolutionField('bugs', 'task', where.to).options.map((o) => o.value)]; return null; } });
+            assert.deepEqual(chore, [{ resolution: 'fixed' }, ['fixed', 'not-a-bug']]);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('the bug and item move dialogs draw what the target allows', async () => {
+        schema.setSchema(ENDS);
+        try {
+            const bt = await import(pathToFileURL(join(UI, 'ticketdesk', 'bug_transitions.js')).href);
+            let form = null;
+            await bt.resolveMoveMessage({ bugId: 1, from: 'testing', to: 'closed', label: 'Close', type: 'task', comments: [],
+                resolution: 'fixed', ask: async (f) => { form = f; return null; } });
+            assert.deepEqual(form.fields[0].options.map((o) => o.value), ['fixed', 'not-a-bug']);
+            assert.deepEqual(form.defaults, { resolution: 'fixed' });
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('a mass move asks once, offering what every ticked record\'s target allows', async () => {
+        schema.setSchema(ENDS);
+        wf.setWorkflow(null);
+        try {
+            const bug = (id, type) => mass.bugRecord({ bugId: id, id: `#${id}`, rawStatus: 'testing', rawType: type });
+            const recs = [bug(1, 'bug'), bug(2, 'task')];
+            const target = mass.commonTargets(recs).find((x) => x.to === 'closed');
+            let form = null;
+            const saved = [];
+            await mass.massMove(recs, target, {
+                ask: async (f) => { form = f; return { message: 'Not ours', resolution: 'not-a-bug' }; },
+                fetch: async (r) => ({ id: r.id, status: r.status, type: r.type, assignee: '', comments: [], fields: {} }),
+                save: async (r, patch) => { saved.push([r.ref, patch]); },
+            });
+            assert.deepEqual(form.fields[0].options.map((o) => o.value), ['fixed', 'not-a-bug'], 'the chore narrows what both are offered');
+            assert.equal(form.defaults.resolution, 'fixed');
+            assert.deepEqual(saved.map(([, p]) => p.resolution), ['not-a-bug', 'not-a-bug']);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('a set-field resolution step is checked against the statuses its flow can reach', () => {
+        schema.setSchema(ENDS);
+        try {
+            const codes = (graph, opts) => wf.checkFlow(graph, 'backlog', ['story'], opts).map((f) => [f.code, f.node_id]);
+            assert.deepEqual(codes(flow(setRes('fixed'), toStatus('done'))), [['resolution_not_allowed', 'r']], 'done asks for none');
+            assert.match(wf.checkFlow(flow(setRes('fixed'), toStatus('done')), 'backlog', ['story'])[0].message, /Done asks for no resolution/);
+            assert.deepEqual(codes(flow(setRes('wont-fix'), toStatus('answered'))), [['resolution_not_allowed', 'r']]);
+            assert.match(wf.checkFlow(flow(setRes('wont-fix'), toStatus('answered')), 'backlog', ['story'])[0].message,
+                /Answered does not allow “wont-fix” for a story: it allows answered, obsolete, duplicate/);
+            assert.deepEqual(codes(flow(setRes('answered'), toStatus('answered'))), []);
+            // A move's own target counts as reached.
+            assert.deepEqual(codes(flow(setRes('answered')), { to: 'superseded' }), [['resolution_not_allowed', 'r']]);
+            // Reaching no finished status: the catalogue alone.
+            assert.deepEqual(codes(flow(setRes('obsolete'))), []);
+            assert.deepEqual(codes(flow(setRes('meh'))), [['unknown_resolution', 'r']]);
+            // The project's own words are not resolutions of the bug store.
+            assert.deepEqual(wf.checkFlow(flow(setRes('answered')), 'bugs', ['bug']).map((f) => f.code), ['unknown_resolution']);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('a flow an older move runs is checked with that move\'s target, as the bridge does', () => {
+        schema.setSchema(ENDS);
+        try {
+            const stored = {
+                flows: [{ id: 'note', label: 'Note', store: 'backlog', flow: flow(setRes('answered')) }],
+                backlog: { story: { moves: [{ from: 'in-progress', to: 'superseded', label: 'Supersede', flow: 'note' }] } },
+            };
+            const moves = wf.moveTargets(stored, 'note');
+            assert.deepEqual(moves, [{ store: 'backlog', types: ['story'], to: 'superseded' }]);
+            assert.deepEqual(wf.checkFlow(stored.flows[0].flow, 'backlog', ['story'], { actions: true }).map((f) => f.code), [],
+                'alone, the flow reaches no finished status');
+            assert.deepEqual(wf.checkFlow(stored.flows[0].flow, 'backlog', ['story'], { actions: true, moves })
+                .map((f) => [f.code, f.node_id]), [['resolution_not_allowed', 'r']], 'superseded allows obsolete only');
+            assert.deepEqual(wf.moveTargets({ ...stored, backlog: {} }, 'note'), [], 'an action runs it with no target');
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('a flow for any record is checked against every type of both stores', () => {
+        schema.setSchema(ENDS);
+        try {
+            // Done (backlog) asks for none; closed (bugs) takes fixed. (A status
+            // step is no step for any record — that is its own finding.)
+            const res = (graph) => wf.checkFlow(graph, wf.ANY_STORE, []).map((f) => f.code).filter((c) => c.includes('resolution'));
+            assert.deepEqual(res(flow(setRes('fixed'), toStatus('done'))), ['resolution_not_allowed'], 'a story that is done asks for no resolution');
+            assert.deepEqual(res(flow(setRes('fixed'), toStatus('closed'))), []);
+            assert.deepEqual(res(flow(setRes('not-a-bug'), toStatus('dropped'))), ['resolution_not_allowed'], 'a story drops as won\'t fix or obsolete');
+            assert.deepEqual(res(flow(setRes('answered'))), ['unknown_resolution'], 'a word only the backlog has');
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('the duplicate action needs `duplicate` on its target status', async () => {
+        schema.setSchema(ENDS);
+        wf.setWorkflow(null);
+        try {
+            assert.equal(wf.duplicateAllowed('backlog', 'story'), false, 'a story drops to dropped, which allows won\'t fix or obsolete');
+            assert.equal(wf.duplicateAllowed('backlog', 'task'), true);
+            assert.equal(wf.duplicateAllowed('bugs', 'task'), false, 'a chore closes, and closed allows fixed or not a bug');
+            assert.equal(wf.duplicateAllowed('bugs', 'bug'), true);
+            const [dup] = wf.defaultActions('backlog', 'story');
+            assert.deepEqual(wf.checkFlow(dup.flow, 'backlog', ['story']).map((f) => [f.code, f.node_id]), [['resolution_not_allowed', 'resolution']]);
+            const m = await mountItemPage(itemRecord({ status: 'refined' }));
+            assert.equal(m.host.querySelector('[data-wfa="duplicate"]'), null, 'the page offers a duplicate the bridge refuses');
+            m.done();
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('the item mask\'s resolution follows its status and keeps a value outside the list', async () => {
+        schema.setSchema(ENDS);
+        try {
+            const opts = (host) => [...host.querySelectorAll('select[data-f="resolution"] option')].map((o) => o.value);
+            const answered = await mountItemPage(itemRecord({ status: 'answered', resolution: 'answered' }));
+            assert.deepEqual(opts(answered.host), ['', 'answered', 'obsolete', 'duplicate']);
+            answered.done();
+            const kept = await mountItemPage(itemRecord({ status: 'dropped', resolution: 'fixed' }));
+            assert.deepEqual(opts(kept.host), ['', 'wont-fix', 'obsolete', 'fixed'], 'dropped no longer allows fixed; it is still shown');
+            assert.equal(kept.host.querySelector('[data-f="resolution"]').value, 'fixed');
+            kept.done();
+            const open = await mountItemPage(itemRecord({ status: 'in-progress' }));
+            assert.deepEqual(opts(open.host), [''], 'an open item offers no resolution');
+            open.done();
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('the bug mask\'s resolution follows its status, and a staged move', async () => {
+        schema.setSchema(ENDS);
+        try {
+            const opts = (host) => [...host.querySelectorAll('select[data-f="resolution"] option')].map((o) => o.value);
+            const chore = await mountTicketPage(bug42({ type: 'task', status: 'closed', stage: 3, resolution: 'cannot-reproduce' }));
+            assert.deepEqual(opts(chore.host), ['', 'fixed', 'not-a-bug', 'cannot-reproduce'], 'kept, though closed no longer allows it');
+            assert.equal(chore.host.querySelector('[data-f="resolution"]').value, 'cannot-reproduce');
+            chore.done();
+            const open = await mountTicketPage(bug42({ status: 'testing' }));
+            assert.deepEqual(opts(open.host), [''], 'a bug in testing offers no resolution');
+            open.done();
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('the bug mask\'s resolution follows a change of type, as the bridge checks it', async () => {
+        schema.setSchema(ENDS);
+        try {
+            const opts = (host) => [...host.querySelectorAll('select[data-f="resolution"] option')].map((o) => o.value);
+            const page = await mountTicketPage(bug42({ status: 'closed', stage: 3, resolution: 'fixed' }));
+            assert.deepEqual(opts(page.host), ['', ...six], 'a closed Bug offers all six');
+            const sel = page.host.querySelector('[data-f="type"]');
+            sel.value = schema.recordTypes('bugs').find((x) => x.name === 'task').label;
+            sel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+            assert.deepEqual(opts(page.host), ['', 'fixed', 'not-a-bug'], 'retyped to a Chore, closed offers what the Chore allows');
+            assert.equal(page.host.querySelector('[data-f="resolution"]').value, 'fixed', 'the value it holds is kept');
+            page.done();
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('the Resolution filter offers the store\'s whole catalogue', () => {
+        assert.deepEqual(schema.resolutionChoices('backlog', 'story', 'in-progress'), []);
+        schema.setSchema(ENDS);
+        try {
+            // The filters read the catalogue when their page loads; what they read is this.
+            assert.deepEqual(names(schema.resolutionCatalogue('backlog')), [...six, 'answered', 'obsolete']);
+            assert.deepEqual(names(schema.resolutionCatalogue('bugs')), six);
+        } finally { schema.setSchema(null); }
     });
 }
 
@@ -4765,6 +6860,913 @@ console.log('\nProject and personal views');
     });
 
     put('fetch', realFetchLocal);
+}
+
+/* ── workflows for types of the project's own (STORY-0070) ───────────
+ *
+ * Question (backlog) and Incident (bugs) are types the project made. With no
+ * moves configured they move along their own lifecycle, by order and roles; a
+ * flow of theirs reads and sets their own fields; a flow for any record is
+ * checked against them too; and what names a status or field the type lacks is
+ * refused naming it by its label. */
+
+console.log('\nWorkflows for types of the project\'s own');
+{
+    const schema = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const wf = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow.js')).href);
+    const model = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow_model.js')).href);
+    const { stageActions } = await import(pathToFileURL(join(UI, 'ticketdesk', 'backlog_data.js')).href);
+    const { bugMoves, bugMovesFor } = await import(pathToFileURL(join(UI, 'ticketdesk', 'bug_transitions.js')).href);
+    const { builtinTable } = await import(pathToFileURL(join(UI, 'ticketdesk', 'builtin_moves.js')).href);
+    const { typesHere } = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow_editor.js')).href);
+    const { actionProblems } = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow_page.js')).href);
+    const SIX = schema.RESOLUTIONS.map(([name, label]) => ({ name, label, builtin: true }));
+    const QUESTION = {
+        custom: true, label: 'Question', plural: 'Questions', icon: 'help', parents: ['epic'], retired: false,
+        fields: [{ name: 'asked_by', label: 'Asked by', type: 'text', required: false, values: [] }], hidden: ['points'],
+        statuses: [
+            { name: 'open', label: 'Open', category: 'active', role: 'start' },
+            { name: 'answering', label: 'Answering', category: 'active', role: 'work' },
+            { name: 'answered', label: 'Answered', category: 'finished', role: 'done',
+              resolutions: ['answered', 'obsolete', 'duplicate'], resolution: 'answered' },
+            { name: 'dropped', label: 'Dropped', category: 'finished', role: 'dropped', resolutions: ['obsolete', 'duplicate'] },
+        ],
+    };
+    const INCIDENT = {
+        custom: true, label: 'Incident', plural: 'Incidents', icon: 'emergency', parents: [], retired: false, fields: [], hidden: [],
+        statuses: [
+            { name: 'open', label: 'Open', category: 'active', role: 'start' },
+            { name: 'mitigated', label: 'Mitigated', category: 'waiting' },
+            { name: 'resolved', label: 'Resolved', category: 'finished', role: 'done' },
+            { name: 'dropped', label: 'Dropped', category: 'finished', role: 'dropped', resolutions: ['duplicate'] },
+        ],
+    };
+    const SCHEMA = {
+        types: {
+            bugs: { incident: INCIDENT },
+            backlog: { story: { fields: [{ name: 'origin', label: 'Origin', type: 'text', required: false, values: [] }], hidden: [], statuses: [] },
+                       question: QUESTION },
+        },
+        warnings: [],
+        resolutions: { bugs: SIX, backlog: [...SIX, { name: 'answered', label: 'Answered' }, { name: 'obsolete', label: 'Obsolete' }] },
+    };
+    const flow = (...nodes) => ({ nodes: [{ id: 'start', type: 'start', config: {} }, ...nodes],
+        connections: nodes.map((n, i) => ({ source: i ? nodes[i - 1].id : 'start', target: n.id, sourcePort: 'out', targetPort: 'in' })) });
+    const setField = (id, field, value) => ({ id, type: 'set-field', config: { field, value } });
+    const toStatus = (status) => ({ id: 's', type: 'set-status', config: { status } });
+    const no = async () => null;
+    const TYPES = [
+        ...['bug', 'incident'].map((type) => ({ store: 'bugs', type, storeLabel: 'Bugs' })),
+        ...['story', 'question'].map((type) => ({ store: 'backlog', type, storeLabel: 'Backlog' })),
+    ];
+    const pairs = (list) => list.map(([label, to]) => `${label} → ${to}`);
+
+    await t('a type of the project\'s own with no moves moves along its lifecycle, by order and roles', () => {
+        schema.setSchema(SCHEMA);
+        wf.setWorkflow(null);
+        try {
+            const q = (status) => pairs(stageActions({ type: 'question', status }));
+            assert.deepEqual(q('open'), ['Start work → answering', 'Mark answered → answered', 'Drop → dropped']);
+            assert.deepEqual(q('answering'), ['Mark answered → answered', 'Back to open → open', 'Drop → dropped']);
+            assert.deepEqual(q('answered'), ['Reopen → answering'], 'a finished status reopens into the last open one');
+            assert.deepEqual(q('dropped'), ['Restore to open → open']);
+            assert.deepEqual(q('gone'), ['Move to Open → open', 'Drop → dropped'], 'a status it lacks goes back onto it');
+            const i = (status) => pairs(bugMoves(status, 'incident'));
+            assert.deepEqual(i('open'), ['Move to Mitigated → mitigated', 'Close → resolved', 'Drop → dropped'],
+                'never into a bug\'s investigation, which an incident does not have');
+            assert.deepEqual(i('mitigated'), ['Close → resolved', 'Back to open → open', 'Drop → dropped']);
+            assert.deepEqual(i('resolved'), ['Reopen → open'], 'a bug type reopens at its start');
+            // The built-in types move exactly as they did.
+            assert.deepEqual(pairs(stageActions({ type: 'story', status: 'review' })), ['Mark done → done', 'Back to in progress → in-progress', 'Drop → dropped']);
+            assert.deepEqual(pairs(bugMoves('open', 'bug')), ['Start investigation → investigation', 'Close → closed']);
+            // The bug message rule follows the roles: a move from the start into
+            // a status with no role asks, as every bug move but starting work does.
+            const table = builtinTable('bugs', ['incident']);
+            assert.ok(table.every((m) => m.message), 'an incident has no work status, so every move asks');
+            assert.ok(table.some((m) => m.from === 'open' && m.to === 'mitigated'));
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('Question and Incident are listed in Settings › Workflow by their labels, with their own moves and the default duplicate', () => {
+        schema.setSchema(SCHEMA);
+        wf.setWorkflow(null);
+        try {
+            const here = typesHere().map((x) => [x.store, x.type, x.label]);
+            assert.ok(here.some(([s, type, label]) => s === 'bugs' && type === 'incident' && label === 'Incident'));
+            assert.ok(here.some(([s, type, label]) => s === 'backlog' && type === 'question' && label === 'Question'));
+            const view = model.withTypeActions({}, TYPES);
+            const q = view.types.backlog.question;
+            assert.deepEqual(q.map((a) => a.label),
+                ['Start work', 'Mark answered', 'Drop', 'Back to open', 'Reopen', 'Restore to open', 'Mark as duplicate and drop']);
+            assert.deepEqual(q.find((a) => a.label === 'Mark answered').when, ['open', 'answering']);
+            assert.equal(wf.statusStep(view.flows.find((f) => f.id === q.at(-1).flow).flow), 'dropped');
+            // Every flow the view made for them passes the checks the bridge makes.
+            for (const { store, type } of TYPES) {
+                for (const a of view.types[store][type]) {
+                    const f = view.flows.find((x) => x.id === a.flow);
+                    assert.deepEqual(wf.checkFlow(f.flow, store, [type], { actions: true }), [], `${type} › ${a.label}`);
+                }
+            }
+            assert.deepEqual(model.withoutTypeActions(view, {}, TYPES), {}, 'untouched, nothing is written');
+            // Edited, only Question's list is saved, under types.backlog.question.
+            const edited = JSON.parse(JSON.stringify(view));
+            edited.types.backlog.question.find((a) => a.label === 'Drop').label = 'Withdraw';
+            const saved = model.withoutTypeActions(edited, {}, TYPES);
+            assert.deepEqual(Object.keys(saved.types), ['backlog']);
+            assert.deepEqual(Object.keys(saved.types.backlog), ['question']);
+            wf.setWorkflow(saved);
+            assert.deepEqual(wf.movesFor('backlog', 'question', 'open', stageActions({ type: 'question', status: 'open' })).map((m) => m.label),
+                ['Start work', 'Mark answered', 'Withdraw', 'Mark as duplicate and drop']);
+            // The page shows a status by its label.
+            assert.equal(wf.statusLabelOf('backlog', 'question', 'answering'), 'Answering');
+        } finally { schema.setSchema(null); wf.setWorkflow(null); }
+    });
+
+    await t('Question\'s flow sets asked_by and moves to answered: it passes the checks and runs as one patch', async () => {
+        schema.setSchema(SCHEMA);
+        wf.setWorkflow(null);
+        try {
+            const fields = wf.fieldChoices('backlog', ['question']);
+            assert.ok(fields.some(([n, l]) => n === 'asked_by' && l === 'Asked by'), 'its own field is offered');
+            // A built-in field the type hides is not offered; with a story beside it, it is.
+            for (const h of schema.typeSpec('backlog', 'question').hidden) {
+                assert.ok(!fields.some(([n]) => n === h), `${h} is hidden on a question`);
+                assert.ok(wf.fieldChoices('backlog', ['question', 'story']).some(([n]) => n === h), `${h} is a story's`);
+            }
+            const st = wf.stepTypes('backlog', ['question']).find((x) => x.type_id === 'set-status').config_schema.properties.status;
+            assert.deepEqual(st.enum, ['open', 'answering', 'answered', 'dropped']);
+            assert.equal(st['x-ui-enum-labels'].answering, 'Answering');
+            const graph = flow(
+                { id: 'who', type: 'prompt', config: { question: 'Who asked?', kind: 'text' } },
+                setField('a', 'asked_by', '${input.who}'),
+                setField('r', 'resolution', 'answered'),
+                toStatus('answered'),
+            );
+            assert.deepEqual(wf.checkFlow(graph, 'backlog', ['question'], { actions: true }), []);
+            const patch = await wf.planMove({ store: 'backlog', record: { id: 12, type: 'question', status: 'answering', fields: {} },
+                move: { label: 'Answer', flow: graph }, ask: async () => ({ answer: 'Dana' }), askMessage: no });
+            assert.deepEqual(patch, { status: 'answered', resolution: 'answered', fields: { asked_by: 'Dana' } });
+            // A condition reads it too.
+            const reads = flow({ id: 'c', type: 'condition', config: { field: 'asked_by', op: 'is_empty' } });
+            assert.deepEqual(wf.checkFlow(reads, 'backlog', ['question']), []);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('a type that hides a built-in field keeps flows that set it: the default duplicate and older actions still check clean', () => {
+        schema.setSchema({ types: { backlog: { task: { fields: [], hidden: ['resolution'], statuses: [] } },
+            bugs: { task: { fields: [], hidden: ['severity'], statuses: [] } } }, warnings: [] });
+        wf.setWorkflow(null);
+        try {
+            const [dup] = wf.defaultActions('backlog', 'task');
+            assert.ok(dup.flow.nodes.some((n) => n.type === 'set-field' && n.config.field === 'resolution'), 'it still sets resolution: duplicate');
+            assert.deepEqual(wf.checkFlow(dup.flow, 'backlog', ['task'], { actions: true }), []);
+            assert.deepEqual(wf.checkFlow(flow(setField('s', 'severity', 'high')), 'bugs', ['task'], { actions: true }), []);
+            assert.deepEqual(wf.checkFlow(flow({ id: 'c', type: 'condition', config: { field: 'resolution', op: 'is_empty' } }), 'backlog', ['task']), []);
+            // Hidden is off the form: the pickers do not offer it.
+            assert.ok(!wf.fieldChoices('backlog', ['task']).some(([n]) => n === 'resolution'), 'not offered on a task');
+            assert.ok(!wf.fieldChoices('bugs', ['task']).some(([n]) => n === 'severity'), 'not offered on a chore');
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('a flow for any record is checked against the types of the project\'s own as well', () => {
+        const res = (graph) => wf.checkFlow(graph, wf.ANY_STORE, []).filter((f) => f.code.includes('resolution'));
+        const drop = flow(setField('r', 'resolution', 'wont-fix'), toStatus('dropped'));
+        schema.setSchema({ ...SCHEMA, types: {} });
+        try {
+            assert.deepEqual(res(drop), [], 'the built-in types alone: a story drops as won\'t fix');
+        } finally { schema.setSchema(null); }
+        schema.setSchema(SCHEMA);
+        try {
+            const found = res(drop);
+            assert.deepEqual(found.map((f) => f.code), ['resolution_not_allowed']);
+            assert.match(found[0].message, /Dropped does not allow “wont-fix” for an incident: it allows duplicate/);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('an action naming a status or a field the type lacks is found, naming the type by its label', () => {
+        schema.setSchema(SCHEMA);
+        try {
+            const graph = flow(setField('o', 'origin', 'support'), toStatus('review'));
+            const found = actionProblems(wf, { store: 'backlog', type: 'question' }, { label: 'Ask', when: ['open', 'in-progress'] },
+                { id: 'ask-who', label: 'Ask who', flow: graph });
+            assert.deepEqual(found, [
+                'It is offered in “in-progress”, which is not a status of a question.',
+                'It runs “Ask who”: “origin” is not a field a flow can set on a question.',
+                'It runs “Ask who”: “review” is not a status of a question.',
+            ]);
+            assert.deepEqual(actionProblems(wf, { store: 'backlog', type: 'story' }, { label: 'Ask', when: ['in-progress'] },
+                { id: 'ask-who', label: 'Ask who', flow: graph }), [], 'a story has both');
+            assert.match(wf.checkFlow(flow(toStatus('investigation')), 'bugs', ['incident'])[0].message, /not a status of an incident/);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('the bug store\'s older move table: a type of the project\'s own takes the rows that fit it, else its own lifecycle', () => {
+        schema.setSchema(SCHEMA);
+        try {
+            wf.setWorkflow({ bugs: { moves: [{ from: 'open', label: 'Start', to: 'investigation' }, { from: '*', label: 'Close', to: 'closed' }] } });
+            assert.equal(wf.configuredMoves('bugs', 'incident'), null, 'no row fits an incident');
+            assert.deepEqual(bugMovesFor('open', 'incident').map((m) => m.to), ['mitigated', 'resolved', 'dropped']);
+            assert.deepEqual(bugMovesFor('open', 'bug').map((m) => m.to), ['investigation', 'closed'], 'a bug keeps the table');
+            wf.setWorkflow({ bugs: { moves: [{ from: 'open', label: 'Start', to: 'investigation' }, { from: 'open', label: 'Mitigate', to: 'mitigated' }] } });
+            assert.deepEqual(bugMovesFor('open', 'incident').map((m) => m.label), ['Mitigate', 'Close', 'Drop'],
+                'the row that fits, and the ends its lifecycle reaches: by that row alone it never could');
+        } finally { schema.setSchema(null); wf.setWorkflow(null); }
+    });
+
+    await t('the bug store\'s older move table: a few rows that fit never strand a type of the project\'s own', () => {
+        schema.setSchema(SCHEMA);
+        try {
+            const table = [{ from: 'open', label: 'Start', to: 'investigation' }, { from: '*', label: 'Back to open', to: 'open' }];
+            wf.setWorkflow({ bugs: { moves: table } });
+            const at = (status) => pairs(bugMovesFor(status, 'incident').map((m) => [m.label, m.to]));
+            assert.deepEqual(at('open'), ['Move to Mitigated → mitigated', 'Close → resolved', 'Drop → dropped'],
+                'nothing fits at open but a move to where it is: its lifecycle moves');
+            assert.deepEqual(at('mitigated'), ['Back to open → open', 'Close → resolved', 'Drop → dropped'],
+                'a row that only goes back never reaches an end: the lifecycle\'s ends besides');
+            assert.deepEqual(at('resolved'), ['Back to open → open'], 'a finished status with a way out keeps just that');
+            // Settings › Workflow shows the same, and each of them passes the bridge's checks.
+            const view = model.withTypeActions({ bugs: { moves: table } }, TYPES);
+            const close = view.types.bugs.incident.find((a) => a.label === 'Close');
+            assert.deepEqual(close.when, ['open', 'mitigated']);
+            for (const a of view.types.bugs.incident) {
+                assert.deepEqual(actionProblems(wf, { store: 'bugs', type: 'incident' }, a, view.flows.find((f) => f.id === a.flow)), [], a.label);
+            }
+            assert.deepEqual(pairs(bugMovesFor('open', 'bug').map((m) => [m.label, m.to])), ['Start → investigation'], 'a bug takes the table as written');
+        } finally { schema.setSchema(null); wf.setWorkflow(null); }
+    });
+
+    await t('the bug store\'s older move table: a built-in bug type no row fits is shown no moves, not built-in ones its records never had', () => {
+        schema.setSchema(SCHEMA);
+        try {
+            const stored = { bugs: { moves: [
+                { from: '*', label: 'Mitigate', to: 'mitigated' },
+                { from: 'mitigated', label: 'Resolve', to: 'resolved' },
+            ] } };
+            wf.setWorkflow(stored);
+            // The records of a bug take the table as written: Mitigate, nothing built-in.
+            assert.deepEqual(pairs(bugMovesFor('open', 'bug').map((m) => [m.label, m.to])), ['Mitigate → mitigated']);
+            const view = model.withTypeActions(stored, TYPES);
+            assert.deepEqual(view.types.bugs.bug.map((a) => a.label), ['Mark as duplicate and close'],
+                'no row fits a bug, and its built-in moves are not what its records are offered');
+            assert.deepEqual(view.types.bugs.incident.map((a) => a.label).slice(0, 2), ['Mitigate', 'Resolve'], 'an incident takes the rows that fit it');
+            // Renaming the bug's one action saves that list — no built-in move slipped in.
+            const edited = JSON.parse(JSON.stringify(view));
+            edited.types.bugs.bug[0].label = 'Duplicate';
+            const saved = model.withoutTypeActions(edited, stored, TYPES);
+            assert.deepEqual(saved.types.bugs.bug.map((a) => a.label), ['Duplicate']);
+            assert.deepEqual(saved.bugs, stored.bugs, 'the incident is left as it was, on the table');
+        } finally { schema.setSchema(null); wf.setWorkflow(null); }
+    });
+
+    await t('a row of the bug store\'s table for one built-in type\'s own status is no action of the others, and does not stop a save', () => {
+        schema.setSchema({ ...SCHEMA, types: { ...SCHEMA.types, bugs: { ...SCHEMA.types.bugs,
+            bug: { fields: [], hidden: [], statuses: [{ name: 'blocked', label: 'Blocked', category: 'waiting', after: 'investigation' }] } } } });
+        const BUGS = ['bug', 'regression', 'task'].map((type) => ({ store: 'bugs', type, storeLabel: 'Bugs' }));
+        const ALL = [...BUGS, ...TYPES.filter((x) => x.store === 'backlog')];
+        try {
+            const stored = { bugs: { moves: [
+                { from: 'open', label: 'Start investigation', to: 'investigation' },
+                { from: '*', label: 'Block', to: 'blocked' },
+                { from: 'blocked', label: 'Unblock', to: 'open' },
+                { from: '*', label: 'Close', to: 'closed', message: true },
+            ] } };
+            wf.setWorkflow(stored);
+            const view = model.withTypeActions(stored, ALL);
+            assert.deepEqual(view.types.bugs.bug.map((a) => a.label).slice(0, 4), ['Start investigation', 'Block', 'Unblock', 'Close']);
+            assert.deepEqual(view.types.bugs.regression.map((a) => a.label), ['Start investigation', 'Close', 'Mark as duplicate and close'],
+                'a regression has no blocked status: those rows are not its actions');
+            for (const { store, type } of ALL) {
+                for (const a of view.types[store][type]) {
+                    assert.deepEqual(actionProblems(wf, { store, type }, a, view.flows.find((f) => f.id === a.flow)), [], `${type} › ${a.label}`);
+                }
+            }
+            // Editing a story writes the story alone; the bug types keep the table as written.
+            const edited = JSON.parse(JSON.stringify(view));
+            edited.types.backlog.story.find((a) => a.label === 'Drop').label = 'Abandon';
+            const saved = model.withoutTypeActions(edited, stored, ALL);
+            assert.deepEqual(Object.keys(saved.types), ['backlog']);
+            assert.deepEqual(saved.bugs, stored.bugs);
+            for (const { type } of BUGS) {
+                assert.ok(model.isUnchangedType(edited, model.withTypeActions(stored, ALL), { store: 'bugs', type }), `${type} is left as it was`);
+            }
+            // And the records of a regression are offered what they always were.
+            assert.ok(wf.configuredMoves('bugs', 'regression').some((m) => m.to === 'blocked'));
+        } finally { schema.setSchema(null); wf.setWorkflow(null); }
+    });
+}
+
+/* ── built-in types are editable (STORY-0073) ──────────────────────────
+ *
+ * A built-in type's entry may relabel it, give it an icon and a colour, retire
+ * it, and relabel or take off each of its built-in statuses — never what one
+ * counts as, never a name. Everything that names a built-in type or status for
+ * its part reads the table, so Chore relabelled Maintenance, with no testing,
+ * is offered no handback, files as itself and reads as it calls itself; and an
+ * unconfigured project shows the built-ins exactly as before. */
+
+console.log('\nBuilt-in types are editable (STORY-0073)');
+{
+    const schema = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const moves = await import(pathToFileURL(join(UI, 'ticketdesk', 'bug_transitions.js')).href);
+    const newItem = await import(pathToFileURL(join(UI, 'ticketdesk', 'new_item.js')).href);
+    const MAINT = {
+        types: {
+            bugs: {
+                task: { label: 'Maintenance', plural: 'Maintenance jobs', icon: 'build_circle', fields: [], hidden: [], statuses: [],
+                    overrides: { testing: { removed: true }, open: { label: 'New' }, investigation: { label: 'Doing' } } },
+                regression: { retired: true, fields: [], hidden: [], statuses: [] },
+            },
+            backlog: { story: { label: 'User story', fields: [], hidden: [], statuses: [], overrides: { refined: { label: 'Ready' } } } },
+        },
+        warnings: [],
+    };
+
+    await t('an unconfigured project shows the built-ins exactly as before', () => {
+        schema.setSchema(null);
+        const chore = schema.typeInfo('bugs', 'task');
+        assert.deepEqual([chore.label, chore.plural, chore.icon, chore.color, chore.retired], ['Chore', 'Chores', 'build', '', false]);
+        assert.deepEqual(chore.removed, []);
+        assert.deepEqual(schema.statusesOf('bugs', 'task').map((x) => x.label), ['Open', 'Investigation', 'Testing', 'Closed']);
+        assert.equal(ticketData.typeLabelOf('CHORE'), 'Chore');
+        assert.equal(schema.recordIcon('bugs', 'task'), 'bug_report', 'a built-in bug type wears the bug, as always');
+        assert.deepEqual(moves.bugMoves('investigation', 'task'),
+            [['Hand to testing', 'testing'], ['Close', 'closed'], ['Back to open', 'open']]);
+        assert.deepEqual(moves.bugMoves('open', 'task'), [['Start investigation', 'investigation'], ['Close', 'closed']]);
+        assert.deepEqual(schema.statusOptions('bugs'), ['open', 'investigation', 'testing', 'closed']);
+        assert.deepEqual(newItem.newItemKinds().map((k) => k.id), ['bug', 'regression', 'chore', 'epic', 'story', 'task']);
+    });
+
+    await t('Chore relabelled and without testing: its label, statuses and ladder read from its entry', () => {
+        schema.setSchema(MAINT);
+        try {
+            const chore = schema.typeInfo('bugs', 'task');
+            assert.deepEqual([chore.label, chore.plural, chore.icon], ['Maintenance', 'Maintenance jobs', 'build_circle']);
+            assert.deepEqual(schema.statusesOf('bugs', 'task').map((x) => [x.name, x.label, x.role]),
+                [['open', 'New', 'start'], ['investigation', 'Doing', 'work'], ['closed', 'Closed', 'done']]);
+            assert.deepEqual(schema.ladderOf('bugs', 'task'), ['open', 'investigation', 'closed']);
+            assert.deepEqual(chore.removed, ['testing']);
+            assert.equal(schema.roleStatus('bugs', 'task', 'review'), null, 'a chore with no testing has no review');
+            // A chore left in testing (a pull) is marked on its page, a bug is not.
+            assert.equal(schema.statusKnown('bugs', 'task', 'testing'), false);
+            assert.equal(schema.statusKnown('bugs', 'bug', 'testing'), true);
+            // The other bug types keep theirs.
+            assert.deepEqual(schema.ladderOf('bugs', 'bug'), ['open', 'investigation', 'testing', 'closed']);
+            // The bug mask goes round by the label, the filter by the code.
+            assert.equal(ticketData.typeLabelOf('CHORE'), 'Maintenance');
+            assert.equal(ticketData.machineType('Maintenance'), 'task');
+            assert.equal(ticketData.humanizeStatus('investigation', 'task'), 'Doing');
+            assert.equal(ticketData.humanizeStatus('investigation', 'bug'), 'Investigation');
+            assert.equal(ticketData.machineStatus('Doing'), 'investigation');
+            // A built-in bug type with an icon of its own wears it in a list.
+            assert.equal(schema.recordIcon('bugs', 'task'), 'build_circle');
+            // A status two types call differently says both, the seed's label
+            // beside the other: "Investigation / Doing", never "investigation / Doing".
+            assert.ok(schema.statusOptions('bugs').some((o) => o.value === 'investigation' && o.label === 'Investigation / Doing'),
+                JSON.stringify(schema.statusOptions('bugs')));
+            assert.equal(schema.typeInfo('backlog', 'story').label, 'User story');
+            assert.equal(schema.statusesOf('backlog', 'story').find((x) => x.name === 'refined').label, 'Ready');
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('the claim and the handback still go through the roles: no move into a status the type no longer walks', () => {
+        schema.setSchema(MAINT);
+        try {
+            // The claim: start → work, named as the chore calls it.
+            assert.deepEqual(moves.bugMoves('open', 'task'), [['Start doing', 'investigation'], ['Close', 'closed']]);
+            assert.equal(moves.needsMessage('open', 'investigation', 'task'), false, 'starting work needs a message');
+            // No review: nothing is handed to testing, and the way back says New.
+            assert.deepEqual(moves.bugMoves('investigation', 'task'), [['Close', 'closed'], ['Back to New', 'open']]);
+            assert.equal(moves.messagePrompt('investigation', 'open', 'task'), 'Why it goes back to new');
+            // A chore still standing in testing (a pull) is offered its way out.
+            assert.deepEqual(moves.bugMoves('testing', 'task'),
+                [['Back to Doing', 'investigation'], ['Close', 'closed'], ['Back to New', 'open']]);
+            // A bug keeps the table exactly as it was.
+            assert.deepEqual(moves.bugMoves('investigation', 'bug'),
+                [['Hand to testing', 'testing'], ['Close', 'closed'], ['Back to open', 'open']]);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('a retired built-in type is not offered when filing, and its records keep their type', () => {
+        schema.setSchema(MAINT);
+        try {
+            assert.equal(schema.typeInfo('bugs', 'regression').retired, true);
+            assert.deepEqual(schema.offeredTypes('bugs').map((x) => x.name), ['bug', 'task']);
+            assert.deepEqual(newItem.newItemKinds().map((k) => k.id), ['bug', 'maintenance', 'epic', 'story', 'task'],
+                'a relabelled chore goes by its label, a retired regression is not offered');
+            assert.deepEqual(newItem.fieldsFor('maintenance'), { severity: true });
+            // The bug mask's Type select keeps a regression's own type.
+            assert.deepEqual(ticketData.bugTypeLabels('REG'), ['Bug', 'Maintenance', 'Regression']);
+            assert.deepEqual(ticketData.bugTypeLabels('BUG'), ['Bug', 'Maintenance']);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('Record types: a built-in type is relabelled, retired and loses a status; only what differs is saved', async () => {
+        const realFetchLocal = globalThis.fetch;
+        schema.setSchema({ types: { bugs: { task: { fields: [], hidden: [], statuses: [], overrides: { closed: { resolutions: ['fixed'] } } } } }, warnings: [] });
+        const posts = fakeApi({ 'POST /api/project/schema': (b) => ({ ok: true, schema: { types: b.schema, warnings: [] } }) });
+        const { mountRecordTypes } = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema_editor.js')).href);
+        const el = document.createElement('div');
+        document.body.appendChild(el);
+        let reloaded = 0;
+        const cleanup = mountRecordTypes(el, { store: 'bugs', type: 'task', reload: () => { reloaded++; } });
+        try {
+            assert.equal(el.querySelector('[data-typeact="delete"]'), null, 'a built-in type offers Delete');
+            assert.ok(el.querySelector('[data-typeact="retire"]'), 'a built-in type offers no Retire');
+            assert.equal(el.querySelector('[data-tk="label"]').placeholder, 'Chore');
+            assert.deepEqual([...el.querySelectorAll('[data-bstatus]')].map((x) => x.dataset.bstatus), ['open', 'investigation', 'testing', 'closed']);
+            typeInput(el, '[data-tk="label"]', 'Maintenance');
+            assert.match(el.querySelector('[data-store="bugs"][data-type="task"]').textContent, /Maintenance/);
+            typeInput(el, '[data-bstatus="open"] [data-bk="label"]', 'New');
+            // Typing the seeded label back writes nothing for it.
+            typeInput(el, '[data-bstatus="investigation"] [data-bk="label"]', 'Investigation');
+            el.querySelector('[data-bremove="testing"]').click();
+            assert.ok(el.querySelector('[data-bstatus="testing"]').classList.contains('bd-schema__srow--removed'));
+            assert.match(el.querySelector('[data-bremove="testing"]').textContent, /Use again/);
+            // A role given back to the seed's holder is no override.
+            typeInput(el, '[data-bstatus="investigation"] [data-bk="role"]', '', 'change');
+            typeInput(el, '[data-bstatus="investigation"] [data-bk="role"]', 'work', 'change');
+            el.querySelector('[data-act="save"]').click();
+            await tick(); await tick(); await tick();
+            assert.equal(el.querySelector('.bd-schema__problems'), null, el.querySelector('.bd-schema__problems')?.textContent);
+            const sent = posts.find((p) => p.path === '/api/project/schema').body.schema.bugs.task;
+            assert.equal(sent.label, 'Maintenance');
+            assert.equal('plural' in sent || 'icon' in sent || 'retired' in sent || 'custom' in sent, false, JSON.stringify(sent));
+            assert.deepEqual(sent.overrides, { closed: { resolutions: ['fixed'] }, open: { label: 'New' }, testing: { removed: true } });
+            assert.equal(reloaded, 1, 'a relabelled built-in type reloads the page');
+            // Retire it, and use testing again: what is left is the seed's.
+            el.querySelector('[data-typeact="retire"]').click();
+            el.querySelector('[data-bremove="testing"]').click();
+            el.querySelector('[data-act="save"]').click();
+            await tick(); await tick(); await tick();
+            const again = posts.filter((p) => p.path === '/api/project/schema').at(-1).body.schema.bugs.task;
+            assert.equal(again.retired, true);
+            assert.deepEqual(again.overrides, { closed: { resolutions: ['fixed'] }, open: { label: 'New' } });
+            assert.equal(reloaded, 2);
+        } finally {
+            cleanup();
+            el.remove();
+            schema.setSchema(null);
+            put('fetch', realFetchLocal);
+        }
+    });
+
+    await t('a Maintenance job\'s page draws its own chevrons and offers no handback to testing', async () => {
+        schema.setSchema(MAINT);
+        const m = await mountTicketPage(bug42({ type: 'task', status: 'investigation', stage: 1 }));
+        try {
+            assert.deepEqual([...m.host.querySelectorAll('.td-stage__label')].map((x) => x.textContent), ['New', 'Doing', 'Closed']);
+            assert.match(m.host.querySelector('.td-stage--active')?.textContent || '', /Doing/);
+            const acts = [...m.host.querySelectorAll('[data-wf]')].map((b) => b.dataset.wf);
+            assert.deepEqual(acts, ['closed', 'open'], 'a chore with no testing is handed to testing');
+        } finally {
+            m.done();
+            schema.setSchema(null);
+        }
+        // And a bug's page draws the four it always drew.
+        const b = await mountTicketPage(bug42());
+        try {
+            assert.deepEqual([...b.host.querySelectorAll('.td-stage__label')].map((x) => x.textContent),
+                ['Open', 'Investigation', 'Testing', 'Closed']);
+        } finally { b.done(); }
+    });
+
+    await t('Record types: a built-in type left as it was is not written at all', async () => {
+        const realFetchLocal = globalThis.fetch;
+        schema.setSchema({ types: {}, warnings: [] });
+        const posts = fakeApi({ 'POST /api/project/schema': (b) => ({ ok: true, schema: { types: b.schema, warnings: [] } }) });
+        const { mountRecordTypes } = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema_editor.js')).href);
+        const el = document.createElement('div');
+        document.body.appendChild(el);
+        const cleanup = mountRecordTypes(el, { store: 'backlog', type: 'epic', reload: () => {} });
+        try {
+            typeInput(el, '[data-tk="label"]', 'Theme');
+            typeInput(el, '[data-tk="label"]', '');
+            assert.ok(el.querySelector('[data-act="save"]').disabled, 'a label typed and cleared again is a change');
+            typeInput(el, '[data-bstatus="refined"] [data-bk="label"]', 'Ready');
+            el.querySelector('[data-act="save"]').click();
+            await tick(); await tick(); await tick();
+            const sent = posts.find((p) => p.path === '/api/project/schema').body.schema.backlog;
+            assert.deepEqual(Object.keys(sent), ['epic']);
+            assert.deepEqual(sent.epic, { fields: [], hidden: [], statuses: [], overrides: { refined: { label: 'Ready' } } });
+        } finally {
+            cleanup();
+            el.remove();
+            schema.setSchema(null);
+            put('fetch', realFetchLocal);
+        }
+    });
+
+    /* Round 1 of the review: a label is its TYPE's everywhere a record is in
+     * hand, and without one it is the seed's; configured moves skip a removed
+     * status; a removed status still counts as it did; Add child names no
+     * fallback type; search shows a relabelled built-in by its label. */
+    const wfMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow.js')).href);
+    const palette = await import(pathToFileURL(join(UI, 'tiling', 'command_palette.js')).href);
+    const { statusTag: bugStatusTag } = await import(pathToFileURL(join(UI, 'ticketdesk', 'pages.js')).href);
+    const LEAKY = {
+        types: {
+            bugs: { task: { fields: [], hidden: [], statuses: [], overrides: { open: { label: 'New' }, investigation: { label: 'Doing' }, testing: { removed: true } } } },
+            backlog: {
+                project: { fields: [], hidden: [], statuses: [], overrides: { draft: { label: 'Idea' } } },
+                story: { fields: [], hidden: [], statuses: [], overrides: { refined: { label: 'Ready' }, review: { removed: true } } },
+            },
+        },
+        warnings: [],
+    };
+
+    await t('Settings › Workflow keeps the rows into a status taken off: a save there writes them, and they come back with it', async () => {
+        const wmodel = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow_model.js')).href);
+        const stored = {
+            backlog: { story: { moves: [
+                { from: 'in-progress', to: 'review', label: 'Send to review' },
+                { from: 'review', to: 'done', label: 'Accept' },
+                { from: 'in-progress', to: 'done', label: 'Finish' },
+            ] } },
+            bugs: { moves: [
+                { from: 'investigation', to: 'testing', label: 'Hand to testing' },
+                { from: 'testing', to: 'closed', label: 'Close' },
+                { from: 'open', to: 'investigation', label: 'Start' },
+            ] },
+        };
+        const TYPES = [{ store: 'backlog', type: 'story', storeLabel: 'Backlog' }, { store: 'bugs', type: 'task', storeLabel: 'Bugs' }];
+        schema.setSchema(LEAKY);
+        try {
+            const view = wmodel.withTypeActions(stored, TYPES);
+            const labels = (store, type) => view.types[store][type].map((a) => a.label);
+            assert.ok(labels('backlog', 'story').includes('Send to review'), 'a story keeps its row into review');
+            assert.ok(labels('backlog', 'story').includes('Accept'), 'and its row out of review');
+            assert.ok(labels('bugs', 'task').includes('Hand to testing'), 'a chore keeps its row into testing');
+            // Edited and saved, the type's own list still carries them.
+            const edited = JSON.parse(JSON.stringify(view));
+            edited.types.backlog.story.find((a) => a.label === 'Finish').label = 'Wrap up';
+            const saved = wmodel.withoutTypeActions(edited, stored, TYPES);
+            assert.ok(saved.types.backlog.story.some((a) => a.label === 'Send to review'), JSON.stringify(saved.types.backlog.story));
+            // At run time it is still not offered while review is gone …
+            wfMod.setWorkflow(saved);
+            assert.ok(!wfMod.movesFor('backlog', 'story', 'in-progress').some((m) => m.to === 'review'));
+            // … and it is again once the status is used again.
+            schema.setSchema({ ...LEAKY, types: { ...LEAKY.types, backlog: { ...LEAKY.types.backlog, story: { fields: [], hidden: [], statuses: [] } } } });
+            assert.ok(wfMod.movesFor('backlog', 'story', 'in-progress').some((m) => m.label === 'Send to review' && m.to === 'review'));
+        } finally { schema.setSchema(null); wfMod.setWorkflow(null); }
+    });
+
+    await t('a status label is its type\'s: one type\'s relabel never shows on another type\'s records', () => {
+        schema.setSchema(LEAKY);
+        try {
+            // The backlog: a Story's Ready is not an Epic's, a Project's Idea is nobody else's.
+            assert.equal(backlogData.humanizeItemStatus('refined', 'story'), 'Ready');
+            assert.equal(backlogData.humanizeItemStatus('refined', 'epic'), 'Refined');
+            assert.equal(backlogData.humanizeItemStatus('draft', 'project'), 'Idea');
+            assert.equal(backlogData.humanizeItemStatus('draft', 'story'), 'Draft');
+            assert.equal(backlogData.humanizeItemStatus('draft'), 'Draft', 'without a type, the seed\'s word');
+            assert.equal(schema.statusLabelIn('backlog', 'draft'), 'Draft');
+            // The buttons name a relabelled rung by its label; an untouched one keeps its words.
+            assert.deepEqual(backlogData.stageActions({ type: 'story', status: 'draft' })[0], ['Move to Ready', 'refined']);
+            assert.deepEqual(backlogData.stageActions({ type: 'epic', status: 'draft' })[0], ['Mark refined', 'refined']);
+            assert.ok(backlogData.stageActions({ type: 'story', status: 'in-progress' }).some(([l, to]) => l === 'Back to Ready' && to === 'refined'));
+            // The bugs: a Chore's New is not a Bug's Open.
+            assert.equal(ticketData.humanizeStatus('open', 'task'), 'New');
+            assert.equal(ticketData.humanizeStatus('open', 'bug'), 'Open');
+            assert.equal(ticketData.humanizeStatus('open'), 'Open');
+            assert.deepEqual(ticketData.STAGES, ['Open', 'Investigation', 'Testing', 'Closed']);
+            // A comment's status tag, as the record's type calls each status.
+            assert.match(bugStatusTag('status: open -> investigation', 'task'), /New → Doing/);
+            assert.match(bugStatusTag('status: open -> investigation', 'bug'), /Open → Investigation/);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('a Story\'s page reads its own labels; an Epic\'s keeps the seed\'s', async () => {
+        schema.setSchema(LEAKY);
+        const m = await mountItemPage({ ...dueRecord(), type: 'story', status: 'refined', ladder: ['draft', 'refined', 'in-progress', 'done'] });
+        try {
+            assert.deepEqual([...m.host.querySelectorAll('.td-stage__label')].map((x) => x.textContent), ['Draft', 'Ready', 'In progress', 'Done']);
+        } finally { m.done(); }
+        const e = await mountItemPage({ ...dueRecord(), type: 'epic', status: 'refined', ladder: ['draft', 'refined', 'in-progress', 'done'] });
+        try {
+            assert.deepEqual([...e.host.querySelectorAll('.td-stage__label')].map((x) => x.textContent), ['Draft', 'Refined', 'In progress', 'Done']);
+        } finally { e.done(); schema.setSchema(null); }
+    });
+
+    await t('a bug type\'s chevrons are text: a label from project.json is never markup', async () => {
+        schema.setSchema({ types: { bugs: { task: { fields: [], hidden: [], statuses: [], overrides: { investigation: { label: '<img src=x>R&D' } } } } }, warnings: [] });
+        const m = await mountTicketPage(bug42({ type: 'task', status: 'investigation', stage: 1 }));
+        try {
+            assert.equal(m.host.querySelector('.td-stages img, [data-slot="stages"] img'), null, 'the label was drawn as markup');
+            assert.ok([...m.host.querySelectorAll('.td-stage__label')].some((x) => x.textContent === '<img src=x>R&D'));
+        } finally { m.done(); schema.setSchema(null); }
+    });
+
+    await t('a configured move or action into a status the type took off is not offered; one out of it is', () => {
+        schema.setSchema(LEAKY);
+        wfMod.setWorkflow({ bugs: { moves: [
+            { from: 'investigation', label: 'Hand to testing', to: 'testing' },
+            { from: 'investigation', label: 'Close', to: 'closed' },
+            { from: 'testing', label: 'Close', to: 'closed' },
+        ] } });
+        try {
+            assert.deepEqual(wfMod.movesFor('bugs', 'task', 'investigation').map((m) => m.to), ['closed']);
+            assert.deepEqual(wfMod.movesFor('bugs', 'bug', 'investigation').map((m) => m.to), ['testing', 'closed'], 'a bug keeps the table');
+            assert.deepEqual(wfMod.movesFor('bugs', 'task', 'testing').map((m) => m.to), ['closed'], 'a chore left in testing can leave');
+            // A type's own action list: Send to review is kept, and not offered.
+            wfMod.setWorkflow({ types: { backlog: { story: [
+                { id: 'review', label: 'Send to review', when: ['in-progress'], flow: wfMod.transitionFlow({ to: 'review' }) },
+                { id: 'done', label: 'Mark done', when: ['in-progress'], flow: wfMod.transitionFlow({ to: 'done' }) },
+            ] } } });
+            const offered = wfMod.movesFor('backlog', 'story', 'in-progress');
+            assert.ok(offered.some((m) => m.to === 'done') && !offered.some((m) => m.to === 'review'), JSON.stringify(offered));
+            // A backlog type's own move table the same way.
+            wfMod.setWorkflow({ backlog: { story: { moves: [{ from: 'in-progress', label: 'Review', to: 'review' }, { from: 'in-progress', label: 'Done', to: 'done' }] } } });
+            assert.deepEqual(wfMod.movesFor('backlog', 'story', 'in-progress').map((m) => m.to), ['done']);
+        } finally { wfMod.setWorkflow(null); schema.setSchema(null); }
+        // Unconfigured, the table is taken as written.
+        wfMod.setWorkflow({ bugs: { moves: [{ from: 'investigation', label: 'Hand to testing', to: 'testing' }] } });
+        try {
+            assert.deepEqual(wfMod.movesFor('bugs', 'task', 'investigation').map((m) => m.to), ['testing']);
+        } finally { wfMod.setWorkflow(null); }
+    });
+
+    await t('Settings › Workflow finds no problem in an action or a flow naming a status the type took off; the pickers do not offer it', async () => {
+        const { actionProblems } = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow_page.js')).href);
+        const toReview = { nodes: [{ id: 'start', type: 'start', config: {} }, { id: 's', type: 'set-status', config: { status: 'review' } }],
+            connections: [{ source: 'start', target: 's', sourcePort: 'out', targetPort: 'in' }] };
+        schema.setSchema(LEAKY);
+        try {
+            assert.deepEqual(actionProblems(wfMod, { store: 'backlog', type: 'story' }, { label: 'Approve', when: ['review'] },
+                { id: 'approve', label: 'Approve', flow: toReview }), [], 'kept as written, only hidden');
+            assert.deepEqual(actionProblems(wfMod, { store: 'bugs', type: 'task' }, { label: 'Test it', when: ['testing'] }, null), []);
+            assert.deepEqual(wfMod.checkFlow(toReview, 'backlog', ['story']).filter((f) => f.code === 'unknown_status'), []);
+            // A word no type ever walked is still a problem.
+            assert.deepEqual(actionProblems(wfMod, { store: 'backlog', type: 'story' }, { label: 'X', when: ['reveiw'] }, null),
+                ['It is offered in “reveiw”, which is not a status of a story.']);
+            // What the editor offers is what the type walks.
+            assert.ok(!wfMod.statusesOf('backlog', 'story').includes('review'));
+            assert.deepEqual(wfMod.knownStatusesOf('backlog', 'story'), ['draft', 'refined', 'in-progress', 'done', 'dropped', 'review']);
+            assert.ok(wfMod.knownStatusesOf('bugs').includes('testing'), 'any bug: a bug still walks testing');
+            const statusStep = wfMod.stepTypes('backlog', ['story']).find((x) => x.type_id === 'set-status');
+            assert.deepEqual(statusStep.config_schema.properties.status.enum, ['draft', 'refined', 'in-progress', 'done', 'dropped'],
+                'the status picker offers what a story walks');
+        } finally { schema.setSchema(null); }
+        schema.setSchema(null);
+        assert.deepEqual(wfMod.knownStatusesOf('backlog', 'story'), wfMod.statusesOf('backlog', 'story'), 'unconfigured: the same list');
+    });
+
+    await t('a status the type took off still counts as it did, and a retype maps it by that', () => {
+        const life = [{ name: 'asked', label: 'Asked', category: 'active', role: 'start' },
+            { name: 'answered', label: 'Answered', category: 'finished', role: 'done' }];
+        schema.setSchema({ types: { backlog: {
+            task: { fields: [], hidden: [], statuses: [], overrides: { dropped: { removed: true } } },
+            question: { custom: true, label: 'Question', statuses: life },
+        } }, warnings: [] });
+        try {
+            assert.deepEqual(schema.typeInfo('backlog', 'task').removed, ['dropped']);
+            assert.equal(schema.isFinished('backlog', 'task', 'dropped'), true, 'a dropped task is still finished');
+            assert.deepEqual(schema.mapStatus('backlog', 'task', 'dropped', 'backlog', 'question'), { status: 'answered', how: 'category' },
+                'a dropped task retyped is not reopened');
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('a finished status is never clamped down the built-in order to an active rung', () => {
+        schema.setSchema({ types: { backlog: {
+            task: { fields: [], hidden: [], statuses: [], overrides: { done: { removed: true } } },
+            decision: { custom: true, label: 'Decision', statuses: [
+                { name: 'draft', label: 'Draft', category: 'active', role: 'start' },
+                { name: 'in-progress', label: 'In progress', category: 'active', role: 'work' },
+                { name: 'decided', label: 'Decided', category: 'finished' }] },
+        } }, warnings: [] });
+        try {
+            assert.deepEqual(schema.mapStatus('backlog', 'story', 'done', 'backlog', 'task'), { status: 'dropped', how: 'category' },
+                'a done story retyped to a task without done stays finished');
+            assert.deepEqual(schema.mapStatus('backlog', 'story', 'done', 'backlog', 'decision'), { status: 'decided', how: 'category' },
+                'a done story retyped to a decision is decided, not in progress');
+            assert.deepEqual(schema.mapStatus('backlog', 'story', 'review', 'backlog', 'decision'), { status: 'in-progress', how: 'order' },
+                'an active status still clamps down the order');
+            assert.equal(schema.statusNeedsChoice('backlog', 'story', 'done', 'backlog', 'task'), false);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('with every child type retired, Add child files nothing rather than some other kind', async () => {
+        schema.setSchema({ types: { backlog: { task: { retired: true, fields: [], hidden: [], statuses: [] } } }, warnings: [] });
+        const kid = { id: 9, type: 'task', title: 'kid', status: 'draft' };
+        const m = await mountItemPage({ ...dueRecord(), type: 'story', status: 'draft', ladder: ['draft', 'refined', 'in-progress', 'review', 'done'], children: 1, childItems: [kid] });
+        try {
+            assert.deepEqual(backlogData.childTypesFor('story'), []);
+            assert.equal(m.host.querySelector('[data-slot="childrenbox"]').hidden, false, 'its children are still listed');
+            assert.equal(m.host.querySelector('[data-a="addchild"]').disabled, true, 'New is offered with no type to file');
+        } finally { m.done(); schema.setSchema(null); }
+    });
+
+    await t('search shows a relabelled built-in type and status by their labels, an untouched one by its name', () => {
+        const hit = { store: 'bugs', type: 'task', typeLabel: 'Maintenance', status: 'investigation', statusLabel: 'Doing' };
+        assert.equal(palette.hitType(hit), 'task');
+        assert.equal(palette.hitStatus(hit), 'investigation');
+        assert.equal(palette.hitType({ ...hit, typeRelabelled: true }), 'Maintenance');
+        assert.equal(palette.hitStatus({ ...hit, statusRelabelled: true }), 'Doing');
+    });
+}
+
+/* ── the pages follow the type a record has (review fixes, ui-pages) ────
+ *
+ * A flow with no `types` is checked against every type of its store, as the
+ * bridge checks it; a move whose flow branches to another finished status asks
+ * again for a resolution that status allows; a retype redraws the moves; an
+ * unknown bug type survives a save; a new bug does not start as a retired Bug;
+ * a type with no `ready` status is never "Not refined yet"; and the Duplicate
+ * button says where its flow ends. */
+
+console.log('\nThe pages follow the type a record has');
+{
+    const schema = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const wf = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow.js')).href);
+    const wfPage = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow_page.js')).href);
+    const bugData = await import(pathToFileURL(join(UI, 'ticketdesk', 'data.js')).href);
+    const inst = await import(pathToFileURL(join(UI, 'ticketdesk', 'instance.js')).href);
+    const pagesMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'pages.js')).href);
+    const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
+    const plain = (extra = {}) => ({ fields: [], hidden: [], statuses: [], ...extra });
+    const graphOf = (nodes, edges) => ({
+        nodes: [{ id: 'start', type: 'start', label: 'Start', config: {} }, ...nodes],
+        connections: edges.map(([source, target, port = 'out']) => ({ source, sourcePort: port, target, targetPort: 'in' })),
+    });
+
+    await t('a flow with no types is offered and checked against every type of its store, the tracker-only level too', () => {
+        schema.setSchema({ types: { backlog: {
+            epic: plain({ hidden: ['points'] }), story: plain({ hidden: ['points'] }), task: plain({ hidden: ['points'] }),
+        } }, warnings: [] });
+        try {
+            const src = { wf, stores: [{ store: 'backlog', types: ['epic', 'story', 'task'] }] };
+            const f = { id: 'est', store: 'backlog', flow: graphOf([{ id: 'p', type: 'set-field', config: { field: 'points', value: '3' } }], [['start', 'p']]) };
+            const types = wfPage.flowCheckTypes(src, f);
+            assert.deepEqual(types, ['epic', 'story', 'task', 'project'], 'the listed types first, then what only the table has');
+            assert.deepEqual(wf.checkFlow(f.flow, 'backlog', types, { actions: true }).filter((x) => x.code === 'unknown_field'), [],
+                'a project still has points, so the bridge accepts the step');
+            // The step catalogue offers it, as the bridge would run it; against
+            // the listed types alone, which all hide it, it was not offered.
+            const fieldsOf = (list) => list.find((x) => x.type_id === 'set-field').config_schema.properties.field.enum;
+            assert.ok(fieldsOf(wf.stepTypes('backlog', types)).includes('points'));
+            assert.ok(!fieldsOf(wf.stepTypes('backlog', ['epic', 'story', 'task'])).includes('points'));
+            assert.deepEqual(wfPage.flowCheckTypes(src, { ...f, types: ['story'] }), ['story'], 'a flow that names its types keeps them');
+            assert.deepEqual(wfPage.flowCheckTypes(src, { ...f, store: wf.ANY_STORE }), []);
+        } finally { schema.setSchema(null); }
+        // Unconfigured: the step choices are what they were, in the same order.
+        const src = { wf, stores: [{ store: 'backlog', types: ['epic', 'story', 'task'] }] };
+        const types = wfPage.flowCheckTypes(src, { store: 'backlog' });
+        const pick = (list) => list.find((s) => s.type_id === 'set-status').config_schema.properties.status.enum;
+        assert.deepEqual(pick(wf.stepTypes('backlog', types)), pick(wf.stepTypes('backlog', ['epic', 'story', 'task'])));
+    });
+
+    await t('a move whose flow ends in another finished status asks again for a resolution that status allows', async () => {
+        schema.setSchema({ types: { backlog: { question: { custom: true, label: 'Question', plural: 'Questions', parents: [], fields: [], hidden: [],
+            statuses: [
+                { name: 'open', label: 'Open', category: 'active', role: 'start' },
+                { name: 'answered', label: 'Answered', category: 'finished', role: 'done', resolutions: ['works-as-designed', 'not-a-bug'] },
+                { name: 'rejected', label: 'Rejected', category: 'finished', resolutions: ['wont-fix'] },
+            ] } } }, warnings: [] });
+        try {
+            const graph = graphOf([{ id: 'r', type: 'set-status', config: { status: 'rejected' } }], [['start', 'r']]);
+            const offered = [], asked = [];
+            const patch = await wf.planMove({
+                store: 'backlog', record: { type: 'question', status: 'open' },
+                move: { to: 'answered', label: 'Answer', message: true, flow: graph },
+                askMessage: async (_p, offer, where) => { offered.push([offer, where.to]); return { comment: 'why', resolution: 'not-a-bug' }; },
+                ask: async (form) => { asked.push(form.fields[0].options.map((o) => o.value)); return { resolution: 'wont-fix' }; },
+            });
+            assert.deepEqual(offered.map(([, to]) => to), ['answered'], 'the message asked where the move was planned to go');
+            assert.deepEqual(asked, [['wont-fix']], 'asked again, with what rejected allows');
+            assert.equal(patch.status, 'rejected');
+            assert.equal(patch.resolution, 'wont-fix');
+            // A word the status the flow ended in allows is kept, with no second question.
+            const again = [];
+            const same = await wf.planMove({
+                store: 'backlog', record: { type: 'question', status: 'open' },
+                move: { to: 'answered', message: true, flow: graphOf([{ id: 'a', type: 'set-status', config: { status: 'answered' } }], [['start', 'a']]) },
+                askMessage: async () => ({ comment: 'ok', resolution: 'not-a-bug' }),
+                ask: async (form) => { again.push(form); return null; },
+            });
+            assert.equal(again.length, 0);
+            assert.equal(same.resolution, 'not-a-bug');
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('the claim is named by the status it goes to: relabelled, or moved by role', () => {
+        const bt = moves;
+        schema.setSchema(null);
+        assert.deepEqual(bt.bugMoves('open', 'bug')[0], ['Start investigation', 'investigation'], 'unconfigured: as always');
+        schema.setSchema({ types: { bugs: { task: plain({ overrides: { investigation: { label: 'Doing' } } }) } }, warnings: [] });
+        try {
+            assert.deepEqual(bt.bugMoves('open', 'task')[0], ['Start doing', 'investigation']);
+            assert.deepEqual(bt.bugMoves('open', 'bug')[0], ['Start investigation', 'investigation'], 'the other types keep theirs');
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('a retype on the bug page redraws the chevrons and the moves at once', async () => {
+        schema.setSchema({ types: { bugs: { task: plain({ overrides: { testing: { removed: true }, investigation: { label: 'Doing' } } }) } }, warnings: [] });
+        const m = await mountTicketPage(bug42({ status: 'open', stage: 0 }));
+        try {
+            const labels = () => [...m.host.querySelectorAll('[data-wf]')].map((b) => b.textContent.trim());
+            assert.equal(m.host.querySelectorAll('.td-stage').length, 4);
+            assert.deepEqual(labels(), ['Start investigation', 'Close']);
+            const sel = m.host.querySelector('[data-f="type"]');
+            sel.value = 'Chore';
+            sel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+            await settle();
+            assert.equal(m.host.querySelectorAll('.td-stage').length, 3, 'still the Bug\'s four chevrons');
+            assert.deepEqual(labels(), ['Start doing', 'Close'], 'still the Bug\'s moves');
+        } finally { document.querySelector('.twm-managed-window form [data-action="cancel"]')?.click(); m.done(); schema.setSchema(null); }
+    });
+
+    await t('a bug of a type this clone does not know keeps it through an ordinary save', async () => {
+        schema.setSchema(null);
+        assert.equal(bugData.unknownBugType('gizmo'), 'gizmo');
+        assert.equal(bugData.unknownBugType('task'), '');
+        assert.ok(bugData.bugTypeLabels('CHORE', 'gizmo').includes('gizmo'));
+        assert.deepEqual(bugData.bugTypeLabels('CHORE', 'task'), bugData.bugTypeLabels('CHORE'), 'a known type: as before');
+        const m = await mountTicketPage(bug42({ type: 'gizmo', status: 'investigation', stage: 1 }));
+        try {
+            const sel = m.host.querySelector('[data-f="type"]');
+            assert.equal(sel.value, 'gizmo', 'the mask shows it as a Chore');
+            const title = m.host.querySelector('[data-f="summary"]');
+            title.value = 'renamed';
+            title.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+            m.host.querySelector('[data-a="save"]').click();
+            await settle();
+            const saved = m.posts.find((p) => /\/api\/bugs\/42$/.test(p.path));
+            assert.ok(saved, 'nothing saved');
+            assert.equal(saved.body.type, 'gizmo', 'rewritten to a task');
+        } finally { m.done(); }
+    });
+
+    await t('a new bug starts as the first type that may be filed when Bug is retired', () => {
+        schema.setSchema(null);
+        assert.equal(pagesMod.newBugType(), 'bug', 'unconfigured: a Bug');
+        schema.setSchema({ types: { bugs: { bug: plain({ retired: true }) } }, warnings: [] });
+        try {
+            assert.equal(pagesMod.newBugType(), 'regression');
+            const host = document.createElement('div');
+            document.body.appendChild(host);
+            const page = createTicketDeskContent({ eventBus: null }).ticket(host, { mode: 'new' }, {});
+            try {
+                const sel = host.querySelector('[data-f="type"]');
+                assert.equal(sel.value, 'Regression');
+                assert.ok(![...sel.options].some((o) => o.value === 'Bug'), 'the retired Bug is offered to a new bug');
+            } finally { page.destroy?.(); host.remove(); }
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('an auto-saved retype moves the item page\'s moves to the new type', async () => {
+        const record = { ...dueRecord(), type: 'task', status: 'in-progress', ladder: ['draft', 'in-progress', 'done'] };
+        inst.CONFIG.saving = { autosave: 'debounce', autosaveSeconds: 1 };
+        const m = await mountItemPage(record);
+        try {
+            const targets = () => [...m.host.querySelectorAll('[data-wf]')].map((b) => b.dataset.wf);
+            assert.ok(!targets().includes('review'), 'a task is never sent to review');
+            const sel = m.host.querySelector('[data-f="type"]');
+            sel.value = 'story';
+            sel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+            await settle();
+            document.querySelector('.twm-managed-window form button[type="submit"]')?.click();
+            await settle();
+            // The bridge answers as the story it now is (a fresh record, as over the wire).
+            const inner = globalThis.fetch;
+            put('fetch', async (url, opts) => {
+                if (opts?.method === 'POST' && /\/api\/backlog\/4$/.test(pageUrl(url))) {
+                    m.posts.push(JSON.parse(opts.body));
+                    return { ok: true, json: async () => ({ ok: true, item: { ...record, type: 'story', status: 'in-progress', ladder: ['draft', 'refined', 'in-progress', 'review', 'done'] } }) };
+                }
+                return inner(url, opts);
+            });
+            await waitMs(1400);
+            assert.ok(m.posts.length >= 1, 'no auto-save');
+            assert.equal(m.posts.at(-1).type, 'story');
+            assert.ok(targets().includes('review'), `still the task's moves: ${targets()}`);
+            assert.equal(m.posts.at(-1).parent, 1, 'the parent the form drew is kept');
+        } finally { inst.CONFIG.saving = null; document.querySelector('.twm-managed-window form [data-action="cancel"]')?.click(); m.done(); }
+    });
+
+    await t('a type with no ready status is never "Not refined yet", and Duplicate says where it ends', async () => {
+        schema.setSchema({ types: { backlog: {
+            question: { custom: true, label: 'Question', plural: 'Questions', parents: [], fields: [], hidden: [], statuses: [
+                { name: 'open', label: 'Open', category: 'active', role: 'start' },
+                // No `dropped`: a duplicate is put down in its done status.
+                { name: 'answered', label: 'Answered', category: 'finished', role: 'done' }] },
+        } }, warnings: [] });
+        try {
+            const q = await mountItemPage({ ...dueRecord(), type: 'question', status: 'open', ladder: ['open', 'answered'], parent: 0 });
+            try {
+                const panel = q.host.querySelector('[data-slot="refinement"]').textContent;
+                assert.doesNotMatch(panel, /Not refined yet/);
+                assert.match(panel, /A question is never refined/);
+                const dup = q.host.querySelector('[data-wfa="duplicate"]');
+                assert.ok(dup, 'no Duplicate button');
+                assert.match(dup.textContent.trim(), /Mark as duplicate and close$/, 'it says drop, and ends in answered');
+                assert.match(dup.title, /close this one/);
+            } finally { q.done(); }
+            const s = await mountItemPage({ ...dueRecord(), type: 'story', status: 'draft', ladder: ['draft', 'refined', 'in-progress', 'review', 'done'] });
+            try {
+                assert.match(s.host.querySelector('[data-slot="refinement"]').textContent, /Not refined yet/, 'a story still is');
+                assert.match(s.host.querySelector('[data-wfa="duplicate"]')?.textContent.trim() || '', /Mark as duplicate and drop$/, 'a story drops, as always');
+            } finally { s.done(); }
+        } finally { schema.setSchema(null); }
+    });
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

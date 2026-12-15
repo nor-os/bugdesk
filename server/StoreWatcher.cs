@@ -61,11 +61,11 @@ sealed class StoreWatcher : IDisposable
         // Every record file, whatever its prefix: a project's numbering may name
         // new records differently from old ones (Numbering.cs), and both are records.
         Watch(bugsDir, "*-*.md");
-        // One watcher per prefix, and the list has to be the SAME one the store
-        // knows about — PROJ-*.md was missing, so a project record created or
-        // changed outside BugDesk never reached an open browser at all, while
-        // every other type did. Driven off BacklogItem.Prefixes now, so a fifth
-        // type cannot be half-added.
+        // Every prefix, not one watcher per type: there used to be one per
+        // prefix, and PROJ-*.md was missing from that list, so a project record
+        // created or changed outside BugDesk never reached an open browser at
+        // all. Matching every record file means a type the record-type table
+        // gains (RecordTypes.cs), or a prefix it renames, cannot be half-added.
         Watch(backlogDir, "*-*.md");
         // The collaborator roster is committed too, so it arrives on a pull like
         // any record does.

@@ -7,10 +7,10 @@
  * throwaway layouts —
  *   off     the setting unset: the header means nothing.
  *   on      the setting on, listening on 127.0.0.1: the header names the user.
- *   open    the setting on, listening on a Unix socket — not loopback by
- *           BugDesk's reckoning, and unlike 0.0.0.0 not reachable from the
- *           LAN while the test runs: the header is NOT honoured, and the log
- *           says so once.
+ *   open    the setting on, listening on a Unix socket (a named pipe on
+ *           Windows) — not loopback by BugDesk's reckoning, and unlike 0.0.0.0
+ *           not reachable from the LAN while the test runs: the header is NOT
+ *           honoured, and the log says so once.
  *   nameless the setting on, loopback, nobody in projects.toml [user], and a
  *           tracker: a header user must not become the process user.
  * The process user is alice in the first three (projects.toml [user]).
@@ -28,6 +28,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const TMP = mkdtempSync(join(tmpdir(), 'bugdesk-identity-'));
 const HEADER = 'X-AIDesk-User';
+const WINDOWS = process.platform === 'win32';
 
 let pass = 0, fail = 0;
 const t = async (name, fn) => {
@@ -81,10 +82,16 @@ async function start(name, { trusted, unix = false, user = 'alice', tracker = fa
         ...(tracker ? ['[tracker]', `path = '${join(dir, 'tracker')}'`, ''] : []),
         '[projects.demo]', `bugs = '${join(project, 'bugs')}'`, `backlog = '${join(project, 'backlog')}'`, `config = '${config}'`, '',
     ].join('\n'));
-    const socket = join(dir, 'bugdesk.sock');
+    // Windows has no Unix socket Node can reach (`socketPath` is a named pipe
+    // there, and Kestrel reads `http://unix:C:\…` as host `unix` on port 80 of
+    // every interface), so there the same listen is a named pipe: Kestrel's
+    // `pipe:` URL, just as unreachable from the LAN and just as far from loopback.
+    const pipe = `bugdesk-identity-${process.pid}-${name}`;
+    const socket = WINDOWS ? `\\\\.\\pipe\\${pipe}` : join(dir, 'bugdesk.sock');
+    const listen = WINDOWS ? `http://pipe:/${pipe}` : `http://unix:${socket}`;
     const port = unix ? 0 : await freePort();
     const env = { ...process.env, BUGDESK_PROJECTS: toml, BUGDESK_STATE: join(dir, 'state'),
-                  ASPNETCORE_URLS: unix ? `http://unix:${socket}` : `http://127.0.0.1:${port}`, BUGDESK_TRACKER_HOME: join(dir, 'trackers') };
+                  ASPNETCORE_URLS: unix ? listen : `http://127.0.0.1:${port}`, BUGDESK_TRACKER_HOME: join(dir, 'trackers') };
     for (const k of Object.keys(env)) if (k.startsWith('BUGDESK_') && !['BUGDESK_PROJECTS', 'BUGDESK_STATE', 'BUGDESK_TRACKER_HOME'].includes(k)) delete env[k];
     if (trusted) env.BUGDESK_TRUSTED_USER_HEADER = trusted;
     const proc = spawn('dotnet', [dll], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -267,7 +274,11 @@ try {
         s.proc.kill('SIGTERM');
         await new Promise((r) => { s.proc.once('exit', r); setTimeout(r, 3000); });
     }
-    rmSync(TMP, { recursive: true, force: true });
+    // Windows may still hold a file of a server that has just exited. A folder
+    // left in the temp directory is not a failure, and must never hide one:
+    // an error thrown here would replace the one that ended the run.
+    try { rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+    catch (err) { console.warn(`(left ${TMP}: ${err.code || err.message})`); }
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

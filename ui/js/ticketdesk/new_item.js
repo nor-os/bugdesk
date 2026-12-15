@@ -6,7 +6,9 @@
  *     Bug · Regression · Chore          →  bugs/BUG-NNNN.md
  *     [Project ·] Epic · Story · Task   →  backlog/{PROJ,EPIC,STORY,TASK}-NNNN.md
  *
- * Project appears in TRACKER mode only — see ./backlog_data.js's TYPES.
+ * Project appears in TRACKER mode only — see ./backlog_data.js's TYPES. A type
+ * of the project's own (Settings › Record types) is offered beside the built-in
+ * ones of its store, with the fields its settings give it (STORY-0068).
  *
  * Picking the type picks the store, and the form follows it: a bug is asked for
  * a severity, a story for a parent and an estimate, an epic for the phase its
@@ -31,12 +33,12 @@ import { attachTagInput } from './tag_input.js';
 import { attachSelect, setRowVisible } from './select_field.js';
 import { attachParentPicker } from './item_picker.js';
 import { mountCustomFields } from './custom_fields.js';
-import { isHidden } from './schema.js';
+import { isCustomType, isHidden, offeredTypes, recordTypes, typeInfo } from './schema.js';
 import {
     HUMAN_AUTHOR, TICKETS, assigneeChoices, createBug, loadData, rememberAssignee,
 } from './data.js';
 import {
-    ITEMS, PHASES, TRACKER, TYPES, TYPE_ICON, TYPE_LABEL,
+    ITEMS, PHASES, TRACKER,
     createItem, itemRef, loadBacklog, parentTypesFor,
 } from './backlog_data.js';
 
@@ -48,54 +50,66 @@ const icon = (name) => `<span class="material-symbols-outlined">${name}</span>`;
  *
  * "Chore" is a bug whose stored type is `task` — see the note in ./data.js on
  * why the display name differs. It sits in the bug group because that is where
- * the record lives.
+ * the record lives, and its kind is `chore`: a bug type whose name the backlog
+ * also uses goes by its label, so one kind id never names two types. Should
+ * that label be a type name too (a backlog type of the project's own called
+ * `chore`), the kind is `bugs:<name>` instead. The schema refuses a type of
+ * the project's own that takes a name the other store has, so only a built-in
+ * name (`task`) is ever in both stores.
  */
-const BACKLOG_KIND = (type) => ({
-    id: type, label: TYPE_LABEL[type], store: 'backlog', value: type, icon: TYPE_ICON[type],
-});
+const kindOf = (store, t) => {
+    let id = t.name;
+    if (store === 'bugs' && typeInfo('backlog', t.name)) {
+        id = String(t.label || '').toLowerCase();
+        if (!id || typeInfo('backlog', id) || typeInfo('bugs', id)) id = `bugs:${t.name}`;
+    }
+    return { id, label: t.label, store, value: t.name, icon: t.icon };
+};
 
-export const KINDS = [
-    // Only what this project has: a project listed with only a backlog files no
-    // bugs, and one with only bugs no epics — see storeHas.
-    // NO BUG TYPES IN TRACKER MODE. A tracker has no bug store — it does not
-    // live in a code repo at all — so these three could only ever file into a
-    // directory that does not exist. `project` is the mirror image: the level a
-    // follow-up tracker hangs everything from, and in a plain backlog a menu
-    // entry that could only ever file the wrong thing. The store still READS
-    // every type either way; this is about what is OFFERED.
-    ...(TRACKER ? [BACKLOG_KIND('project')] : [
-        { id: 'bug', label: 'Bug', store: 'bugs', value: 'bug', icon: 'bug_report' },
-        { id: 'regression', label: 'Regression', store: 'bugs', value: 'regression', icon: 'history' },
-        { id: 'chore', label: 'Chore', store: 'bugs', value: 'task', icon: 'build' },
-    ]),
-    BACKLOG_KIND('epic'),
-    BACKLOG_KIND('story'),
-    BACKLOG_KIND('task'),
-].filter((k) => has(k.store === 'bugs' ? 'bugs' : 'backlog'));
-const kindById = (id) => KINDS.find((k) => k.id === id) || KINDS[0];
+/**
+ * The kinds the Type select offers, read from the record-type table when it is
+ * asked (STORY-0068): every type that is not retired — a Question beside a
+ * Story, an Incident beside a Bug — each store's in its order. `KINDS` below
+ * is what it said when the page loaded, which on a page is the same list: a
+ * save that adds or retires a type reloads it. The page itself asks again, so
+ * whatever mounts it sees the table as it is.
+ */
+export function newItemKinds() {
+    return [
+        // The types the record-type table offers here (./schema.js), each store's
+        // in its order. Only what this project has: a project listed with only a
+        // backlog files no bugs, and one with only bugs no epics — see storeHas.
+        // NO BUG TYPES IN TRACKER MODE. A tracker has no bug store — it does not
+        // live in a code repo at all — so they could only ever file into a
+        // directory that does not exist. `project` is the mirror image: the level a
+        // follow-up tracker hangs everything from, and in a plain backlog a menu
+        // entry that could only ever file the wrong thing (the table offers it in
+        // tracker mode only). The store still READS every type either way; this is
+        // about what is OFFERED.
+        ...(TRACKER ? [] : offeredTypes('bugs').map((t) => kindOf('bugs', t))),
+        ...offeredTypes('backlog').map((t) => kindOf('backlog', t)),
+    ].filter((k) => has(k.store === 'bugs' ? 'bugs' : 'backlog'));
+}
+export const KINDS = newItemKinds();
+const kindById = (id) => {
+    const kinds = newItemKinds();
+    return kinds.find((k) => k.id === id) || kinds[0];
+};
 
 /**
  * Which fields each kind actually has — the one table both the form's
  * visibility and the submit's payload read, so a hidden field can never be sent
- * and a sent field can never be invisible.
+ * and a sent field can never be invisible. Built from the record-type table's
+ * `newFields` (./schema.js, where the built-in types say what they are asked
+ * for), for every type either store has — offered here or not — so a type the
+ * table gains has a field map the moment it has an entry. Whether a kind has a
+ * PARENT is derived, not listed: see fieldsFor.
  */
-export const FIELDS_FOR = {
-    bug:        { severity: true },
-    regression: { severity: true },
-    chore:      { severity: true },
-    // A project and an epic carry the milestone label everything below them
-    // inherits. Whether either has a PARENT is derived, not asserted: an epic
-    // has one only in tracker mode, where a project exists to hold it, and
-    // `parentTypesFor` is the single place that says so.
-    project:    { phase: true, due: true },
-    epic:       { phase: true, points: true, due: true, acceptance: true },
-    story:      { points: true, due: true, acceptance: true },
-    // A task does NOT inherit its parent's acceptance criteria — it has its own,
-    // or none — so it is asked for them like anything else. A project is the one
-    // type that is not: it is a container, and what "done" means for it is that
-    // the work inside it is done.
-    task:       { points: true, due: true, acceptance: true },
-};
+const fieldsTable = () => Object.fromEntries(['bugs', 'backlog'].flatMap((store) =>
+    recordTypes(store).map((t) => [kindOf(store, t).id,
+        Object.fromEntries((t.newFields || []).map((f) => [f, true]))])));
+/** The table as the page loaded it; `fieldsFor` reads it afresh. */
+export const FIELDS_FOR = fieldsTable();
 const ADAPTIVE = ['severity', 'parent', 'phase', 'points', 'due', 'acceptance'];
 /** The built-ins a project may hide per type (server/RecordSchema.cs's `Hideable`). */
 const HIDEABLE = ['severity', 'phase', 'points', 'due', 'subsystem', 'labels'];
@@ -113,17 +127,19 @@ const HIDEABLE = ['severity', 'phase', 'points', 'due', 'subsystem', 'labels'];
  *   - a plain backlog offers no project type, so filing an epic there would open
  *     a picker onto a level that cannot exist — the row is absent instead.
  *
- * The test is against TYPES, not against what happens to be in the store: chrome
- * that appears and disappears as records are created is chrome nobody can learn.
+ * The test is against the OFFERED types (./schema.js `offeredTypes`), not
+ * against what happens to be in the store: chrome that appears and disappears
+ * as records are created is chrome nobody can learn.
  * The item page is deliberately more permissive — an EXISTING record shows its
  * Parent control whenever the format allows one, because re-parenting something
  * that was mis-filed has to stay possible in either mode.
  */
 export function fieldsFor(kindId) {
-    const spec = { ...(FIELDS_FOR[kindId] || {}) };
+    const spec = { ...(fieldsTable()[kindId] || {}) };
     const kind = kindById(kindId);
     if (kind.store === 'backlog') {
-        spec.parent = parentTypesFor(kind.value).some((t) => TYPES.includes(t));
+        const offered = offeredTypes('backlog').map((t) => t.name);
+        spec.parent = parentTypesFor(kind.value).some((t) => offered.includes(t));
     }
     return spec;
 }
@@ -206,7 +222,7 @@ export function mountNewItem(host, props, ctx) {
 
     const selects = {};
     selects.kind = attachSelect($('[data-f="kind"]'), {
-        options: KINDS.map((k) => ({ value: k.id, label: k.label, icon: k.icon })),
+        options: newItemKinds().map((k) => ({ value: k.id, label: k.label, icon: k.icon })),
         value: kindId,
         onChange: (v) => { kindId = v; syncFields(); },
     });
@@ -330,7 +346,9 @@ export function mountNewItem(host, props, ctx) {
                     fields,
                 });
                 await loadData();
-                setStatus(`Bug #${bug.id} created.`);
+                // A Bug, a Regression and a Chore say "Bug", as they always
+                // have; a bug type of the project's own says what it is.
+                setStatus(`${isCustomType('bugs', chosen.value) ? chosen.label : 'Bug'} #${bug.id} created.`);
                 open = () => ctx.wm?.navigate?.('ticket',
                     { id: `#${bug.id}`, label: `#${bug.id} — ${bug.title}` }, { ctx, dest: 'origin' });
             } else {
@@ -441,6 +459,6 @@ export function createNewItemContent({ eventBus, kindPrefix } = {}) {
 export function openNewItem(wm, { kind = '', parent = 0, phase = '', ctx = null } = {}) {
     // The default has to be a kind this deployment actually offers: `bug` in
     // tracker mode would open the mask on a type that is not in its own select.
-    const props = { kind: kind || KINDS[0].id, parent, phase, label: 'New item' };
+    const props = { kind: kind || newItemKinds()[0]?.id, parent, phase, label: 'New item' };
     wm?.openInTabFromContext?.(ctx || {}, KIND.newItem, props);
 }

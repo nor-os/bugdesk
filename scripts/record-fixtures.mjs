@@ -110,8 +110,9 @@ export const REF_TOKENS = [
  * Tokens the C# `Refs.Token` pattern MATCHES and `Refs.Parse` still rejects, for
  * a reason the pattern cannot express: an unknown prefix names no store, and a
  * zero id names no record. They are listed rather than derived so that nobody
- * "fixes" the regex to reject them — the rejection belongs in the lookup, where
- * `BacklogItem.Prefixes` is the single source of what a prefix means.
+ * "fixes" the regex to reject them — the rejection belongs in the lookup,
+ * `Numbering.Resolve`, the single answer to what a prefix means (its default
+ * prefixes seeded from `RecordTypes.BacklogPrefixes`).
  */
 export const REF_TOKENS_REJECTED_AFTER_MATCH = ['WIDGET-1', '0', 'STORY-0000'];
 

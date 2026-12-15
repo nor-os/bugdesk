@@ -19,7 +19,11 @@
  * parented — projects for an epic, epics and projects for a story — because
  * that is the answer nine times in ten, and it is still loosened with one click
  * rather than being a hard constraint the user has to fight. The rules
- * themselves live in ./backlog_data.js, next to the store they describe.
+ * themselves live in ./backlog_data.js, next to the store they describe, and
+ * come from the record-type table: a type of the project's own preselects the
+ * `parents` it lists, its first allowed parent first (STORY-0069). A Decision
+ * can still be picked for a task with one click on its chip — the table says
+ * what is usual, the bridge refuses only a missing parent and a cycle.
  *
  * A modal ManagedWindow, like every other dialog in the app: a title bar you can
  * drag it by, a resize border, and the window stack's own z-order — so it opens
@@ -31,9 +35,9 @@ import { ManagedWindow } from '@flexdesk/widgets';
 
 import { esc } from './data.js';
 import {
-    ALL_TYPES, ITEMS, TYPES, TYPE_ICON, TYPE_LABEL,
-    childTypesFor, parentTypesFor, typeLabelOf,
+    ITEMS, childTypesFor, parentTypesFor, typeIconOf, typeLabelOf,
 } from './backlog_data.js';
+import { offeredTypes, recordTypes, typeColorAttrs } from './schema.js';
 import { allRows, findRow, storesAvailable } from './records.js';
 import { formatRef, parseKey, parseRef, refKey, sameRef } from './refs.js';
 import { attachSelect } from './select_field.js';
@@ -41,6 +45,16 @@ import { attachSelect } from './select_field.js';
 const icon = (name) => `<span class="material-symbols-outlined">${name}</span>`;
 
 const STORE_LABEL = { bugs: 'Bugs', backlog: 'Backlog' };
+
+/** A result row's type glyph: the row's icon (./records.js), the bug store's
+ *  red or the backlog type's own class, and — for a type with a colour of its
+ *  own (STORY-0068) — that colour, from the table. A bug row's type is its
+ *  filter code, so its colour is looked up by the record's own type. */
+const typeCell = (row) => {
+    const type = row.store === 'bugs' ? row.record?.rawType || 'bug' : row.type;
+    const own = typeColorAttrs(row.store, type);
+    return `<span class="bd-type bd-type--${esc(row.store === 'bugs' ? 'bug' : row.type)}${own.className}"${own.style}>${icon(row.icon)}</span>`;
+};
 
 let _pickerSeq = 1;
 
@@ -101,7 +115,11 @@ export function openRecordPicker({
      *     and a preselected type with no chip is a dialog showing nothing with
      *     no control that explains why or lets you widen it.
      */
-    const chipTypes = ALL_TYPES.filter((t) => TYPES.includes(t)
+    // Read from the record-type table now, not at load (STORY-0068), as
+    // everything that lists types is — the same answer on a page, whose types
+    // only change across a reload.
+    const offeredNames = offeredTypes('backlog').map((t) => t.name);
+    const chipTypes = recordTypes('backlog').map((t) => t.name).filter((t) => offeredNames.includes(t)
         || types.includes(t)
         || ITEMS.some((i) => i.type === t));
 
@@ -130,7 +148,7 @@ export function openRecordPicker({
             : chipTypes.map((t) => `
                         <button type="button" class="bd-picker__chip${active.has(t) ? ' bd-picker__chip--on' : ''}"
                                 data-type="${t}" aria-pressed="${active.has(t)}">
-                            ${icon(TYPE_ICON[t])}${esc(typeLabelOf(t))}
+                            ${icon(typeIconOf(t))}${esc(typeLabelOf(t))}
                         </button>`).join('');
 
         const overlay = document.createElement('div');
@@ -222,7 +240,7 @@ export function openRecordPicker({
                 if (!v || seen.has(v)) continue;
                 seen.set(v, name === 'type'
                     ? { value: v, label: row.typeLabel || row.type, hint: STORE_LABEL[row.store] || row.store,
-                        icon: row.store === 'bugs' ? 'bug_report' : TYPE_ICON[row.type] }
+                        icon: row.icon }
                     : { value: v, label: v });
             }
             return [{ value: '', label: 'Any' },
@@ -235,7 +253,11 @@ export function openRecordPicker({
             const q = query.trim().toLowerCase();
             return rows().filter((row) => {
                 if (multiStore) { if (!activeStores.has(row.store)) return false; }
-                else if (!active.has(row.type)) return false;
+                // The record already chosen is kept whatever its TYPE, as it is
+                // whatever its status (below): a parent written by hand that the
+                // child's type does not list (STORY-0069 — `parents` is a guide,
+                // never enforced) is still the parent, and must show as one.
+                else if (!active.has(row.type) && !sameRef(row.ref, currentRef)) return false;
                 if (blocked.has(row.key)) return false;
                 for (const name of Object.keys(facets)) {
                     if (facets[name] && facetOf[name](row) !== facets[name]) return false;
@@ -272,7 +294,7 @@ export function openRecordPicker({
                     <li class="bd-picker__row${n === cursor ? ' bd-picker__row--on' : ''}${
                         sameRef(row.ref, currentRef) ? ' bd-picker__row--current' : ''}"
                         role="option" aria-selected="${n === cursor}" data-pick="${row.key}">
-                        <span class="bd-type bd-type--${row.store === 'bugs' ? 'bug' : row.type}">${icon(row.icon)}</span>
+                        ${typeCell(row)}
                         <span class="bd-picker__ref">${esc(row.label)}</span>
                         <span class="bd-picker__title">${esc(row.title)}</span>
                         <span class="bd-picker__meta">${esc(row.meta)}</span>
@@ -457,7 +479,7 @@ export function attachParentPicker(el, { typeOf, value = 0, excludeId = null, on
     const open = async () => {
         const childType = typeOf?.() || 'task';
         const picked = await openItemPicker({
-            title: `Parent for this ${(TYPE_LABEL[childType] || 'item').toLowerCase()}`,
+            title: `Parent for this ${(typeLabelOf(childType) || 'item').toLowerCase()}`,
             types: parentTypesFor(childType),
             current,
             exclude: excludeId?.() || 0,

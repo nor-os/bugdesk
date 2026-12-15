@@ -273,6 +273,35 @@ export function resultTarget(r) {
     return { kind, props };
 }
 
+/**
+ * The glyph a hit wears. Tab kinds stay one per store (`ticket`, `item`), so a
+ * hit of a BUILT-IN type wears its kind's icon, as it always has; a hit of a
+ * type of the project's own (`custom`, said by the bridge with the type's
+ * label and icon from its record-type table, STORY-0068) wears the type's own,
+ * so a Question found here looks like a Question in the tree.
+ */
+export function resultIcon(r) {
+    if (r?.custom && r.typeIcon) return r.typeIcon;
+    const kind = r?.tracker ? 'tracker-item' : r?.store === 'backlog' ? 'item' : 'ticket';
+    return taxonomy.meta(kind)?.icon || 'description';
+}
+
+/**
+ * A hit's status as the palette and the search page show it: the label the
+ * bridge's table gives it (`statusLabel`) for a type of the project's own or a
+ * status of the project's own (`customStatus`) — "Answering" — and otherwise
+ * the raw name every hit has always shown ("in-progress"), so an unconfigured
+ * project reads as before. An older bridge sends no labels: the name. A
+ * built-in status the project relabelled (`statusRelabelled`, STORY-0073 — a
+ * Chore's `investigation` called "Doing") reads by its label too.
+ */
+export const hitStatus = (r) => ((r?.custom || r?.customStatus || r?.statusRelabelled) && r.statusLabel) || r?.status || '';
+
+/** A hit's type as it is shown: the table's label for a type of the project's
+ *  own or a built-in one the project relabelled (`typeRelabelled`, STORY-0073:
+ *  Chore called Maintenance), otherwise the raw name it always showed. */
+export const hitType = (r) => ((r?.custom || r?.typeRelabelled) && r.typeLabel) || r?.type || '';
+
 /** Where a hit matched, as a word. It is WHY the row is in the list, and
  *  without it two results with similar titles are indistinguishable. */
 export const WHERE_LABEL = {
@@ -293,10 +322,8 @@ function _row(r, i, query) {
             </span>
         </div>`;
     }
-    const kind = r.tracker ? 'tracker-item' : r.store === 'backlog' ? 'item' : 'ticket';
-    const icon = taxonomy.meta(kind)?.icon || 'description';
     return `<div class="twm-cmdpal__item" data-idx="${i}" role="option">
-        <span class="material-symbols-outlined twm-cmdpal__icon">${icon}</span>
+        <span class="material-symbols-outlined twm-cmdpal__icon"${(r.custom || r.typeRelabelled) && r.typeLabel ? ` title="${_esc(r.typeLabel)}"` : ''}>${_esc(resultIcon(r))}</span>
         <span class="twm-cmdpal__main">
             <span class="twm-cmdpal__title">
                 <span class="twm-cmdpal__ref">${_esc(r.ref)}</span>${_esc(r.title)}
@@ -306,7 +333,7 @@ function _row(r, i, query) {
                 ${highlight(r.snippet || '', query)}
             </span>
         </span>
-        <span class="twm-cmdpal__meta">${r.tracker ? '<span class="twm-cmdpal__tracker">Tracker</span> ' : ''}${_esc(r.status || '')}${
+        <span class="twm-cmdpal__meta">${r.tracker ? '<span class="twm-cmdpal__tracker">Tracker</span> ' : ''}${_esc(hitStatus(r))}${
             r.assignee ? ` - ${_esc(r.assignee)}` : ''}</span>
     </div>`;
 }

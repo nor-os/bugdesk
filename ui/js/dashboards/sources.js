@@ -74,12 +74,13 @@ const refsOf = (items, type) => items.filter((r) => r.type === type)
     .map((r) => ({ id: Number(r.id), label: `${r.ref} ${r.title || ''}`.trim() }));
 
 /** A backlog-shaped store (the backlog, or the tracker) over one copy's modules. */
-function backlogSpec({ store, bdata, filters, statusCategory, customFilterFields, apiUrl: api, label, listKind, changedEvent,
+function backlogSpec({ store, bdata, filters, statusCategory, roleOf, customFilterFields, apiUrl: api, label, listKind, changedEvent,
     human, itemKind, removeItem }) {
     return {
         store,
         filters,
         statusCategory,
+        roleOf,
         customFilterFields,
         apiUrl: api,
         label,
@@ -90,13 +91,31 @@ function backlogSpec({ store, bdata, filters, statusCategory, customFilterFields
         idOf: (r) => Number(r.id),
         createdOf: (r) => r.created,
         updatedOf: (r) => r.updated,
-        // Burndown scopes (STORY-0037; projects STORY-0038).
+        // Burndown scopes (STORY-0037; projects STORY-0038; any type that holds
+        // others STORY-0069).
         parentOf: (r) => (Number(r?.parent) ? String(Number(r.parent)) : ''),
         phaseOf: (r) => r.phaseLabel || '',
         dueOf: (r) => bdata.dueOf(r),
         pointsOf: (r) => r.points,
-        epics: () => refsOf(bdata.ITEMS, 'epic'),
-        projects: () => refsOf(bdata.ITEMS, 'project'),
+        /** The types a burndown can be scoped to one record of, each with its
+         *  records: `{type, label, seed, records: [{id, label}]}` — an epic and
+         *  a project as always (`seed`), then every type of the project's own
+         *  that holds records (its copy's `scopeTypes`). Saved
+         *  `{kind: 'epic' | 'project'}` bindings are two of these, so they keep
+         *  reading. */
+        scopes: () => bdata.scopeTypes().map((t) => ({ type: t.name, label: t.label, seed: t.seed, records: refsOf(bdata.ITEMS, t.name) })),
+        /** A type's label as this copy's table says it, for a scope's words —
+         *  also for a type no longer offered, which a saved tile may name. */
+        typeLabel: (type) => bdata.scopeLabelOf(type),
+        /** The records a tile's saved scope `{kind: type, id}` picks from:
+         *  every record of the type, offered or not, and the saved record
+         *  itself whatever its type is now (it was retyped) — so the settings
+         *  open on what was saved (tile_editor.js). */
+        scopeRecords: (type, id) => {
+            const list = refsOf(bdata.ITEMS, type);
+            const rec = bdata.ITEMS.find((r) => Number(r.id) === Number(id));
+            return rec && !list.some((e) => e.id === Number(id)) ? [...list, ...refsOf([rec], rec.type)] : list;
+        },
         phases: () => [...new Set([...bdata.PHASES, ...bdata.ITEMS.map((r) => r.phaseLabel).filter(Boolean)])].sort(),
         listKind,
         listProps: (expr, lbl) => ({ expr, label: lbl, flat: true }),
@@ -123,7 +142,9 @@ function backlogSpec({ store, bdata, filters, statusCategory, customFilterFields
             const due = bdata.dueOf(r);
             return {
                 key: String(r.id),
-                icon: bdata.TYPE_ICON[r.type] || 'task',
+                // The type's glyph and label from this copy's table, read now:
+                // a Question wears its own icon and says "Question" (STORY-0068).
+                icon: bdata.typeIconOf(r.type),
                 iconTitle: bdata.typeLabelOf(r.type),
                 lead: r.ref,
                 title: r.title || '',
@@ -135,7 +156,9 @@ function backlogSpec({ store, bdata, filters, statusCategory, customFilterFields
                         tone: state === 'overdue' ? 'danger' : state === 'today' || state === 'soon' ? 'warning' : undefined,
                     },
                     ...(over ? [{ icon: 'warning', tone: 'warning', title: `Due after ${bdata.itemRef(over)} (${bdata.dueOf(over)})` }] : []),
-                    { text: bdata.humanizeItemStatus(r.status), className: `bd-status bd-status--${r.status}` },
+                    // The pill the board draws: a status of the project's own
+                    // wears the look of its role, or of its category.
+                    { text: bdata.humanizeItemStatus(r.status, r.type), className: bdata.statusPillClass(r.type, r.status) },
                 ],
             };
         },
@@ -163,6 +186,7 @@ const SPECS = {
         store: 'bugs',
         filters: bugFilters,
         statusCategory: schema.statusCategory,
+        roleOf: schema.roleOf,
         customFilterFields: schema.customFilterFields,
         apiUrl,
         label: sourceLabel('bugs'),
@@ -181,9 +205,11 @@ const SPECS = {
         scopeClause: (scope) => (scope === 'byme' ? clause('reporter', 'is', data.HUMAN_AUTHOR)
             : scope === 'others' ? { kind: 'group', op: 'AND', children: [
                 clause('assignee', 'is_not_empty'), clause('assignee', 'is_not', data.HUMAN_AUTHOR)] } : null),
-        // Not finished: the statuses this project calls finished are the ones left out.
-        openClause: () => clause('status', 'none_of', [...new Set(data.TICKETS.map((t) => t.rawStatus || '')
-            .filter((st) => schema.statusCategory('bugs', 'bug', st) === 'finished'))]),
+        // Not finished: the statuses this project calls finished — for the type
+        // each bug is — are the ones left out.
+        openClause: () => clause('status', 'none_of', [...new Set(data.TICKETS
+            .filter((t) => schema.statusCategory('bugs', t.rawType || 'bug', t.rawStatus || '') === 'finished')
+            .map((t) => t.rawStatus || ''))]),
         assigneeClause: (who) => (who ? clause('assignee', 'is', who) : clause('assignee', 'is_empty')),
         assigneeOf: (r) => r.assignee || '',
         dueStateOf: () => 'none',
@@ -192,7 +218,9 @@ const SPECS = {
         itemPropsOf: (r) => ({ id: r.id, label: `${r.id} — ${r.summary}` }),
         listRow: (r) => ({
             key: String(r.bugId),
-            icon: 'bug_report',
+            // `bug_report` for every built-in bug type, as always; a bug type of
+            // the project's own wears its own (STORY-0068).
+            icon: schema.recordIcon('bugs', r.rawType || 'bug'),
             iconTitle: data.typeLabelOf(r.type),
             lead: r.id,
             title: r.summary || '',
@@ -205,7 +233,7 @@ const SPECS = {
     },
     backlog: backlogSpec({
         store: 'backlog', bdata: backlogData, filters: backlogFilters,
-        statusCategory: schema.statusCategory, customFilterFields: schema.customFilterFields, apiUrl,
+        statusCategory: schema.statusCategory, roleOf: schema.roleOf, customFilterFields: schema.customFilterFields, apiUrl,
         label: sourceLabel('backlog'), listKind: KIND.list, changedEvent: 'backlog:changed',
         human: data.HUMAN_AUTHOR, itemKind: KIND.item, removeItem: removerFor(() => import('../ticketdesk/delete_item.js')),
     }),
@@ -213,7 +241,7 @@ const SPECS = {
     // filled in by loadTracker().
     tracker: TRACKER_MODE ? backlogSpec({
         store: 'backlog', bdata: backlogData, filters: backlogFilters,
-        statusCategory: schema.statusCategory, customFilterFields: schema.customFilterFields, apiUrl,
+        statusCategory: schema.statusCategory, roleOf: schema.roleOf, customFilterFields: schema.customFilterFields, apiUrl,
         label: 'Tracker', listKind: KIND.list, changedEvent: 'backlog:changed',
         human: data.HUMAN_AUTHOR, itemKind: KIND.item, removeItem: removerFor(() => import('../ticketdesk/delete_item.js')),
     }) : null,
@@ -233,7 +261,7 @@ export function loadTracker() {
         .then(([bdata, filters, tschema, inst, tdata]) => {
             SPECS.tracker = backlogSpec({
                 store: 'backlog', bdata, filters,
-                statusCategory: tschema.statusCategory, customFilterFields: tschema.customFilterFields, apiUrl: inst.apiUrl,
+                statusCategory: tschema.statusCategory, roleOf: tschema.roleOf, customFilterFields: tschema.customFilterFields, apiUrl: inst.apiUrl,
                 label: 'Tracker', listKind: inst.KIND.list, changedEvent: inst.ev('backlog:changed'),
                 human: tdata.HUMAN_AUTHOR, itemKind: inst.KIND.item, removeItem: removerFor(() => trackerModule('delete_item.js')),
             });
@@ -290,6 +318,9 @@ export function getSource(id) {
         savedFilters: () => filters.listFilters(),
         isFinished,
         isFinishedNow: (r) => isFinished(r, spec.statusOf(r)),
+        /** Does `status` put this record DOWN — its type's `dropped` role
+         *  (STORY-0066)? A burndown takes such a record out of its scope. */
+        isDropped: (r, status) => (spec.roleOf ? spec.roleOf(spec.store, spec.typeOf(r), status) === 'dropped' : status === 'dropped'),
         /** Status changes per record id, from History; fetched once until the store changes. */
         history() {
             if (!history.has(id)) {

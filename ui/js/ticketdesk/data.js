@@ -18,7 +18,7 @@
 
 import { getSetting } from '../core/settings.js';
 import { apiUrl, CONFIG } from './instance.js';
-import { isFinished, storeStatuses } from './schema.js';
+import { builtinStatusNames, isFinished, ladderOf, offeredTypes, recordTypes, statusLabelIn, storeStatuses, typeInfo } from './schema.js';
 
 export const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -29,8 +29,9 @@ export function now() {
 }
 
 /* Lifecycle stage chevrons. Index === bug.stage:
-   0 open · 1 investigation · 2 testing · 3 closed. */
-export const STAGES = ['Open', 'Investigation', 'Testing', 'Closed'];
+   0 open · 1 investigation · 2 testing · 3 closed — the bug's ladder in the
+   record-type table (./schema.js). */
+export const STAGES = ladderOf('bugs', 'bug').map((s) => statusLabelIn('bugs', s));
 
 /* The two configured roles — a human (files/triages/tests through this UI)
  * and an agent (investigates, typically via the /bugs skill).
@@ -207,21 +208,21 @@ export const agentFor = (name) =>
 
 /* ── status / type humanisation ─────────────────────────────────── */
 
-const STATUS_LABEL = {
-    'open': 'Open',
-    'investigation': 'Investigation',
-    'testing': 'Testing',
-    'closed': 'Closed',
-};
+const STATUS_LABEL = Object.fromEntries(builtinStatusNames('bugs').map((s) => [s, statusLabelIn('bugs', s)]));
 const STATUS_MACHINE = Object.fromEntries(
     Object.entries(STATUS_LABEL).map(([k, v]) => [v, k]));
 
 // A custom status (Settings › Record types) shows its configured label.
 const customStatusByName = (s) => storeStatuses('bugs').find((x) => x.name === s);
 const customStatusByLabel = (l) => storeStatuses('bugs').find((x) => (x.label || x.name) === l);
-export const humanizeStatus = (s) => STATUS_LABEL[s] || customStatusByName(s)?.label
+// A status's label is its TYPE's (STORY-0073: a Chore may call `investigation`
+// "Doing" while a Bug calls it Investigation), so a caller with the bug in hand
+// passes its type; without one it is the store's — the first type's label.
+const ownLabel = (s, type) => (type ? typeInfo('bugs', type)?.statuses.find((x) => x.name === s)?.label : null);
+export const humanizeStatus = (s, type = null) => ownLabel(s, type) || STATUS_LABEL[s] || customStatusByName(s)?.label
     || String(s || '').replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 export const machineStatus = (label) => STATUS_MACHINE[label] || customStatusByLabel(label)?.name
+    || recordTypes('bugs').flatMap((t) => t.statuses).find((x) => x.label === label)?.name
     || String(label || '').toLowerCase().replace(/\s+/g, '-');
 
 /* A bug's type. The stored value `task` DISPLAYS as "Chore".
@@ -233,15 +234,42 @@ export const machineStatus = (label) => STATUS_MACHINE[label] || customStatusByL
  * BUG-*.md and break anything that had already learned the format, for a
  * cosmetic gain. So `task` stays on disk and "Chore" is what anyone sees.
  *
- * TYPE_MACHINE maps the label back, which is what keeps a round-trip through
- * the mask lossless — without the explicit entry, machineType('Chore') would
- * fall through to the lower-case default and write `chore` to the file. */
-const TYPE_CODE = { bug: 'BUG', regression: 'REG', task: 'CHORE' };
-const TYPE_LABEL = { BUG: 'Bug', REG: 'Regression', CHORE: 'Chore' };
-const TYPE_MACHINE = { Bug: 'bug', Regression: 'regression', Chore: 'task' };
-export const typeCode = (t) => TYPE_CODE[t] || 'CHORE';
-export const typeLabelOf = (code) => TYPE_LABEL[code] || 'Chore';
-export const machineType = (label) => TYPE_MACHINE[label] || String(label || '').toLowerCase();
+ * machineType maps the label back, which is what keeps a round-trip through
+ * the mask lossless — without the table's entry, machineType('Chore') would
+ * fall through to the lower-case default and write `chore` to the file.
+ *
+ * The codes, labels and names all come from the record-type table (./schema.js),
+ * where `task` is labelled Chore and coded CHORE. A type the table does not know
+ * reads as a Chore, as it always has. A type of the project's own (STORY-0067)
+ * goes round as itself: its code is its own (the table keeps codes and labels
+ * unique within the store), and the Type select offers its label even when it
+ * is retired (`bugTypeLabels`) — a select that cannot show the record's value
+ * would save its first option, or the Chore, over it. */
+const CHORE = () => typeInfo('bugs', 'task') || recordTypes('bugs').at(-1);
+export const typeCode = (t) => typeInfo('bugs', t)?.code || CHORE()?.code || 'CHORE';
+export const typeLabelOf = (code) => recordTypes('bugs').find((x) => x.code === code)?.label || CHORE()?.label || 'Chore';
+export const machineType = (label) => recordTypes('bugs').find((x) => x.label === label)?.name
+    || String(label || '').toLowerCase();
+
+/** A bug's raw type when the table does not know it — a hand edit, or a type
+ *  whose definition this clone has not pulled yet — else ''. Lists still read
+ *  it as a Chore (`typeCode`), but the bug MASK shows it by its own name and
+ *  sends it back unchanged (machineType of a label the table does not have is
+ *  the word itself): an ordinary save must never rewrite it to `task`. */
+export const unknownBugType = (raw) => (raw && !typeInfo('bugs', raw) ? String(raw) : '');
+
+/** The labels the bug mask's Type select offers for a record coded `code`:
+ *  every type that may be filed, and the record's own type when it is not one
+ *  of them (it was retired), so an ordinary save never changes it. `raw`, the
+ *  record's raw type, is listed by its own name when the table does not know
+ *  it (`unknownBugType`), for the same reason. */
+export function bugTypeLabels(code, raw = '') {
+    const offered = offeredTypes('bugs').map((x) => x.label);
+    const unknown = unknownBugType(raw);
+    if (unknown) return offered.includes(unknown) ? offered : [...offered, unknown];
+    const own = recordTypes('bugs').find((x) => x.code === code);
+    return own && !offered.includes(own.label) ? [...offered, own.label] : offered;
+}
 
 /* A bug is "closed" only in the closed state. */
 /** Finished with: `closed`, or a custom status whose category is finished. */
@@ -382,7 +410,7 @@ function mapBug(b) {
         pri: b.pri,              // 1..4 from severity (crash/high/medium/low)
         type: typeCode(b.type),  // BUG | REG | TASK
         summary: b.title,
-        status: humanizeStatus(b.status),
+        status: humanizeStatus(b.status, b.type || 'bug'),
         rawStatus: b.status,
         rawType: b.type || 'bug',
         assignee: b.assignee || HUMAN_AUTHOR,

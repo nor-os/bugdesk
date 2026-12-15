@@ -20,7 +20,10 @@
  */
 
 import { HUMAN_AUTHOR, fetchBug, humanizeStatus, patchBug } from './data.js';
-import { customStatus, customStatuses, isFinished } from './schema.js';
+import { lifecycleMoves } from './lifecycle_moves.js';
+import {
+    customStatus, customStatuses, isCustomType, isFinished, roleOf, roleStatus, roleTarget, seededStatus, startStatus, statusesOf,
+} from './schema.js';
 import { movesFor, planMove, resolutionField } from './workflow.js';
 
 /** Moves per status, primary (the usual next step) first: `[label, target]`. */
@@ -38,52 +41,118 @@ export const BUG_TRANSITIONS = {
     closed: [['Reopen', 'open']],
 };
 
-/** How long before a move a comment of yours still counts as its message. */
 /**
  * The moves of one bug, built-in and custom (Settings › Record types).
  *
  * A custom status is not a rung on the chevron ladder: it is somewhere a bug can
  * be PUT — `blocked`, `wontfix` — so every unfinished bug is offered a move into
  * each one, after its built-in moves. A bug IN a custom status is offered the
- * way back (to the status it was configured to sit after, else investigation),
- * Close, and the other custom statuses; one in a finished custom status, the
- * way back and Reopen.
+ * way back (to the status it was configured to sit after, else the type's work
+ * status), Close, and the other custom statuses; one in a finished custom
+ * status, the way back and Reopen.
+ *
+ * Every move goes where the type's ROLES say (STORY-0066). The table above is
+ * written in the built-in words, and each target is read as the part it plays
+ * out of the box (schema.js's `roleTarget`): Start investigation goes to the
+ * type's `work` status, Hand to testing to its `review` one, Close to its
+ * `done`, Reopen and Back to open to its `start`. For a built-in bug type — and
+ * any project that moved no role — those are the words themselves, so the table
+ * reads exactly as it always did. A move that would land where the bug already
+ * is, or on a status an earlier move already offers, is left out, so a custom
+ * status that holds `done` is offered once, as Close.
+ *
+ * A built-in type the project EDITED (STORY-0073) reads the same table through
+ * its own statuses: a move into a built-in status it no longer walks is left
+ * out (a Chore without `testing` is never handed to testing, so its handback
+ * stays at work, as the skills say for a type with no review), and a move into
+ * one it relabelled is named as it calls it ("Back to New" for an `open`
+ * labelled New). A bug that still stands in a removed status is offered its
+ * row, so it can always be moved on.
+ *
+ * A custom status that HOLDS one of those parts is offered the moves of the
+ * built-in status that plays it out of the box: a project that gives `work` to
+ * its own `triage` (and takes it from investigation with an override) gets, at
+ * triage, Hand to testing, Close and Back to open — the claim lands there, so
+ * the handback has to leave from there, or the review status could no longer be
+ * reached. The other custom statuses follow, as from any unfinished bug.
+ *
+ * Whether a bug is past its last move is its CATEGORY, not its role: a
+ * finished status — built-in or custom, holding `done` or not — offers the way
+ * back and Reopen, never a move into another custom status.
+ *
+ * A bug type of the project's own walks none of this: its statuses are its
+ * whole lifecycle, and it moves along them by their order and roles
+ * (./lifecycle_moves.js, STORY-0070) — Close into its `done` status, Reopen
+ * back to its start.
  *
  * @param {string} status  the bug's raw status
- * @param {string} [type]  the bug's raw type (`bug`, `regression`, `task`)
+ * @param {string} [type]  the bug's raw type (`bug`, `regression`, `task`, or one of the project's own)
  * @returns {Array<[label, target]>}
  */
 export function bugMoves(status, type = 'bug') {
+    if (isCustomType('bugs', type)) return lifecycleMoves('bugs', type, status);
     const custom = customStatuses('bugs', type);
     const into = (except) => custom
         .filter((s) => s.name !== except)
         .map((s) => [`Move to ${s.label || s.name}`, s.name]);
-    if (BUG_TRANSITIONS[status]) {
-        return status === 'closed' ? BUG_TRANSITIONS.closed : [...BUG_TRANSITIONS[status], ...into(status)];
-    }
+    // The statuses this type walks: a built-in one the project took off it
+    // (STORY-0073) is somewhere no move goes, so a Chore without `testing` is
+    // never handed to testing and its row simply lacks the move.
+    const walks = new Set(statusesOf('bugs', type).map((x) => x.name));
+    const done = roleStatus('bugs', type, 'done') || 'closed';
+    const start = startStatus('bugs', type) || 'open';
+    const work = roleStatus('bugs', type, 'work') || (walks.has('investigation') ? 'investigation' : start);
+    const finished = isFinished('bugs', type, status);
+    // One move per target, the first that names it; none back to where it is,
+    // and none to a status the type does not walk.
+    const once = (moves) => moves.filter(([, to], i) => to !== status && walks.has(to) && moves.findIndex(([, t]) => t === to) === i);
+    // The table's row for a built-in word, each target read through the roles —
+    // and named as the type calls it, where the project relabelled it.
+    const row = (word) => BUG_TRANSITIONS[word].map(([label, to]) => {
+        const target = roleTarget('bugs', type, to);
+        const name = humanizeStatus(target, type);
+        if (target === to && name === seededStatus('bugs', to)?.label) return [label, to];
+        return [label.startsWith('Back to ') ? `Back to ${name}`
+            : label.startsWith('Hand to ') ? `Hand to ${name.toLowerCase()}`
+            : label.startsWith('Start ') ? `Start ${name.toLowerCase()}` : label, target];
+    });
     const me = customStatus('bugs', type, status);
-    const back = me?.after && BUG_TRANSITIONS[me.after] && me.after !== 'closed' ? me.after : 'investigation';
-    if (me && isFinished('bugs', type, status)) {
-        return [[`Back to ${humanizeStatus(back)}`, back], ['Reopen', 'open']];
+    if (BUG_TRANSITIONS[status] && !me) {
+        const table = row(status);
+        return once(finished ? table : [...table, ...into(status)]);
+    }
+    // A custom status that plays a built-in part (start, work, review): that
+    // part's row. A finished one keeps the way back and Reopen below.
+    const plays = me && !finished && roleOf('bugs', type, status)
+        ? Object.keys(BUG_TRANSITIONS).find((word) => roleTarget('bugs', type, word) === status) : null;
+    if (plays) return once([...row(plays), ...into(status)]);
+    const back = me?.after && BUG_TRANSITIONS[me.after] && me.after !== done && walks.has(me.after) ? me.after : work;
+    if (me && finished) {
+        return once([[`Back to ${humanizeStatus(back, type)}`, back], ['Reopen', start]]);
     }
     // In a custom status, or one the schema no longer knows: the way back first.
-    return [[`Back to ${humanizeStatus(back)}`, back], ['Close', 'closed'], ...into(status)];
+    return once([[`Back to ${humanizeStatus(back, type)}`, back], ['Close', done], ...into(status)]);
 }
 
+/** How long before a move a comment of yours still counts as its message. */
 export const MESSAGE_WINDOW_MS = 5 * 60 * 1000;
 
-/** Whether moving `from` → `to` needs a message. Only starting work does not. */
-export function needsMessage(from, to) {
-    return !(from === 'open' && to === 'investigation');
+/** Whether moving `from` → `to` needs a message. Only starting work does not:
+ *  the move from the type's `start` status to its `work` one (open →
+ *  investigation, for a built-in bug type). */
+export function needsMessage(from, to, type = 'bug') {
+    return !(roleOf('bugs', type, from) === 'start' && roleOf('bugs', type, to) === 'work');
 }
 
-/** What the message box asks for, per move. */
-export function messagePrompt(from, to) {
-    if (to === 'closed') return 'Close message: what fixed it, or why it is closed';
-    if (from === 'closed') return 'Reopen message: what is wrong again';
-    if (to === 'testing') return 'What changed, and what to test';
-    if (to === 'investigation') return 'What still fails';
-    if (to === 'open') return 'Why it goes back to open';
+/** What the message box asks for, per move — by the part the statuses play in
+ *  the type (its roles), so a custom bug type asks the same questions. */
+export function messagePrompt(from, to, type = 'bug') {
+    const role = (s) => roleOf('bugs', type, s);
+    if (role(to) === 'done') return 'Close message: what fixed it, or why it is closed';
+    if (role(from) === 'done') return 'Reopen message: what is wrong again';
+    if (role(to) === 'review') return 'What changed, and what to test';
+    if (role(to) === 'work') return 'What still fails';
+    if (role(to) === 'start') return `Why it goes back to ${humanizeStatus(to, type).toLowerCase()}`;
     return 'Message';
 }
 
@@ -117,23 +186,26 @@ export function recentMessage(comments, author, now = Date.now()) {
  * @param {{bugId:number, from:string, to:string, label:string, title?:string,
  *          author?:string, ask?:Function}} o  `ask` stands in for the dialog in tests
  */
-export async function resolveMoveMessage({ bugId, from, to, label, title = '', author = HUMAN_AUTHOR, ask = null,
-                                          required = null, prompt: question = '', comments = null, resolution = null }) {
+export async function resolveMoveMessage({ bugId, from, to, label, title = '', author = HUMAN_AUTHOR, ask = null, type = 'bug',
+                                          required = null, prompt: question = '', comments = null, resolution = null,
+                                          resolutionTo = null }) {
     // `required` is the configured move's rule (Settings › Workflow); without one,
     // the built-in rule: every move but starting work.
-    if (!(required ?? needsMessage(from, to))) return {};
+    if (!(required ?? needsMessage(from, to, type))) return {};
     try {
         const thread = comments ?? (await fetchBug(bugId))?.comments;
         if (recentMessage(thread, author)) return { tagRecentComment: true };
     } catch { /* no fresh copy: ask, rather than guess */ }
-    const prompt = question || messagePrompt(from, to);
+    const prompt = question || messagePrompt(from, to, type);
     const open = ask || (async (opts) => {
         const { openForm } = await import('@flexdesk/widgets');
         return openForm(opts);
     });
     const result = await open({
         title: `${label} — #${bugId}${title ? ` ${title}` : ''}`,
-        fields: [...(resolution ? [resolutionField()] : []),
+        // What the status it goes to allows (STORY-0064): `resolutionTo` when
+        // a flow, not the move's row, says where that is.
+        fields: [...(resolution ? [resolutionField('bugs', type, resolutionTo || to)] : []),
             { name: 'message', label: prompt, type: 'textarea', rows: 6, required: true }],
         ...(resolution ? { defaults: { resolution } } : {}),
         submitLabel: label,
@@ -152,7 +224,7 @@ export async function moveBug({ bugId, from, to, label, title = '', author = HUM
     const type = bug?.type || 'bug';
     const move = bugMovesFor(from, type).find((m) => m.to === to && m.label === label)
         || bugMovesFor(from, type).find((m) => m.to === to)
-        || { to, label, message: needsMessage(from, to), flow: null };
+        || { to, label, message: needsMessage(from, to, type), flow: null };
     const patch = await planBugMove({ bugId, bug: bug || { id: bugId, status: from, comments: [] }, move, from, title, author, ask });
     if (!patch) return null;
     return patchBug(bugId, patch, author);
@@ -176,9 +248,9 @@ export async function planBugMove({ bugId, bug, move, from, title = '', author =
     });
     return planMove({
         store: 'bugs', record: bug, move, ask: open,
-        askMessage: (prompt, offer = {}) => resolveMoveMessage({
-            bugId, from, to: move.to || from, label: move.label, title, author, ask: open,
-            required: true, prompt, comments: bug?.comments || null, resolution: offer.resolution || null,
+        askMessage: (prompt, offer = {}, { to = null } = {}) => resolveMoveMessage({
+            bugId, from, to: move.to || from, label: move.label, title, author, ask: open, type: bug?.type || 'bug',
+            required: true, prompt, comments: bug?.comments || null, resolution: offer.resolution || null, resolutionTo: to,
         }),
     });
 }

@@ -69,33 +69,68 @@ static class RecordWorkflow
 
     static string Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim() : "";
 
-    /// <summary>Every status a record of this store and type may hold.</summary>
-    static HashSet<string> Statuses(RecordSchema.Schema schema, string store, IEnumerable<string> types)
+    /// <summary>Every status a record of this store and type may hold: the
+    /// type's statuses in the record-type table, the ones the project added
+    /// included. An unknown backlog type has the story's.
+    /// <para>
+    /// A built-in status the type took off in Settings › Record types
+    /// (STORY-0073, <see cref="RecordTypes.TypeEntry.Removed"/>) still counts
+    /// here. The contract keeps the workflow's rows that name it as written —
+    /// a move into it, an action offered in it, a flow step that sets it — and
+    /// only hides them (workflow.js <c>moveTable</c>, <c>movesFor</c>) until
+    /// the status is used again; "no save is refused for them". Were they
+    /// checked against the walked statuses alone, removing <c>review</c> from
+    /// Story would make every later workflow save fail on rows the user was
+    /// told to keep. Moving a record into it is still refused where records
+    /// are patched, so nothing ever lands there through them.
+    /// </para></summary>
+    static HashSet<string> Statuses(RecordTypes table, string store, IEnumerable<string> types)
     {
         var set = new HashSet<string>();
         foreach (var type in types)
         {
-            if (store == "bugs") foreach (var (n, _) in RecordSchema.BuiltinStatuses["bugs"]) set.Add(n);
-            else { foreach (var s in BacklogItem.LadderFor(type)) set.Add(s); set.Add("dropped"); }
-            foreach (var s in schema.For(store, type).Statuses) set.Add(s.Name);
+            var entry = table.For(store, type);
+            foreach (var s in entry.Statuses) set.Add(s.Name);
+            foreach (var s in entry.Removed) set.Add(s);
         }
         return set;
     }
 
-    static HashSet<string> Fields(RecordSchema.Schema schema, string store, IEnumerable<string> types, bool readable)
+    /// <summary>
+    /// How a problem names the records a check is about (STORY-0070): one type
+    /// by its LABEL in the record-type table, with its article — "a question",
+    /// "an incident", "a chore" for a bug's task — so a refusal on a type of the
+    /// project's own reads in the words its Settings page uses, never its
+    /// machine name. Several types at once (the bug store's one move table, a
+    /// flow for every type of a store) are "these records".
+    /// </summary>
+    static string Records(RecordTypes table, string store, IReadOnlyList<string> types) =>
+        types.Count == 1 ? A(table.For(store, types[0]).Word) : "these records";
+
+    /// <summary>A type's word with its article: "a story", "an epic".</summary>
+    static string A(string word) => (word.Length > 0 && "aeiou".Contains(word[0]) ? "an " : "a ") + word;
+
+    static HashSet<string> Fields(RecordTypes table, string store, IEnumerable<string> types, bool readable)
     {
+        // A built-in field the type HIDES stays one a flow may set and read,
+        // as it always was: `hidden` (the contract: "as today") takes it off
+        // the type's form, not off the record. The default "Mark as
+        // duplicate" sets `resolution` on a type that hides it (STORY-0050),
+        // and a workflow saved before a field was hidden still saves after it.
+        // Only the editor's pickers leave it out (workflow.js fieldChoices).
         var set = new HashSet<string>(SettableBuiltins[store]);
         if (readable) foreach (var r in Readable) set.Add(r);
         foreach (var type in types)
-            foreach (var f in schema.For(store, type).Fields) set.Add(f.Name);
+            foreach (var f in table.Schema.For(store, type).Fields) set.Add(f.Name);
         return set;
     }
 
     /// <summary>
-    /// Check a whole <c>workflow</c> node against the schema. Returns every
-    /// problem; an empty list means it may be saved.
+    /// Check a whole <c>workflow</c> node against the project's record-type
+    /// table and the schema it carries. Returns every problem; an empty list
+    /// means it may be saved.
     /// </summary>
-    public static List<Problem> Check(JsonNode? node, RecordSchema.Schema schema)
+    public static List<Problem> Check(JsonNode? node, RecordTypes table)
     {
         var problems = new List<Problem>();
         if (node is null) return problems;
@@ -115,47 +150,50 @@ static class RecordWorkflow
                     var store = Str(f?["store"]);
                     if (label.Length == 0) problems.Add(new(w, "a flow needs a name."));
                     if (!FlowId.IsMatch(id)) { problems.Add(new(w, $"'{label}': the flow id '{id}' must start with a letter or digit and use only a-z, 0-9 and -.")); continue; }
-                    if (store != AnyStore && !RecordSchema.TypesOf.ContainsKey(store)) { problems.Add(new(w, $"'{label}' is for '{store}', which is not bugs, backlog or any.")); continue; }
+                    if (store != AnyStore && !RecordTypes.Stores.Contains(store)) { problems.Add(new(w, $"'{label}' is for '{store}', which is not bugs, backlog or any.")); continue; }
                     if (flows.ContainsKey(id)) { problems.Add(new(w, $"two flows have the id '{id}'.")); continue; }
                     // Which of its store's types it is available to (STORY-0030); none listed is all.
                     var only = (f?["types"] as JsonArray)?.Select(Str).Where(x => x.Length > 0).Distinct().ToArray() ?? Array.Empty<string>();
                     var bad = only.Where(t => store == AnyStore
-                        ? !RecordSchema.TypesOf.Values.Any(ts => ts.Contains(t))
-                        : !RecordSchema.TypesOf[store].Contains(t)).ToList();
+                        ? !RecordTypes.Stores.Any(st => table.Has(st, t))
+                        : !table.Has(store, t)).ToList();
                     if (bad.Count > 0) problems.Add(new(w, $"'{label}' is available to {string.Join(", ", bad.Select(x => $"'{x}'"))}, which {(bad.Count == 1 ? "is" : "are")} not a type of {store}."));
                     flows[id] = (store, label.Length > 0 ? label : id, f?["flow"], only);
                     if (store != AnyStore)
-                        CheckFlow(f?["flow"], store, only.Length > 0 && bad.Count == 0 ? only : RecordSchema.TypesOf[store], w, label, schema, problems);
+                        CheckFlow(f?["flow"], store, only.Length > 0 && bad.Count == 0 ? only : table.Names(store), w, label, table, problems);
                     else
                     {
                         // For any record: what it does must make sense for both
                         // stores. The same problem found in both is said once.
                         var both = new List<Problem>();
-                        foreach (var (s, types) in RecordSchema.TypesOf)
-                            CheckFlow(f?["flow"], s, types, w, label, schema, both);
+                        foreach (var s in RecordTypes.Stores)
+                            CheckFlow(f?["flow"], s, table.Names(s), w, label, table, both);
                         problems.AddRange(both.Distinct());
                     }
                 }
         }
 
         if (root["bugs"] is JsonObject bugs)
-            CheckMoves(bugs["moves"], "bugs", RecordSchema.TypesOf["bugs"], "workflow.bugs", schema, problems, flows);
+            CheckMoves(bugs["moves"], "bugs", table.Names("bugs"), "workflow.bugs", table, problems, flows);
         if (root["backlog"] is JsonObject backlog)
             foreach (var (type, spec) in backlog)
             {
-                if (!RecordSchema.TypesOf["backlog"].Contains(type)) { problems.Add(new($"workflow.backlog.{type}", $"unknown backlog type '{type}'.")); continue; }
-                CheckMoves(spec?["moves"], "backlog", new[] { type }, $"workflow.backlog.{type}", schema, problems, flows);
+                if (!table.Has("backlog", type)) { problems.Add(new($"workflow.backlog.{type}", $"unknown backlog type '{type}'.")); continue; }
+                CheckMoves(spec?["moves"], "backlog", new[] { type }, $"workflow.backlog.{type}", table, problems, flows);
             }
         if (root["actions"] is JsonObject actions)
             foreach (var (store, byType) in actions)
             {
-                if (!RecordSchema.TypesOf.ContainsKey(store) || byType is not JsonObject types) continue;
+                if (!RecordTypes.Stores.Contains(store) || byType is not JsonObject types) continue;
                 foreach (var (type, list) in types)
                 {
                     var where = $"workflow.actions.{store}.{type}";
-                    if (!RecordSchema.TypesOf[store].Contains(type)) { problems.Add(new(where, $"unknown {store} type '{type}'.")); continue; }
+                    if (!table.Has(store, type)) { problems.Add(new(where, $"unknown {store} type '{type}'.")); continue; }
                     if (list is not JsonArray arr) continue;
-                    var known = Statuses(schema, store, new[] { type });
+                    var known = Statuses(table, store, new[] { type });
+                    // The same action on several types shares one flow: say which type
+                    // a problem is on, or three lines read the same.
+                    var typeWord = table.For(store, type).Word;
                     var ids = new HashSet<string>();
                     for (var i = 0; i < arr.Count; i++)
                     {
@@ -167,17 +205,14 @@ static class RecordWorkflow
                         if (id.Length > 0 && !ids.Add(id)) problems.Add(new(w, $"two actions are called '{id}'."));
                         if (a?["when"] is JsonArray when)
                             foreach (var s in when.Select(Str))
-                                if (s != "*" && !known.Contains(s)) problems.Add(new(w, $"'{label}' is offered in '{s}', which is not a status of a {type}."));
-                        // The same action on several types shares one flow: say which type
-                        // a problem is on, or three lines read the same.
-                        var typeWord = store == "bugs" && type == "task" ? "chore" : type;
-                        CheckRef(a?["flow"], store, new[] { type }, w, $"{typeWord} › {label}", schema, problems, action: true, flows);
+                                if (s != "*" && !known.Contains(s)) problems.Add(new(w, $"'{label}' is offered in '{s}', which is not a status of {A(typeWord)}."));
+                        CheckRef(a?["flow"], store, new[] { type }, w, $"{table.For(store, type).Label} › {label}", table, problems, action: true, flows);
                     }
                 }
             }
-        if (root["types"] is JsonNode typesNode) CheckTypes(typesNode, schema, problems, flows);
-        if (root["massActions"] is JsonNode mass) CheckMassActions(mass, root["actions"], root["types"], problems);
-        if (root["removedDefaults"] is JsonNode removed) CheckRemovedDefaults(removed, problems);
+        if (root["types"] is JsonNode typesNode) CheckTypes(typesNode, table, problems, flows);
+        if (root["massActions"] is JsonNode mass) CheckMassActions(mass, root["actions"], root["types"], table, problems);
+        if (root["removedDefaults"] is JsonNode removed) CheckRemovedDefaults(removed, table, problems);
         return problems;
     }
 
@@ -186,17 +221,17 @@ static class RecordWorkflow
     /// actions (today <c>duplicate</c>) a type's own list left out on purpose. A
     /// list saved before a default existed is not named here, and gets it.
     /// </summary>
-    static void CheckRemovedDefaults(JsonNode node, List<Problem> problems)
+    static void CheckRemovedDefaults(JsonNode node, RecordTypes table, List<Problem> problems)
     {
         if (node is not JsonObject stores) { problems.Add(new("workflow.removedDefaults", "removedDefaults is not an object.")); return; }
         foreach (var (store, byType) in stores)
         {
             var where = $"workflow.removedDefaults.{store}";
-            if (!RecordSchema.TypesOf.ContainsKey(store)) { problems.Add(new(where, $"'{store}' is not bugs or backlog.")); continue; }
+            if (!RecordTypes.Stores.Contains(store)) { problems.Add(new(where, $"'{store}' is not bugs or backlog.")); continue; }
             if (byType is not JsonObject types) { problems.Add(new(where, "not an object of record types.")); continue; }
             foreach (var (type, list) in types)
             {
-                if (!RecordSchema.TypesOf[store].Contains(type)) problems.Add(new($"{where}.{type}", $"unknown {store} type '{type}'."));
+                if (!table.Has(store, type)) problems.Add(new($"{where}.{type}", $"unknown {store} type '{type}'."));
                 else if (list is not JsonArray arr || arr.Any(x => !FlowId.IsMatch(Str(x)))) problems.Add(new($"{where}.{type}", "not a list of action ids."));
             }
         }
@@ -213,21 +248,21 @@ static class RecordWorkflow
     /// actions, <c>{id, label, when, flow}</c>, once the project changed it. An
     /// action whose flow changes the status is one of the type's moves.
     /// </summary>
-    static void CheckTypes(JsonNode node, RecordSchema.Schema schema, List<Problem> problems, Flows flows)
+    static void CheckTypes(JsonNode node, RecordTypes table, List<Problem> problems, Flows flows)
     {
         if (node is not JsonObject stores) { problems.Add(new("workflow.types", "types is not an object.")); return; }
         foreach (var (store, byType) in stores)
         {
             var where = $"workflow.types.{store}";
-            if (!RecordSchema.TypesOf.ContainsKey(store)) { problems.Add(new(where, $"'{store}' is not bugs or backlog.")); continue; }
+            if (!RecordTypes.Stores.Contains(store)) { problems.Add(new(where, $"'{store}' is not bugs or backlog.")); continue; }
             if (byType is not JsonObject types) { problems.Add(new(where, "not an object of record types.")); continue; }
             foreach (var (type, list) in types)
             {
                 var w0 = $"{where}.{type}";
-                if (!RecordSchema.TypesOf[store].Contains(type)) { problems.Add(new(w0, $"unknown {store} type '{type}'.")); continue; }
+                if (!table.Has(store, type)) { problems.Add(new(w0, $"unknown {store} type '{type}'.")); continue; }
                 if (list is not JsonArray arr) { problems.Add(new(w0, "not a list of actions.")); continue; }
-                var known = Statuses(schema, store, new[] { type });
-                var typeWord = store == "bugs" && type == "task" ? "chore" : type;
+                var known = Statuses(table, store, new[] { type });
+                var typeWord = table.For(store, type).Word;
                 var ids = new HashSet<string>();
                 for (var i = 0; i < arr.Count; i++)
                 {
@@ -235,30 +270,30 @@ static class RecordWorkflow
                     var w = $"{w0}[{i}]";
                     var label = Str(a?["label"]);
                     var id = Str(a?["id"]);
-                    if (label.Length == 0) problems.Add(new(w, $"an action of a {typeWord} needs a name."));
+                    if (label.Length == 0) problems.Add(new(w, $"an action of {A(typeWord)} needs a name."));
                     if (!FlowId.IsMatch(id)) problems.Add(new(w, $"'{label}': the action id '{id}' must start with a letter or digit and use only a-z, 0-9 and -."));
-                    else if (!ids.Add(id)) problems.Add(new(w, $"two actions of a {typeWord} have the id '{id}'."));
+                    else if (!ids.Add(id)) problems.Add(new(w, $"two actions of {A(typeWord)} have the id '{id}'."));
                     if (a?["when"] is JsonArray when)
                         foreach (var st in when.Select(Str))
-                            if (st != "*" && !known.Contains(st)) problems.Add(new(w, $"'{label}' is offered in '{st}', which is not a status of a {typeWord}."));
-                    CheckRef(a?["flow"], store, new[] { type }, w, $"{typeWord} › {label}", schema, problems, action: true, flows);
+                            if (st != "*" && !known.Contains(st)) problems.Add(new(w, $"'{label}' is offered in '{st}', which is not a status of {A(typeWord)}."));
+                    CheckRef(a?["flow"], store, new[] { type }, w, $"{table.For(store, type).Label} › {label}", table, problems, action: true, flows);
                 }
             }
         }
     }
 
-    static void CheckMassActions(JsonNode mass, JsonNode? actions, JsonNode? ownTypes, List<Problem> problems)
+    static void CheckMassActions(JsonNode mass, JsonNode? actions, JsonNode? ownTypes, RecordTypes table, List<Problem> problems)
     {
         if (mass is not JsonObject stores) { problems.Add(new("workflow.massActions", "massActions is not an object.")); return; }
         foreach (var (store, byType) in stores)
         {
             var where = $"workflow.massActions.{store}";
-            if (!RecordSchema.TypesOf.ContainsKey(store)) { problems.Add(new(where, $"'{store}' is not bugs or backlog.")); continue; }
+            if (!RecordTypes.Stores.Contains(store)) { problems.Add(new(where, $"'{store}' is not bugs or backlog.")); continue; }
             if (byType is not JsonObject types) { problems.Add(new(where, "not an object of record types.")); continue; }
             foreach (var (type, list) in types)
             {
                 var w = $"{where}.{type}";
-                if (!RecordSchema.TypesOf[store].Contains(type)) { problems.Add(new(w, $"unknown {store} type '{type}'.")); continue; }
+                if (!table.Has(store, type)) { problems.Add(new(w, $"unknown {store} type '{type}'.")); continue; }
                 if (list is not JsonArray arr) { problems.Add(new(w, "not a list.")); continue; }
                 var ids = new HashSet<string>();
                 // A type's own list (STORY-0030) when it has one, else its older custom actions.
@@ -272,7 +307,7 @@ static class RecordWorkflow
                     if (entry is "assignee" or "status") continue;
                     if (entry.StartsWith("action:") && ids.Contains(entry[7..])) continue;
                     problems.Add(new($"{w}[{i}]", entry.StartsWith("action:")
-                        ? $"'{entry[7..]}' is not a custom action of a {type}."
+                        ? $"'{entry[7..]}' is not a custom action of {A(table.For(store, type).Word)}."
                         : $"'{entry}' is not a mass action (assignee, status or action:<id>)."));
                 }
             }
@@ -280,11 +315,15 @@ static class RecordWorkflow
     }
 
     static void CheckMoves(JsonNode? movesNode, string store, string[] types, string where,
-                           RecordSchema.Schema schema, List<Problem> problems, Flows flows)
+                           RecordTypes table, List<Problem> problems, Flows flows)
     {
         if (movesNode is null) return;
         if (movesNode is not JsonArray moves) { problems.Add(new(where, "moves is not a list.")); return; }
-        var known = Statuses(schema, store, types);
+        var known = Statuses(table, store, types);
+        // A backlog type's table is its own; the bug store's is one for every
+        // bug type, so a status is "here" when any of them has it.
+        var one = types.Length == 1 ? table.For(store, types[0]) : null;
+        var here = one is null ? "here" : $"of {A(one.Word)}";
         for (var i = 0; i < moves.Count; i++)
         {
             var m = moves[i];
@@ -294,15 +333,19 @@ static class RecordWorkflow
             var label = Str(m?["label"]);
             if (label.Length == 0) problems.Add(new(w, "a move needs a label."));
             if (from != "*" && !known.Contains(from))
-                problems.Add(new(w, $"'{label}' starts from '{from}', which is not a status here."));
+                problems.Add(new(w, $"'{label}' starts from '{from}', which is not a status {here}."));
             if (!known.Contains(to))
-                problems.Add(new(w, store == "backlog"
-                    ? $"'{label}' goes to '{to}', which is not on a {types[0]}'s ladder ({string.Join(" → ", BacklogItem.LadderFor(types[0]))}) or among its custom statuses."
-                    : $"'{label}' goes to '{to}', which is not a status here."));
+                problems.Add(new(w, one is null
+                    ? $"'{label}' goes to '{to}', which is not a status here."
+                    // A type of the project's own has no ladder apart from its
+                    // statuses: its list IS its lifecycle.
+                    : one.Custom
+                    ? $"'{label}' goes to '{to}', which is not a status of {A(one.Word)} ({string.Join(", ", one.Statuses.Select(s => s.Name))})."
+                    : $"'{label}' goes to '{to}', which is not on {A(one.Word)}'s ladder ({string.Join(" → ", one.Ladder)}) or among its custom statuses."));
             if (from == to && from != "*") problems.Add(new(w, $"'{label}' goes from '{from}' to itself."));
             // A transition's flow shows its status change as a step (STORY-0028);
             // it may branch to others, but one way through must be the move's own.
-            CheckRef(m?["flow"], store, types, w, label, schema, problems, action: true, flows);
+            CheckRef(m?["flow"], store, types, w, label, table, problems, action: true, flows, moveTo: to);
             var graph = m?["flow"] is JsonValue fv && fv.TryGetValue<string>(out var fid) && flows.TryGetValue(fid.Trim(), out var named)
                 ? named.Graph : m?["flow"] as JsonObject;
             var sets = (graph?["nodes"] as JsonArray)?.Where(n => Str(n?["type"]) == "set-status")
@@ -312,6 +355,43 @@ static class RecordWorkflow
         }
     }
 
+    /// <summary>
+    /// A "Set a field" step that sets the resolution to <paramref name="value"/>
+    /// (STORY-0064). The word must be in the store's catalogue; and for each type
+    /// the flow runs on, when any of the statuses the flow can reach
+    /// (<paramref name="reach"/>) is one of that type's finished ones, at least
+    /// one of them must allow it — the bridge refuses a resolution its target
+    /// status does not allow, so a flow that could only ever end that way could
+    /// never be saved. A flow that reaches no finished status (it moves nowhere,
+    /// or only reopens) is held to the catalogue alone. Types that fail the same
+    /// way are named in one problem.
+    /// </summary>
+    static void CheckResolution(string value, string store, string[] types, List<string> reach, string where,
+                                string owner, string id, RecordTypes table, List<Problem> problems)
+    {
+        var catalogue = table.Resolutions(store).Select(r => r.Name).ToList();
+        if (!catalogue.Contains(value))
+        {
+            problems.Add(new(where, $"'{owner}': step '{id}' sets the resolution to '{value}', which is not one of {string.Join(", ", catalogue)}.", id));
+            return;
+        }
+        var failing = new List<(string Why, string Word)>();
+        foreach (var t in types)
+        {
+            var entry = table.For(store, t);
+            var ends = reach.Select(entry.Status).OfType<RecordTypes.StatusEntry>().Where(s => s.Finished).ToList();
+            if (ends.Count == 0) continue;
+            var allowed = ends.SelectMany(s => table.AllowedResolutions(store, s)).Distinct().ToList();
+            if (allowed.Contains(value)) continue;
+            var names = string.Join(" or ", ends.Select(s => s.Label));
+            failing.Add((allowed.Count == 0
+                ? $"but {names} asks for no resolution"
+                : $"which {names} does not allow (it allows {string.Join(", ", allowed)})", entry.Word));
+        }
+        foreach (var g in failing.GroupBy(x => x.Why))
+            problems.Add(new(where, $"'{owner}': step '{id}' sets the resolution to '{value}', {g.Key} for {string.Join(" or ", g.Select(x => A(x.Word)))}.", id));
+    }
+
     /// <summary>A flow's <c>store</c> when it is for any record, bug or backlog item.</summary>
     const string AnyStore = "any";
 
@@ -319,7 +399,7 @@ static class RecordWorkflow
 
     /// <summary>A row's <c>flow</c>: a named flow's id, or a graph stored inline.</summary>
     static void CheckRef(JsonNode? flow, string store, string[] types, string where, string owner,
-                         RecordSchema.Schema schema, List<Problem> problems, bool action, Flows flows)
+                         RecordTypes table, List<Problem> problems, bool action, Flows flows, string? moveTo = null)
     {
         if (flow is null) return;
         if (flow is JsonValue v && v.TryGetValue<string>(out var id))
@@ -339,23 +419,40 @@ static class RecordWorkflow
             var notFor = named.Types.Length > 0 ? types.Where(t => !named.Types.Contains(t)).ToList() : new List<string>();
             if (notFor.Count > 0)
             {
-                problems.Add(new(where, $"'{owner}' uses '{named.Label}', which is available to {string.Join(", ", named.Types)} only."));
+                // Named by their labels, as the Flows page lists them.
+                var labels = named.Types.Select(t => named.Store == AnyStore
+                    ? RecordTypes.Stores.Select(st => table.Find(st, t)?.Label).FirstOrDefault(l => l is not null) ?? t
+                    : table.Find(named.Store, t)?.Label ?? t);
+                problems.Add(new(where, $"'{owner}' uses '{named.Label}', which is available to {string.Join(", ", labels)} only."));
                 return;
             }
-            CheckFlow(named.Graph, store, types, where, $"{owner}' through '{named.Label}", schema, problems);
+            CheckFlow(named.Graph, store, types, where, $"{owner}' through '{named.Label}", table, problems, moveTo);
             return;
         }
-        CheckFlow(flow, store, types, where, owner, schema, problems);
+        CheckFlow(flow, store, types, where, owner, table, problems, moveTo);
     }
 
+    /// <summary>
+    /// Check one flow's steps. <paramref name="moveTo"/> is the status of the
+    /// move that runs it, when it is a move's: with the flow's own "Change the
+    /// status" steps, the statuses the flow can REACH, which a "Set a field"
+    /// step that sets the resolution is checked against (STORY-0064).
+    /// </summary>
     static void CheckFlow(JsonNode? flow, string store, string[] types, string where, string owner,
-                          RecordSchema.Schema schema, List<Problem> problems)
+                          RecordTypes table, List<Problem> problems, string? moveTo = null)
     {
         if (flow is null) return;
         if (flow is not JsonObject f || f["nodes"] is not JsonArray nodes) { problems.Add(new(where, $"the flow of '{owner}' is not a graph.")); return; }
-        var settable = Fields(schema, store, types, readable: false);
-        var readableFields = Fields(schema, store, types, readable: true);
-        var statuses = Statuses(schema, store, types);
+        var settable = Fields(table, store, types, readable: false);
+        var readableFields = Fields(table, store, types, readable: true);
+        var statuses = Statuses(table, store, types);
+        // A flow checked for one type names it by its label (STORY-0070): the
+        // action of a question that sets a story's field is refused as one "a
+        // flow cannot set on a question".
+        var records = Records(table, store, types);
+        var on = types.Length == 1 ? $"on {records}" : "here";
+        var reach = nodes.Where(n => Str(n?["type"]) == "set-status").Select(n => Str(n?["config"]?["status"]))
+            .Append(moveTo ?? "").Where(s => s.Length > 0).Distinct().ToList();
         foreach (var n in nodes)
         {
             var id = Str(n?["id"]);
@@ -368,25 +465,25 @@ static class RecordWorkflow
                 {
                     var field = Str(cfg?["field"]);
                     if (!settable.Contains(field))
-                        problems.Add(new(where, $"'{owner}': step '{id}' names the field '{field}', which a flow cannot set here.", id));
+                        problems.Add(new(where, $"'{owner}': step '{id}' names the field '{field}', which a flow cannot set {on}.", id));
                     // A resolution is one of its words; an inserted answer is checked when it runs.
                     var value = Str(cfg?["value"]);
-                    if (type == "set-field" && field == "resolution" && !value.Contains("${") && !RecordSchema.Resolutions.Contains(value))
-                        problems.Add(new(where, $"'{owner}': step '{id}' sets the resolution to '{value}', which is not one of {string.Join(", ", RecordSchema.Resolutions)}.", id));
+                    if (type == "set-field" && field == "resolution" && !value.Contains("${"))
+                        CheckResolution(value, store, types, reach, where, owner, id, table, problems);
                     break;
                 }
                 case "condition":
                 {
                     var field = Str(cfg?["field"]);
                     if (!readableFields.Contains(field))
-                        problems.Add(new(where, $"'{owner}': condition '{id}' reads '{field}', which is not a field here.", id));
+                        problems.Add(new(where, $"'{owner}': condition '{id}' reads '{field}', which is not a field of {records}.", id));
                     break;
                 }
                 case "set-status":
                 {
                     var status = Str(cfg?["status"]);
                     if (!statuses.Contains(status))
-                        problems.Add(new(where, $"'{owner}': step '{id}' moves to '{status}', which is not a status here.", id));
+                        problems.Add(new(where, $"'{owner}': step '{id}' moves to '{status}', which is not a status of {records}.", id));
                     break;
                 }
                 case "prompt":

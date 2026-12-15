@@ -507,7 +507,7 @@ console.log('\nproject type');
 
 t('a project file is PROJ-, not PROJECT-', () => {
     // The reference is derived from a TABLE, not by upper-casing the type —
-    // it has to match the filename the bridge writes (BacklogItem.Prefixes).
+    // it has to match the filename the bridge writes (RecordTypes.BacklogPrefixes).
     assert.equal(data.itemRef({ type: 'project', id: 4 }), 'PROJ-0004');
     assert.equal(data.itemRef({ type: 'epic', id: 4 }), 'EPIC-0004');
     assert.equal(data.itemRef({ type: 'story', id: 12 }), 'STORY-0012');
@@ -861,6 +861,26 @@ for (const [token, selfStore, expected] of REF_TOKENS) {
     });
 }
 
+// A bug type of the project's own with a prefix of its own (STORY-0067): a
+// reference to one of its bugs is written with that prefix, and one typed with
+// it names that type. refs.js reads the numbering when it loads, so a second
+// copy is loaded with it set — instance.js's CONFIG is the page's object.
+{
+    const cfg = globalThis.window.__BUGDESK_CONFIG__;
+    const had = cfg.numbering;
+    cfg.numbering = { bugs: { prefix: { '*': 'BUG', incident: 'INC' } } };
+    const typed = await import(UI + 'refs.js?bug-type-prefixes');
+    cfg.numbering = had;
+    t('a bug of a type with its own prefix is referred to by it, and that prefix names the type', () => {
+        assert.equal(typed.formatRef(typed.bugRef(3, 'incident'), 'backlog'), 'INC-0003');
+        assert.equal(typed.formatRef(typed.bugRef(4, 'bug'), 'backlog'), 'BUG-0004');
+        assert.equal(typed.formatRef(typed.bugRef(5), 'backlog'), 'BUG-0005');
+        const r = typed.parseRef('INC-7', 'backlog');
+        assert.deepEqual([r.store, r.id, r.type, r.prefix], ['bugs', 7, 'incident', 'INC']);
+        assert.deepEqual([typed.parseRef('BUG-7', 'backlog').type, typed.formatRef(typed.parseRef('INC-7', 'backlog'), 'backlog')], ['', 'INC-0007']);
+    });
+}
+
 t('the C# token pattern agrees with the JS twin on every fixture', () => {
     for (const [token, , expected] of REF_TOKENS) {
         const m = TOKEN.exec(token);
@@ -879,8 +899,8 @@ t('the C# token pattern agrees with the JS twin on every fixture', () => {
 t('an unknown prefix and a zero id are rejected by the LOOKUP, not the pattern', () => {
     // Stated explicitly so nobody "fixes" the regex: `WIDGET-1` is well-formed and
     // names no store, which is a 400 the caller can be told about, while `STORY-9`
-    // parses and 404s. `BacklogItem.Prefixes` stays the single definition of what a
-    // prefix means.
+    // parses and 404s. `Numbering.Resolve` (seeded from `RecordTypes.BacklogPrefixes`)
+    // stays the single definition of what a prefix means.
     for (const token of REF_TOKENS_REJECTED_AFTER_MATCH) {
         assert.ok(TOKEN.test(token), `${token} no longer matches the pattern`);
         assert.equal(refs.parseRef(token, 'bugs'), null, `${token} resolved to something`);
@@ -1068,22 +1088,26 @@ t('every interpolated value is escaped', () => {
 
 /* ── prefix vocabulary ───────────────────────────────────────────────
  *
- * One table, three copies: `BacklogItem.Prefixes` writes the filenames,
- * `backlog_data.TYPE_PREFIX` labels the UI, and `refs.BACKLOG_PREFIXES` resolves
- * a typed reference with no store imports at all. This is what stops
- * `project → PROJECT` being reintroduced, and what justifies refs.js keeping its
- * own copy.
+ * One table, three copies: the record-type table's seed
+ * (`RecordTypes.BacklogPrefixes`, EPIC-0063 — it used to be
+ * `BacklogItem.Prefixes`, and the literal moved with the table) writes the
+ * filenames, `backlog_data.TYPE_PREFIX` labels the UI, and
+ * `refs.BACKLOG_PREFIXES` resolves a typed reference with no store imports at
+ * all. This is what stops `project → PROJECT` being reintroduced, and what
+ * justifies refs.js keeping its own copy.
  */
 
 console.log('\nprefix vocabulary');
 
 t('the three prefix tables are the same table', () => {
-    const block = /Prefixes\s*=\s*new\(\)\s*\{([^}]*)\}/.exec(cs('BacklogItem.cs'))[1];
+    const block = /Prefixes\s*=\s*new\(\)\s*\{([^}]*)\}/.exec(cs('RecordTypes.cs'))[1];
     const fromCs = {};
     for (const m of block.matchAll(/\["(\w+)"\]\s*=\s*"(\w+)"/g)) fromCs[m[1]] = m[2];
     assert.deepEqual(fromCs, { project: 'PROJ', epic: 'EPIC', story: 'STORY', task: 'TASK' });
     assert.deepEqual(data.TYPE_PREFIX, fromCs);
     assert.deepEqual(refs.BACKLOG_PREFIXES, fromCs);
+    assert.deepEqual({ ...refs.DEFAULT_BACKLOG_PREFIXES }, fromCs);
+    assert.equal(refs.DEFAULT_BUG_PREFIX, /const string BugPrefix = "(\w+)"/.exec(cs('RecordTypes.cs'))[1]);
 });
 
 /* ── the sample corpus parses ────────────────────────────────────────
@@ -1274,6 +1298,154 @@ t('a tracker is excluded from the commit-and-push rule', () =>
     // A tracker store is deliberately not in a repo, so the rule has to be
     // excluded explicitly or it leaks in through the /backlog delegation.
     assert.match(skillText('tracker', 'SKILL.md'), /nothing here is committed or pushed/));
+
+/* ── record types in the skills (STORY-0072) ─────────────────────────
+ *
+ * An agent follows the skill, not the code, so the skill's table of built-in
+ * roles and resolutions is held to the UI's seed (which test-server-types.mjs
+ * holds to the bridge's), the way the ladder diagrams are held to LADDERS.
+ * The rest pins what the *Record types* section must say for an agent to file,
+ * claim and hand back a record of a type it has never seen with no other
+ * instructions — and that a record under a prefix of the project's own still
+ * triggers the skill. */
+
+const schemaJs = await import(UI + 'schema.js');
+
+/** The *Record types* section of a skill: from its heading to the next `## `. */
+const recordTypesSection = (text) => {
+    const at = text.search(/^#{2,3} Record types$/m);
+    if (at < 0) return null;
+    const rest = text.slice(at).replace(/^.*\n/, '');
+    const end = rest.search(/^## /m);
+    return end < 0 ? rest : rest.slice(0, end);
+};
+
+/** The table "| `open` | active | `start` | — | — |" rows as
+ *  [name, category, role, resolutions, default], with 'all' and [] spelled out. */
+const roleRows = (section) => section.split('\n')
+    .map((l) => l.match(/^\| `([a-z-]+)` \| (active|waiting|finished) \| `([a-z]+)` \| ([^|]+) \| ([^|]+) \|$/))
+    .filter(Boolean)
+    .map(([, name, category, role, res, def]) => [name, category, role,
+        /any/.test(res) ? 'all' : /none/.test(res) ? [] : res.trim() === '—' ? 'all' : res.trim(),
+        def.trim() === '—' ? '' : def.trim().replace(/`/g, '')]);
+
+const seedRow = (store, name) => {
+    const s = schemaJs.seededStatus(store, name);
+    return [s.name, s.category, s.role, s.resolutions === undefined ? 'all' : s.resolutions, s.resolution || ''];
+};
+
+t('the bugs and backlog skills each have a Record types section', () => {
+    for (const [name, text] of [['bugs', bugsSkill], ['backlog', backlogSkill]]) {
+        const section = recordTypesSection(text);
+        assert.ok(section, `skills/${name}/SKILL.md has no Record types section`);
+        // Where the types are defined, in the file and on the bridge.
+        assert.match(section, new RegExp(`schema\\.${name}\\.<type>`), `${name}: never says where the types are defined`);
+        assert.match(section, /`GET \/p\/<project>\/api\/project\/schema`/, `${name}: never names the schema read`);
+        assert.match(section, /`recordTypes\.(bugs|backlog)`/, `${name}: never says where the table is in the answer`);
+        // The one read the skill allows is guarded by the file it came from.
+        assert.match(section, /its `path` is the `project\.json` you resolved in step 0/, `${name}: the bridge's answer is not checked`);
+        // How to name a file.
+        assert.match(section, /<prefix>-<id padded to pad>\.md/, `${name}: never says how to name a file`);
+        // Which status to file at, claim into and hand back to — by role.
+        for (const role of ['start', 'work', 'review', 'done', 'dropped']) {
+            assert.match(section, new RegExp(`its \`${role}\` status`), `${name}: never says which status plays ${role}`);
+        }
+        // Which resolutions a finished status allows.
+        assert.match(section, /`resolutions` lists/, `${name}: never says which resolutions a status allows`);
+        assert.match(section, /`\[\]` means it asks for none/, `${name}: never says a status may ask for no resolution`);
+        // A retired type files nothing.
+        assert.match(section, /retired type takes no new/, `${name}: never refuses a retired type`);
+        // Where the bridge is, and which project it names: an agent with no
+        // other instructions must be able to make the read, or know not to.
+        assert.match(section, /`http:\/\/127\.0\.0\.1:8766`/, `${name}: never says where the bridge listens`);
+        assert.match(section, /`BUGDESK_PROJECTS`/, `${name}: never says where projects.toml is`);
+        assert.match(section, new RegExp(`\`\\[projects\\.<name>\\]\` table, in\\s+\`projects\\.toml\`, whose \`${name}\` path`),
+            `${name}: never says which projects.toml entry is <project>`);
+        // Every finished status's default is settled from the file the way the
+        // bridge settles it (RecordTypes.Settle), built-in ones too, and "*".
+        assert.match(section, /for \*\*every\*\* finished status, built-in\s+or the project's own/, `${name}: defaults only for custom statuses`);
+        assert.match(section, /`"resolutions": "\*"` means the whole\s+catalogue/, `${name}: never explains "*"`);
+        assert.match(section, /`overrides\.<status>\.resolutions` replaces it/, `${name}: never says an override replaces the list`);
+    }
+    // A custom backlog type's default prefix is cut as Numbering.DefaultPrefixOf cuts it.
+    for (const [name, text] of [['bugs', bugsSkill], ['backlog', backlogSkill], ['tracker', skillText('tracker', 'SKILL.md')]]) {
+        assert.match(text, /in capitals, letters\s+only, cut to twelve/, `${name}: the default prefix is not cut to twelve`);
+        assert.doesNotMatch(text, /in capitals \(`/, `${name}: still names a default prefix without the cut`);
+    }
+});
+
+t('*New* in both skills counts ids across every prefix of the store, as RecordIds.NextFor does', () => {
+    for (const [name, text] of [['bugs', bugsSkill], ['backlog', backlogSkill]]) {
+        const at = text.indexOf('**New** —');
+        assert.ok(at >= 0, `skills/${name}/SKILL.md has no New operation`);
+        const op = text.slice(at, text.indexOf('\n\n**', at + 1));
+        assert.match(op, /\*\*ever\*\* seen[^.]*across every prefix/, `${name}: New does not count every prefix`);
+        assert.match(op, /git log --all --format= --name-only --diff-filter=A --/, `${name}: New forgets ids added on other refs`);
+        assert.match(op, /<config>\/trash\//, `${name}: New forgets the trash`);
+    }
+    const op = bugsSkill.slice(bugsSkill.indexOf('**New** —'), bugsSkill.indexOf('**Comment** —'));
+    assert.doesNotMatch(op, /the\s+`BUG-\*\.md` filenames in the folder;/, 'bugs: New still counts only BUG-*.md');
+    assert.match(op, /`INC-0043\.md` beside\s+`BUG-0042\.md` makes the next id 44/, 'bugs: New gives no custom-prefix example');
+});
+
+t('the skills\' table of built-in roles and resolutions is the seed\'s', () => {
+    const bugs = roleRows(recordTypesSection(bugsSkill));
+    assert.deepEqual(bugs, ['open', 'investigation', 'testing', 'closed'].map((s) => seedRow('bugs', s)));
+    const backlog = roleRows(recordTypesSection(backlogSkill));
+    assert.deepEqual(backlog, schemaJs.builtinStatusNames('backlog').map((s) => seedRow('backlog', s)));
+});
+
+t('the Walking it by role table maps each step of the sequence onto a role', () => {
+    for (const [name, text, claim, handback] of [['bugs', bugsSkill, 'investigation', 'testing'],
+                                                  ['backlog', backlogSkill, 'in-progress', 'review']]) {
+        const section = recordTypesSection(text);
+        assert.match(section, new RegExp(`\\| claim it \\(step 1\\) \\| \`${claim}\` \\| its \`work\` status`),
+            `${name}: the claim is not mapped to the work role`);
+        assert.match(section, new RegExp(`\\| hand it back \\(step 5\\) \\| \`${handback}\`[^|]*\\| its \`review\` status`),
+            `${name}: the handback is not mapped to the review role`);
+        assert.match(section, /\| file it \(\*New\*\) \| `[a-z]+` \| its `start` status \|/, `${name}: filing is not mapped to start`);
+    }
+    // The built-in types keep the handback the backlog's own table pins.
+    assert.match(recordTypesSection(backlogSkill), /a built-in type as the handback table says for a task \(`done`\)/);
+    assert.match(recordTypesSection(bugsSkill), /with none, leave it at `work`, assigned to its `reporter`/);
+    // *Duplicate* under Operations follows the same row, for built-in types too
+    // (a bug type given a `dropped` status sends its duplicates there).
+    for (const text of [bugsSkill, backlogSkill]) {
+        const op = text.slice(text.indexOf('**Duplicate**'), text.indexOf('**Duplicate**') + 600);
+        assert.match(op, /`dropped` status, else its `done` one/);
+        assert.doesNotMatch(op, /for a type of the project's own, its `dropped`/);
+    }
+});
+
+t('a record under a prefix of the project\'s own still triggers each skill', () => {
+    const description = (name) => skillText(name, 'SKILL.md').match(/^description: "(.*)"$/m)?.[1] || '';
+    assert.match(description('bugs'), /INC-0007/);
+    for (const name of ['backlog', 'tracker']) {
+        assert.match(description(name), /Q-0001/, `${name}: a Question's prefix does not trigger the skill`);
+        assert.match(description(name), /DECISION-0002/, `${name}: a type filed under its name does not trigger the skill`);
+    }
+    for (const name of ['bugs', 'backlog', 'tracker']) assert.match(description(name), /<PREFIX>-NNNN/, `${name}: no generic prefix`);
+});
+
+t('the tracker skill reads its own types, from its own project.json or /t/api', () => {
+    const tracker = skillText('tracker', 'SKILL.md');
+    const section = recordTypesSection(tracker);
+    assert.ok(section, 'skills/tracker/SKILL.md has no Record types section');
+    assert.match(section, /`GET \/t\/api\/project\/schema`/);
+    assert.match(section, /`<config>\/project\.json`/);
+    assert.match(section, /never file one of a retired type/);
+    assert.match(section, /\.\.\/backlog\/SKILL\.md/);
+});
+
+t('the ladder diagrams are still the first lines that start with a type\'s name', () => {
+    // The ladder diagrams are found by the first line starting "STORY " and so
+    // on; a section added above them must not start a line that way.
+    for (const label of ['PROJECT', 'EPIC', 'STORY', 'TASK']) {
+        const first = backlogSkill.split('\n').findIndex((l) => l.startsWith(label + ' '));
+        const lifecycle = backlogSkill.split('\n').findIndex((l) => l === '## Lifecycle');
+        assert.ok(first > lifecycle, `a line before Lifecycle starts with '${label} '`);
+    }
+});
 
 t('no skill still writes the non-verb `relates`', () => {
     for (const parts of [['bugs', 'SKILL.md'], ['backlog', 'SKILL.md'],
@@ -1553,6 +1725,110 @@ t('the flow editors\' tones are FlexDesk\'s unless bugdesk sets its own', () => 
         assert.ok(fd.has(`--twm-flow-${tone}-bg`), `FlexDesk no longer sets --twm-flow-${tone}-bg`);
     }
 });
+
+/* ── record types: the table's edges (ui-table review) ──────────────────
+ *
+ * A type of the project's own lists its whole lifecycle, built-in words it
+ * reuses included; a status it does not walk is not one it knows; a filter
+ * option says labels once any type relabels; a copy of a copy asks what its
+ * original's original asked; a type called `constructor` is not answered from
+ * Object.prototype; and the editor writes a built-in type's look only where it
+ * differs from the seed. Each block puts the schema back as it found it. */
+
+console.log('\nrecord types: the table\'s edges');
+
+{
+    const cfg = globalThis.window.__BUGDESK_CONFIG__;
+    const hadSchema = cfg.schema;
+    const lc = (...xs) => xs.map(([name, category, role, label]) => ({ name, label: label || name, category, ...(role ? { role } : {}) }));
+    const INCIDENT = { custom: true, label: 'Incident', from: 'bug',
+        statuses: lc(['open', 'active', 'start', 'Open'], ['triage', 'active', 'work', 'Triage'], ['closed', 'finished', 'done', 'Closed']) };
+    const QUESTION = { custom: true, label: 'Question',
+        statuses: lc(['open', 'active', 'start', 'Open'], ['answering', 'active', 'work', 'Answering'], ['done', 'finished', 'done', 'Answered']) };
+
+    schemaJs.setSchema({ types: { bugs: { incident: INCIDENT } } });
+    const railKeys = (await import(UI + 'filters.js?custom-bug-type')).BUILTIN_FILTERS.map((f) => f.key);
+    t('a bug type of the project\'s own adds a rail view for its own statuses only, not again for the built-in ones it reuses', () => {
+        assert.ok(railKeys.includes('status-triage'), `no view for triage: ${railKeys.join(', ')}`);
+        for (const k of ['open', 'closed']) {
+            assert.ok(railKeys.includes(k), `the built-in ${k} view is gone`);
+            assert.ok(!railKeys.includes(`status-${k}`), `${k} has a second view`);
+        }
+    });
+
+    schemaJs.setSchema({ types: { backlog: { question: QUESTION } } });
+    t('a type of the project\'s own knows only its own statuses; a built-in type keeps the built-in vocabulary', () => {
+        assert.equal(schemaJs.statusKnown('backlog', 'question', 'answering'), true);
+        assert.equal(schemaJs.statusKnown('backlog', 'question', 'done'), true);
+        assert.equal(schemaJs.statusKnown('backlog', 'question', 'in-progress'), false, 'a Question does not walk in-progress');
+        assert.equal(schemaJs.statusKnown('backlog', 'question', 'review'), false, 'a Question does not walk review');
+        assert.equal(schemaJs.statusKnown('backlog', 'story', 'in-progress'), true);
+        assert.equal(schemaJs.statusKnown('backlog', 'task', 'review'), true, 'a built-in type still reads the whole vocabulary');
+        assert.equal(schemaJs.statusKnown('backlog', 'story', 'answering'), false);
+    });
+    t('a built-in status a type relabels is offered by labels only, the seed\'s beside the type\'s', () => {
+        const done = schemaJs.statusOptions('backlog').find((o) => (o.value || o) === 'done');
+        assert.deepEqual(done, { value: 'done', label: 'Done / Answered' });
+        assert.equal(schemaJs.statusOptions('backlog').find((o) => (o.value || o) === 'draft'), 'draft', 'an untouched status is its bare name');
+    });
+
+    schemaJs.setSchema({ types: { bugs: { task: { overrides: { open: { label: 'New' } } } } } });
+    t('relabelling a bug type\'s open reads "Open / New" in the Status options, not "open / New"', () => {
+        assert.deepEqual(schemaJs.statusOptions('bugs').find((o) => (o.value || o) === 'open'), { value: 'open', label: 'Open / New' });
+        assert.equal(schemaJs.statusOptions('bugs').find((o) => (o.value || o) === 'testing'), 'testing');
+    });
+
+    schemaJs.setSchema({ types: { backlog: {
+        initiative: { custom: true, label: 'Initiative', from: 'epic', statuses: lc(['draft', 'active', 'start'], ['done', 'finished', 'done']) },
+        program: { custom: true, label: 'Program', from: 'initiative', statuses: lc(['draft', 'active', 'start'], ['done', 'finished', 'done']) },
+    } } });
+    t('a copy of a copy of an epic asks for what an epic asks for, and writes its own phase', () => {
+        assert.deepEqual(schemaJs.typeInfo('backlog', 'initiative').newFields, ['phase', 'points', 'due', 'acceptance']);
+        assert.deepEqual(schemaJs.typeInfo('backlog', 'program').newFields, ['phase', 'points', 'due', 'acceptance']);
+        assert.equal(schemaJs.authorsPhase('backlog', 'program'), true);
+    });
+
+    t('the lifecycle a built-in type\'s unsaved entry makes: relabelled, re-roled, removed and added, placed as the table places them', () => {
+        const got = schemaJs.draftStatuses('backlog', 'story', {
+            overrides: { refined: { label: 'Ready' }, review: { removed: true } },
+            statuses: [{ name: 'blocked', label: 'Blocked', category: 'waiting', after: 'in-progress' }],
+        });
+        assert.deepEqual(got.map((x) => x.name), ['draft', 'refined', 'in-progress', 'blocked', 'done', 'dropped']);
+        assert.equal(got.find((x) => x.name === 'refined').label, 'Ready');
+        assert.equal(got.find((x) => x.name === 'blocked').custom, true);
+        assert.deepEqual(schemaJs.draftStatuses('backlog', 'story', {}).map((x) => [x.name, x.label]),
+            schemaJs.statusesOf('backlog', 'story').map((x) => [x.name, x.label]), 'an entry that says nothing is the seed');
+        assert.equal(schemaJs.draftStatuses('backlog', 'question', {}), null);
+    });
+
+    const hadNumbering = cfg.numbering;
+    cfg.numbering = { bugs: { prefix: { '*': 'BUG', incident: 'INC' } }, backlog: { prefix: { story: 'STORY' } } };
+    schemaJs.setSchema({ types: { bugs: { constructor: { custom: true, label: 'Ctor', statuses: INCIDENT.statuses } },
+                                  backlog: { tostring: { custom: true, label: 'T', statuses: QUESTION.statuses } } } });
+    t('a type called constructor is filed under the store\'s prefix, not under Object.prototype\'s', () => {
+        assert.equal(schemaJs.typeInfo('bugs', 'constructor').prefix, 'BUG');
+        assert.equal(refs.bugPrefixOf('constructor'), refs.BUG_PREFIX);
+        assert.equal(refs.bugPrefixOf('toString'), refs.BUG_PREFIX);
+        assert.equal(refs.formatRef(refs.bugRef(3, 'constructor'), 'backlog'), 'BUG-0003');
+        assert.equal(refs.formatRef({ store: 'backlog', id: 3, type: 'constructor' }, 'bugs'), 'TASK-0003');
+        assert.equal(refs.displayRef({ store: 'backlog', id: 3, type: 'hasOwnProperty' }), 'TASK-0003');
+        assert.equal(refs.itemRefOf({ id: 3, type: 'constructor' }).prefix, 'TASK');
+    });
+    cfg.numbering = hadNumbering;
+    schemaJs.setSchema(hadSchema);
+}
+
+{
+    const { builtinLook } = await import(UI + 'schema_editor.js');
+    t('a built-in type\'s label, plural or icon typed back to its seed\'s is not written', () => {
+        assert.deepEqual(builtinLook('bugs', 'task', { label: 'Chore', plural: '', icon: '' }), {});
+        assert.deepEqual(builtinLook('backlog', 'story', { label: 'Story', plural: 'Stories', icon: 'article' }), {});
+        assert.deepEqual(builtinLook('backlog', 'story', { label: ' Tale ', plural: 'Tales', icon: '' }), { label: 'Tale' });
+        assert.deepEqual(builtinLook('backlog', 'story', { label: 'Tale', plural: 'Tale list', icon: 'book' }),
+            { label: 'Tale', plural: 'Tale list', icon: 'book' });
+        assert.deepEqual(builtinLook('backlog', 'story', { label: '', plural: 'Storys', icon: '' }), { plural: 'Storys' });
+    });
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

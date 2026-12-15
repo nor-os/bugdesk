@@ -7,7 +7,9 @@
  * nobody changed. A type is one of:
  *
  *   - BUILT-IN: nothing stored; it moves the way the pages always did
- *     (./builtin_moves.js), custom statuses included;
+ *     (./builtin_moves.js), custom statuses included — and a type of the
+ *     project's own along its lifecycle, by its statuses' order and roles
+ *     (./lifecycle_moves.js, STORY-0070);
  *   - THE OLDER WAY: a move table (`workflow.bugs.moves`, shared by every bug
  *     type, or `workflow.backlog.<type>.moves`) and custom actions
  *     (`workflow.actions.<store>.<type>`), each still read as it always was;
@@ -23,13 +25,16 @@
  */
 
 import { builtinTable } from './builtin_moves.js';
+import { isCustomType, typeInfo } from './schema.js';
 import {
-    ANY_STORE, defaultActions, emptyFlow, flowUses, liftInlineFlows, missingDefaults, newFlowId, statusStep, transitionFlow,
+    ANY_STORE, defaultActions, emptyFlow, flowUses, liftInlineFlows, missingDefaults, moveTable, newFlowId, rowsThatFit,
+    statusStep, transitionFlow,
 } from './workflow.js';
 
 const clone = (x) => JSON.parse(JSON.stringify(x ?? null));
-const TYPE_WORD = { bugs: { bug: 'Bug', regression: 'Regression', task: 'Chore' } };
-export const typeWord = (store, t) => TYPE_WORD[store]?.[t] || (t ? t.charAt(0).toUpperCase() + t.slice(1) : '');
+/** A type as a page names it: its label in the record-type table (a bug's
+ *  `task` is a Chore), or the name in capitals for one the table lacks. */
+export const typeWord = (store, t) => typeInfo(store, t)?.label || (t ? t.charAt(0).toUpperCase() + t.slice(1) : '');
 
 const slug = (s) => String(s || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'action';
 const uniqueId = (base, taken) => {
@@ -39,11 +44,35 @@ const uniqueId = (base, taken) => {
     return id;
 };
 
-/** The older move table that applies to a type, or null. */
-const legacyMoves = (wf, store, type) => {
-    const t = store === 'bugs' ? wf?.bugs : wf?.backlog?.[type];
-    return Array.isArray(t?.moves) ? t.moves : null;
-};
+/**
+ * The older move table that applies to a type, as the page shows it, or null:
+ * for a bug type of the project's own, what its records are offered
+ * (workflow.js moveTable); for a built-in bug type, only the rows of the
+ * store's one table that fit it as well. A custom status belongs to the type
+ * that has it, so a row into or out of the bug's own `blocked` is no move of a
+ * regression's: shown as the regression's action it is one the bridge refuses
+ * in a type's own list, and saving the regression would be stopped for a row
+ * nobody wrote for it. A type left as it was keeps the table as written
+ * (withoutTypeActions), and its records the moves they had.
+ *
+ * When no row fits a built-in bug type, it has no moves here: an empty list,
+ * not null. Null would show it its built-in moves (Start investigation,
+ * Close …), which its records are never offered while the table is there
+ * (workflow.js movesFor takes the table as written for a built-in type, less
+ * the rows into a status the type took off, STORY-0073), and
+ * an edit of the type would save those moves as its own list, so its records
+ * would quietly swap the table's moves for them. An empty list shows what the
+ * page can honestly offer the type — its default actions — and an empty table
+ * read the same way before.
+ */
+function legacyMoves(wf, store, type) {
+    // The rows as written, those into or out of a status the type took off
+    // (STORY-0073) included: the type's own list is saved from this, and
+    // movesFor hides such an action at run time while the status is gone.
+    const rows = moveTable(wf, store, type, { keepRemoved: true });
+    if (!rows || store !== 'bugs' || isCustomType(store, type)) return rows;
+    return rowsThatFit(store, type, rows, { known: true });
+}
 
 /**
  * A graph that changes the status: `graph` as it is when it already does,

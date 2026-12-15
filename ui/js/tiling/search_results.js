@@ -16,7 +16,7 @@
 
 import { mountTileBreadcrumb } from '@flexdesk/wm';
 import { taxonomy, MERGED_TRACKER } from './kind_taxonomy.js';
-import { highlight, resultTarget, WHERE_LABEL } from './command_palette.js';
+import { highlight, hitStatus, hitType, resultTarget, WHERE_LABEL } from './command_palette.js';
 import { createTable } from '../ticketdesk/bd_table.js';
 import { openRecordAs } from '../ticketdesk/record_dnd.js';
 
@@ -37,6 +37,19 @@ async function ask(api, q) {
 
 const storeLabel = (r) => (r.tracker ? 'Tracker' : r.store === 'backlog' ? 'Backlog' : 'Bugs');
 const keyOf = (r) => `${storeLabel(r)}|${r.ref}`;
+
+/**
+ * One hit as the table's row. A type of the project's own (`custom`) and a
+ * status of the project's own (`customStatus`) read as the bridge's
+ * record-type table calls them (`typeLabel`, `statusLabel`, STORY-0068):
+ * "Question" and "Answering". A built-in type and a built-in status keep the
+ * raw names they always showed ("task", "in-progress"), so an unconfigured
+ * project's results — and their CSV — read exactly as before; a bridge that
+ * sends no labels leaves the raw names too. A built-in type or status the
+ * project relabelled (STORY-0073) reads by its label, as every list shows it.
+ */
+export const searchRow = (r) => [r.ref, storeLabel(r), hitType(r), r.title, hitStatus(r),
+    r.assignee || '', WHERE_LABEL[r.where] || r.where || '', r.snippet || '', r.updated || ''];
 
 export function createSearchResultsContent({ eventBus } = {}) {
     return {
@@ -80,8 +93,7 @@ export function createSearchResultsContent({ eventBus } = {}) {
                         host: ctx?.host,
                         exportFilename: 'search-results.csv',
                         headers: ['Ref', 'Store', 'Type', 'Title', 'Status', 'Assignee', 'Matched in', 'Match', 'Updated'],
-                        rows: hits.map((r) => [r.ref, storeLabel(r), r.type || '', r.title, r.status || '',
-                            r.assignee || '', WHERE_LABEL[r.where] || r.where || '', r.snippet || '', r.updated || '']),
+                        rows: hits.map(searchRow),
                         seedColWidths: { 0: 90, 1: 70, 2: 60, 3: 340, 4: 90, 5: 100, 6: 90, 7: 460, 8: 150 },
                         pagination: true, sortable: true, copyable: true, mode: 'compact',
                         emptyMessage: `Nothing matches “${q}”.`,

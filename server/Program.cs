@@ -511,15 +511,21 @@ static bool IsAutosave(Dictionary<string, JsonElement> patch) =>
 // each is checked against the record type's schema and written as its own
 // frontmatter line, or its line removed when the value is cleared.
 
-object SchemaPayload(RecordSchema.Schema schema) => new
+// The record-type table (RecordTypes.cs) rides along as `recordTypes` — every
+// type of each store, in order, with its label, prefix, icon, parents and
+// statuses — and `resolutions`, each store's catalogue. `types` keeps the name
+// it always had: the schema's per-type fields, hidden built-ins and statuses.
+object SchemaPayload(RecordTypes table) => new
 {
-    types = schema.ToJson(),
-    warnings = schema.Warnings,
+    types = table.Schema.ToJson(),
+    warnings = table.Schema.Warnings.Concat(table.Warnings).Concat(table.TypeProblems).ToList(),
     hideable = RecordSchema.Hideable,
     builtinStatuses = RecordSchema.BuiltinStatuses.ToDictionary(
         kv => kv.Key, kv => kv.Value.Select(x => new { name = x.Name, category = x.Category })),
     fieldTypes = RecordSchema.FieldTypes,
     categories = RecordSchema.Categories,
+    recordTypes = table.ToJson(),
+    resolutions = table.ResolutionsJson(),
 };
 
 /// <summary>
@@ -596,7 +602,7 @@ app.MapPost("/api/convert", async (HttpRequest req) =>
         return Results.Json(new { ok = false, error = "this project has only one store, so there is nothing to convert to" }, json, statusCode: 400);
 
     // The parts both stores share, read off the original.
-    string srcPath, srcText, title, description, assignee, reporter, subsystem, srcRef, srcStatus;
+    string srcPath, srcText, title, description, assignee, reporter, subsystem, srcRef, srcStatus, srcType;
     List<string> labels;
     var leftover = new List<string>();     // "severity: high" — values with no field on the other side
     Dictionary<string, string> extras;
@@ -604,12 +610,15 @@ app.MapPost("/api/convert", async (HttpRequest req) =>
     {
         var bug = LoadOne(store.BugsDir, r.Id);
         if (bug is null) return Results.Json(new { ok = false, error = $"no bug #{r.Id}" }, json, statusCode: 404);
-        if (!BacklogItem.Prefixes.ContainsKey(toType))
-            return Results.Json(new { ok = false, error = "type must be epic, story or task" }, json, statusCode: 400);
+        if (!store.Project.RecordTypes().Has("backlog", toType))
+            return Results.Json(new { ok = false, error = $"type must be one of {string.Join(", ", store.Project.RecordTypes().Names("backlog"))}" }, json, statusCode: 400);
+        if (store.Project.RecordTypes().CreateProblem("backlog", toType) is { } retiredType)
+            return Results.Json(new { ok = false, error = retiredType }, json, statusCode: 400);
         srcPath = BugPath(store.BugsDir, r.Id); srcText = await File.ReadAllTextAsync(srcPath);
-        (title, description, assignee, reporter, subsystem, labels, extras, srcStatus) =
-            (bug.Title, bug.Description, bug.Assignee, bug.Reporter, bug.Subsystem, bug.Labels, bug.Fields, bug.Status);
-        srcRef = Refs.Display(new RecordRef("bugs", r.Id));
+        (title, description, assignee, reporter, subsystem, labels, extras, srcStatus, srcType) =
+            (bug.Title, bug.Description, bug.Assignee, bug.Reporter, bug.Subsystem, bug.Labels, bug.Fields, bug.Status, bug.Type);
+        // A bug type of the project's own may have a prefix of its own (STORY-0067).
+        srcRef = Refs.Display(new RecordRef("bugs", r.Id), bug.Type);
         leftover.Add($"severity: {bug.Severity}");
         leftover.Add($"type: {bug.Type}");
         leftover.Add($"status: {bug.Status}");
@@ -619,11 +628,13 @@ app.MapPost("/api/convert", async (HttpRequest req) =>
         var all = LoadBacklog(store.BacklogDir);
         var item = all.FirstOrDefault(i => i.Id == r.Id);
         if (item is null) return Results.Json(new { ok = false, error = $"no backlog item #{r.Id}" }, json, statusCode: 404);
-        if (toType is not ("bug" or "regression" or "task"))
-            return Results.Json(new { ok = false, error = "type must be bug, regression or task" }, json, statusCode: 400);
+        if (!store.Project.RecordTypes().Has("bugs", toType))
+            return Results.Json(new { ok = false, error = $"type must be one of {string.Join(", ", store.Project.RecordTypes().Names("bugs"))}" }, json, statusCode: 400);
+        if (store.Project.RecordTypes().CreateProblem("bugs", toType) is { } retiredType)
+            return Results.Json(new { ok = false, error = retiredType }, json, statusCode: 400);
         srcPath = Path.Combine(store.BacklogDir, item.FileName); srcText = await File.ReadAllTextAsync(srcPath);
-        (title, description, assignee, reporter, subsystem, labels, extras, srcStatus) =
-            (item.Title, item.Description, item.Assignee, item.Reporter, item.Subsystem, item.Labels, item.Fields, item.Status);
+        (title, description, assignee, reporter, subsystem, labels, extras, srcStatus, srcType) =
+            (item.Title, item.Description, item.Assignee, item.Reporter, item.Subsystem, item.Labels, item.Fields, item.Status, item.Type);
         srcRef = Refs.Display(r, item.Type);
         foreach (var (k, v) in new[] { ("type", item.Type), ("status", item.Status), ("points", item.Points),
                                        ("phase", item.Phase), ("due", item.Due),
@@ -646,6 +657,24 @@ app.MapPost("/api/convert", async (HttpRequest req) =>
         else if (v.Length > 0) leftover.Add($"{k}: {v}");
     }
 
+    // Where the new record starts (STORY-0071). Between the built-in types it
+    // starts where its type starts, as a convert always filed it. With a type
+    // of the project's own on either side, the status is mapped the way a
+    // retype maps it — by role, then by category, else the start — so a
+    // Question being answered becomes a bug under investigation; a client
+    // that asked the user sends `statusMap`, as a retype does. Worked out, and
+    // refused, before anything is written. The map is read only where there is
+    // something to map — a custom type involved and a status the new type
+    // lacks — exactly as a retype reads it: a status the new type has is kept,
+    // and between built-ins the start stays the start whatever a client sends.
+    var fromEntry = store.Project.RecordTypes().For(r.Store, srcType);
+    var toEntry = store.Project.RecordTypes().For(toStore, toType);
+    var maps = fromEntry.Custom || toEntry.Custom;
+    var (convertMapError, convertChosen) = maps && !toEntry.Allows(srcStatus) ? StatusMapChoice(body, srcStatus, toEntry) : (null, null);
+    if (convertMapError is not null) return Results.Json(new { ok = false, error = convertMapError }, json, statusCode: 400);
+    var startAt = convertChosen
+        ?? (maps ? RecordTypes.MapStatus(fromEntry, toEntry, srcStatus).Status : toEntry.Start);
+
     // The thread and the audit trail move with it, as written.
     var content = Md.CarveSection(Md.ContentBlock(Md.Split(srcText, out _, out var srcBody) ? srcBody : ""), RecordHistory.Heading, out var history);
     var ci = srcText.IndexOf("\n## Comments", StringComparison.Ordinal);
@@ -660,7 +689,9 @@ app.MapPost("/api/convert", async (HttpRequest req) =>
         newId = RecordIds.NextFor("backlog", store.BacklogDir, Path.Combine(store.ConfigDir, "trash"), all.Select(i => i.Id));
         var item = new BacklogItem
         {
-            Id = newId, Type = toType, Title = title, Status = "draft", Assignee = assignee,
+            // Where its type starts (its `start` role: draft, for a built-in), or
+            // where a type of the project's own maps the original's status.
+            Id = newId, Type = toType, Title = title, Status = startAt, Assignee = assignee,
             Reporter = reporter.Length > 0 ? reporter : store.Users.HumanAuthor, Subsystem = subsystem,
             Labels = labels, Links = new(), Created = Md.Today(), Updated = Md.Now(),
             Description = description, Fields = carried,
@@ -678,7 +709,7 @@ app.MapPost("/api/convert", async (HttpRequest req) =>
         sb.Append("---\n");
         sb.Append($"id: {newId}\n");
         sb.Append($"title: \"{Md.Quote(title)}\"\n");
-        sb.Append("status: open\n");
+        sb.Append($"status: {startAt}\n");
         sb.Append($"severity: {severity}\n");
         sb.Append($"type: {toType}\n");
         sb.Append($"subsystem: {(subsystem.Length > 0 ? subsystem : "unsorted")}\n");
@@ -692,25 +723,28 @@ app.MapPost("/api/convert", async (HttpRequest req) =>
         sb.Append("---\n\n## Description\n\n");
         sb.Append(string.IsNullOrWhiteSpace(description) ? "_(no description provided)_" : description.Trim());
         sb.Append('\n');
-        newPath = BugPath(store.BugsDir, newId);
-        newRef = Refs.Display(new RecordRef("bugs", newId));
+        newPath = BugPath(store.BugsDir, newId, toType);
+        newRef = Refs.Display(new RecordRef("bugs", newId), toType);
         newText = sb.ToString();
     }
     newText = Md.SetFrontmatter(newText, "converted_from", srcRef);
     if (history.Trim().Length > 0) newText = newText.TrimEnd() + "\n\n" + RecordHistory.Heading + "\n\n" + history.Trim() + "\n";
     if (thread.Length > 0) newText = newText.TrimEnd() + "\n\n## Comments\n\n" + thread + "\n";
-    var note = $"Converted from {srcRef}, which is now {(r.Store == "bugs" ? "closed" : "dropped")}. Its comments and history are carried over above."
+    // The original is put down — not finished: its type's `dropped` status, or
+    // `done` where it has none (a bug is closed). Worked out before the note,
+    // which says where it went.
+    var final = store.Project.RecordTypes().For(r.Store, srcType).PutDown;
+    var note = $"Converted from {srcRef}, which is now {final}. Its comments and history are carried over above."
         + (leftover.Count > 0 ? "\n\nValues with no field here:\n\n" + string.Join("\n", leftover.Select(l => $"- {l}")) : "");
     newText = Md.AppendComment(newText, actor, note);
     await store.WriteRecord(newPath, newText);
 
     // ── the original, only once the new record exists ──
-    var token = $"duplicates {(toStore == "backlog" ? Refs.Format(new RecordRef("backlog", newId), r.Store, toType) : Refs.Format(new RecordRef("bugs", newId), r.Store))}";
+    var token = $"duplicates {(toStore == "backlog" ? Refs.Format(new RecordRef("backlog", newId), r.Store, toType) : Refs.Format(new RecordRef("bugs", newId), r.Store, toType))}";
     var links = Md.List(Md.GetFrontmatter(srcText, "links"));
     if (!links.Contains(token)) links.Add(token);
     var text = Md.SetFrontmatter(srcText, "links", Md.ListValue(links));
     text = Md.SetFrontmatter(text, "converted_to", newRef);
-    var final = r.Store == "bugs" ? "closed" : "dropped";
     if (srcStatus != final)
     {
         text = Md.SetFrontmatter(text, "status", final);
@@ -753,8 +787,8 @@ app.MapPost("/api/convert", async (HttpRequest req) =>
         string type, path, display;
         if (r.Store == "bugs")
         {
-            if (LoadOne(Req.Store.BugsDir, r.Id) is null) return ($"no bug #{r.Id} to link to", text, notes);
-            type = "";
+            if (LoadOne(Req.Store.BugsDir, r.Id) is not { } targetBug) return ($"no bug #{r.Id} to link to", text, notes);
+            type = targetBug.Type;   // a bug type's own prefix, when it has one
             path = BugPath(Req.Store.BugsDir, r.Id);
         }
         else
@@ -784,15 +818,82 @@ async Task WriteLinkNotes(IEnumerable<(string Path, string Display, string Note)
     }
 }
 
-// `resolution: <word>` — one of RecordSchema.Resolutions, or empty to take the
-// line out. Placed after `status`, where a person reads how the record ended.
-(string? Error, string Text) SetResolution(string text, string value)
+// `resolution: <word>`, or empty to take the line out. Placed after `status`,
+// where a person reads how the record ended.
+//
+// RESOLUTIONS BELONG TO FINISHED STATUSES (STORY-0064). The word is checked
+// against the status the record is LEFT in — `text` is the record as this
+// request has changed it, so a move into `closed` and the resolution it asked
+// for, sent together, are checked together whichever key came first: it must be
+// in the store's catalogue, and in what that status allows (RecordTypes
+// .ResolutionProblem). A record whose resolution is not what its status allows
+// today (set by hand, or before the project narrowed the list) keeps it: a
+// value the record already holds is never refused, so an ordinary save of the
+// edit mask, which re-sends it, still saves. Only a CHANGE is checked — and a
+// change is the word, or a move INTO a finished status (or a retype that lands
+// on one). `loaded` is the record as it was read from disk, so a move into
+// `answered` that re-sends a leftover `fixed` is checked against `answered` like
+// any other move: the pair the record ends up with is new, even though the word
+// is not. A move to a status that is not finished keeps the word unchecked, as
+// before: reopening a record never fails over how it once ended.
+(string? Error, string Text) SetResolution(string loaded, string text, string value, string store, string? type)
 {
     var v = value.Trim().ToLowerInvariant();
     if (v.Length == 0) return (null, Md.RemoveFrontmatter(text, "resolution"));
-    if (!RecordSchema.Resolutions.Contains(v))
-        return ($"resolution must be one of {string.Join(", ", RecordSchema.Resolutions)} (got '{value}')", text);
+    var had = (Md.GetFrontmatter(text, "resolution") ?? "").Trim().ToLowerInvariant();
+    var status = (Md.GetFrontmatter(text, "status") ?? "").Trim();
+    static string Fm(string t, string key) => (Md.GetFrontmatter(t, key) ?? "").Trim().ToLowerInvariant();
+    if (v == had)
+    {
+        var stayed = Fm(loaded, "status") == Fm(text, "status") && Fm(loaded, "type") == Fm(text, "type");
+        var ends = Req.Store.Project.RecordTypes().For(store, type).Status(status)?.Finished ?? false;
+        if (stayed || !ends) return (null, text);
+    }
+    if (Req.Store.Project.RecordTypes().ResolutionProblem(store, type, status, v) is { } problem)
+        return (problem, text);
     return (null, Md.SetFrontmatterAfter(text, "resolution", v, "status"));
+}
+
+// A patch's key, matched as the patch loops match theirs: ignoring case.
+static JsonElement? PatchKey(Dictionary<string, JsonElement> patch, string key) =>
+    patch.FirstOrDefault(kv => kv.Key.Equals(key, StringComparison.OrdinalIgnoreCase)) is { Key: not null } hit ? hit.Value : null;
+
+// Where a retype or a convert lands a status the new type has no match for, as
+// the CLIENT chose it (STORY-0071): `statusMap: { "pondering": "refined" }`,
+// from the status the record stands in to one of the new type's. The bridge
+// maps a status on its own (RecordTypes.MapStatus) — by role, then by category,
+// else to the new type's start — and the start is a guess, so a page asks the
+// user and sends the answer here. An entry for another status is ignored (a
+// map may say more than this record needs); a target the new type does not
+// have is refused before anything is written, naming the type's statuses as a
+// refused status does. No entry: null, and the bridge maps it itself.
+static (string? Error, string? Status) StatusMapChoice(Dictionary<string, JsonElement> body, string status, RecordTypes.TypeEntry to)
+{
+    if (PatchKey(body, "statusMap") is not { ValueKind: JsonValueKind.Object } map) return (null, null);
+    foreach (var entry in map.EnumerateObject())
+    {
+        if (entry.Name.Trim() != status) continue;
+        var chosen = entry.Value.ValueKind == JsonValueKind.String ? (entry.Value.GetString() ?? "").Trim() : "";
+        if (chosen.Length == 0) return (null, null);
+        if (!to.Allows(chosen))
+            return ($"statusMap sends '{status}' to '{chosen}', but {Article(to.Word)} {to.Word} cannot be '{chosen}' — its statuses are {string.Join(", ", to.Statuses.Select(s => s.Name))}", null);
+        return (null, chosen);
+    }
+    return (null, null);
+}
+
+// The duplicate acts end a record in its type's put-down status with the
+// resolution `duplicate`, so that status must allow it. A project that narrowed
+// the list (a Decision's `superseded` allows only superseded) is told so before
+// anything is written, rather than left with a duplicate that has no resolution.
+string? DuplicateProblem(string store, string? type, string ended)
+{
+    var table = Req.Store.Project.RecordTypes();
+    if (table.ResolutionProblem(store, type, ended, "duplicate") is null) return null;
+    var entry = table.For(store, type);
+    var label = entry.Status(ended)?.Label ?? ended;
+    return $"{(entry.Word.Length > 0 && "aeiou".Contains(entry.Word[0]) ? "an" : "a")} {entry.Word} is marked a duplicate by moving it to {label}, "
+        + $"and {label} does not allow the resolution duplicate. Add duplicate to {label}'s resolutions in Settings › Record types.";
 }
 
 // ---- Bugs -----------------------------------------------------------------
@@ -834,6 +935,7 @@ app.MapPost("/api/bugs/{id:int}", async (int id, HttpRequest req) =>
     if (!File.Exists(path)) return Results.Json(new { ok = false, error = "not found" }, json, statusCode: 404);
     var patch = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body, json) ?? new();
     var text = await File.ReadAllTextAsync(path);
+    var loaded = text;      // as on disk: SetResolution tells a re-sent word from a moved one
     if (StaleAgainst(text, patch) is { } stale)
         return Results.Json(new { ok = false, conflict = true, error = stale }, json, statusCode: 409);
 
@@ -868,19 +970,104 @@ app.MapPost("/api/bugs/{id:int}", async (int id, HttpRequest req) =>
         }
         else if (key is "labels" or "links" && v.ValueKind == JsonValueKind.Array)
             text = Md.SetFrontmatter(text, key, Md.ListValue(v.EnumerateArray().Select(e => e.GetString() ?? "")));
-        else if (key == "resolution" && v.ValueKind == JsonValueKind.String)
+    }
+    string? bugRenameTo = null;     // set when a retype moves the file to another prefix
+    // The bug's type when its line names none the table knows and its file is
+    // under a custom bug type's own prefix — Bug.Parse's reading — so the
+    // resolution and field checks below see the type the record IS. Null
+    // otherwise: they read the line as they always did.
+    string? prefixType = null;
+    // Bug statuses and types stay as lenient as they always were for the
+    // built-in types — any word is written. A bug of a type of the project's own
+    // walks that type's statuses (STORY-0067), so a change that leaves it on a
+    // status its type does not have is refused; and a bug may not be retyped
+    // INTO a retired type, which is making one more of it.
+    {
+        var table = Req.Store.Project.RecordTypes();
+        // The type as Bug.Parse reads it: a line naming no type the table knows
+        // (or none at all) gives way to a custom bug type's own prefix.
+        var fileName = Path.GetFileName(path);
+        var dash = fileName.IndexOf('-');
+        var byPrefix = dash > 0 && Numbering.Current.Resolve(fileName[..dash]) is ("bugs", { Length: > 0 } pt) ? pt : "";
+        string TypeIn(string t)
         {
-            var (resError, withRes) = SetResolution(text, v.GetString() ?? "");
-            if (resError is not null) return Results.Json(new { ok = false, error = resError }, json, statusCode: 400);
-            text = withRes;
+            var line = (Md.GetFrontmatter(t, "type") ?? "").Trim();
+            return table.Has("bugs", line) || byPrefix.Length == 0 ? (line.Length > 0 ? line : "bug") : byPrefix;
         }
+        var nowType = TypeIn(text);
+        var wasType = TypeIn(loaded);
+        if (byPrefix.Length > 0 && nowType == byPrefix && !table.Has("bugs", (Md.GetFrontmatter(text, "type") ?? "").Trim()))
+            prefixType = byPrefix;
+        var nowStatus = (Md.GetFrontmatter(text, "status") ?? "").Trim();
+        var wasStatus = (Md.GetFrontmatter(loaded, "status") ?? "").Trim();
+        if (nowType != wasType && table.CreateProblem("bugs", nowType) is { } retiredType)
+            return Results.Json(new { ok = false, error = retiredType }, json, statusCode: 400);
+        // A RETYPE MAPS THE STATUS (STORY-0071), as a backlog retype does: a
+        // status the new type lacks goes where it means the same — its role,
+        // then its category, else the new type's start, or where the client's
+        // `statusMap` says. Only the status the bug STOOD in is mapped (the mask
+        // re-sends it on every save); one this patch moves it to is the
+        // client's own choice and is checked below as it always was. And only
+        // where the type has a lifecycle to map along: into a type of the
+        // project's own, or from a status the old type has (or had). Between the
+        // built-in bug types, which share every status, nothing ever needs it,
+        // and a word nobody configured stays exactly as lenient as before.
+        if (nowType != wasType && nowStatus == wasStatus)
+        {
+            var to = table.For("bugs", nowType);
+            var from = table.For("bugs", wasType);
+            // Known, not Allows: a built-in status the old type took off
+            // (STORY-0073) that the bug still stands in has a seeded role and
+            // category to map by, as a backlog retype maps it.
+            if (!to.Allows(nowStatus) && (to.Custom || from.Known(nowStatus) is not null))
+            {
+                var (mapError, chosen) = StatusMapChoice(patch, nowStatus, to);
+                if (mapError is not null) return Results.Json(new { ok = false, error = mapError }, json, statusCode: 400);
+                var landed = chosen ?? RecordTypes.MapStatus(from, to, nowStatus).Status;
+                text = Md.SetFrontmatter(text, "status", landed);
+                var si = changes.FindIndex(c => c.Field == "status");
+                if (si >= 0) changes[si] = changes[si] with { To = landed };
+                else changes.Add(new FieldChange("status", wasStatus, landed));
+                nowStatus = landed;
+            }
+        }
+        // A bug type with a prefix of its own is filed under it (STORY-0067), so
+        // a retype into or out of one renames the file, as a backlog retype
+        // does — by the file's own prefix, never onto its own name. Between
+        // types that share the bug store's prefix nothing moves, so a project
+        // that gave no type a prefix of its own renames nothing, as before.
+        if (PatchKey(patch, "type") is not null
+            && (nowType != wasType || (byPrefix.Length > 0 && byPrefix != nowType))
+            && (byPrefix.Length > 0 || Numbering.Current.BugTypePrefix.ContainsKey(nowType)))
+        {
+            var target = Numbering.Current.FileName("bugs", nowType, id);
+            if (!string.Equals(target, fileName, StringComparison.OrdinalIgnoreCase))
+                bugRenameTo = Path.Combine(Req.Store.BugsDir, target);
+        }
+        // A built-in bug type takes any word, as it always has — except one the
+        // project took off it (STORY-0073): no move goes into a status the type
+        // no longer walks. A bug that already stands there stays, unchecked.
+        if (table.Find("bugs", nowType) is { Custom: false } builtinType && builtinType.Removed.Contains(nowStatus)
+            && (nowType != wasType || nowStatus != wasStatus))
+            return Results.Json(new { ok = false, error = $"{(Article(builtinType.Word) == "an" ? "An" : "A")} {builtinType.Word} cannot be '{nowStatus}' any more — it was taken off the type in Settings › Record types. Its statuses are {string.Join(", ", builtinType.Statuses.Select(s => s.Name))}" }, json, statusCode: 400);
+        if (table.Find("bugs", nowType) is { Custom: true } own && (nowType != wasType || nowStatus != wasStatus) && !own.Allows(nowStatus))
+            return Results.Json(new { ok = false, error = $"{(Article(own.Word) == "an" ? "An" : "A")} {own.Word} cannot be '{nowStatus}' — its statuses are {string.Join(", ", own.Statuses.Select(s => s.Name))}" }, json, statusCode: 400);
+    }
+    // The resolution after every other key, so it is checked against the status
+    // and the type this patch leaves the bug with (STORY-0064).
+    if (PatchKey(patch, "resolution") is { ValueKind: JsonValueKind.String } resv)
+    {
+        var resType = (Md.GetFrontmatter(text, "type") ?? "").Trim();
+        var (resError, withRes) = SetResolution(loaded, text, resv.GetString() ?? "", "bugs", prefixType ?? (resType.Length > 0 ? resType : "bug"));
+        if (resError is not null) return Results.Json(new { ok = false, error = resError }, json, statusCode: 400);
+        text = withRes;
     }
     // After the loop, so a `links` array in the same patch is merged into, not over.
     var (linkError, linked, linkNotes) = AddLinks(text, "bugs", id, patch);
     if (linkError is not null) return Results.Json(new { ok = false, error = linkError }, json, statusCode: 400);
     text = linked;
 
-    var bugType = (Md.GetFrontmatter(text, "type") ?? "bug").Trim();
+    var bugType = prefixType ?? (Md.GetFrontmatter(text, "type") ?? "bug").Trim();
     if (ApplyFields(ref text, "bugs", bugType, patch, creating: false) is { } fieldError)
         return Results.Json(new { ok = false, error = fieldError }, json, statusCode: 400);
 
@@ -910,7 +1097,19 @@ app.MapPost("/api/bugs/{id:int}", async (int id, HttpRequest req) =>
         text = Md.AppendComment(text, actor, cv.GetString()!, commentNote);
     else if (statusNote is not null && patch.TryGetValue("tagRecentComment", out var tv) && tv.ValueKind == JsonValueKind.True)
         text = Md.TagRecentComment(text, actor, statusNote, DateTime.UtcNow).Text;
-    await Req.Store.WriteRecord(path, text, commit: !IsAutosave(patch));
+    if (bugRenameTo is not null)
+    {
+        // The NEW file first, then the old one goes: an interruption between
+        // the two leaves the record twice (visible, fixable) rather than gone.
+        // One commit holds both.
+        await Req.Store.WriteRecord(bugRenameTo, text, commit: false);
+        File.Delete(path);
+        if (!IsAutosave(patch)) Req.Store.CommitAfterSave(new[] { bugRenameTo, path });
+    }
+    else
+    {
+        await Req.Store.WriteRecord(path, text, commit: !IsAutosave(patch));
+    }
     await WriteLinkNotes(linkNotes, actor);
     return Results.Json(new { ok = true, bug = LoadOne(Req.Store.BugsDir, id) }, json);
 });
@@ -961,7 +1160,7 @@ app.MapPost("/api/bugs/{id:int}/duplicate-of", async (int id, HttpRequest req) =
         var targetBug = LoadOne(Req.Store.BugsDir, r.Id);
         if (targetBug is null) return Results.Json(new { ok = false, error = $"no bug #{r.Id} to point at" }, json, statusCode: 404);
         targetTitle = targetBug.Title;
-        targetType = "";
+        targetType = targetBug.Type;   // a bug type's own prefix, when it has one
         targetPath = BugPath(Req.Store.BugsDir, r.Id);
     }
     else
@@ -974,7 +1173,10 @@ app.MapPost("/api/bugs/{id:int}/duplicate-of", async (int id, HttpRequest req) =
     }
     var token = $"duplicates {Refs.Format(r, "bugs", targetType)}";
     var targetDisplay = Refs.Display(r, targetType);
-    var selfDisplay = Refs.Display(new RecordRef("bugs", id));
+    // The type as Bug.Parse reads it: a file under a custom bug type's own
+    // prefix with no (or an unknown) `type:` line is that type, not a bug.
+    var selfRead = LoadOne(Req.Store.BugsDir, id)?.Type ?? "";
+    var selfDisplay = Refs.Display(new RecordRef("bugs", id), selfRead);
 
     var text = await File.ReadAllTextAsync(path);
     // Merge rather than replace: the patch endpoint's array semantics are
@@ -984,13 +1186,20 @@ app.MapPost("/api/bugs/{id:int}/duplicate-of", async (int id, HttpRequest req) =
     text = Md.SetFrontmatter(text, "links", Md.ListValue(links));
 
     // `assignee` is deliberately untouched: closing a duplicate is not a handback.
-    var was = (Md.GetFrontmatter(text, "status") ?? "open").Trim();
-    if (was != "closed")
+    // Where it ends is its type's to say (a role, STORY-0066): a bug type has no
+    // `dropped`, so a duplicate goes to its `done` status — `closed`, for a built-in.
+    var selfType = selfRead.Trim();
+    var selfEntry = Req.Store.Project.RecordTypes().For("bugs", selfType.Length > 0 ? selfType : "bug");
+    var ended = selfEntry.PutDown;
+    if (DuplicateProblem("bugs", selfEntry.Name, ended) is { } dupError)
+        return Results.Json(new { ok = false, error = dupError }, json, statusCode: 400);
+    var was = (Md.GetFrontmatter(text, "status") ?? selfEntry.Start).Trim();
+    if (was != ended)
     {
-        text = Md.SetFrontmatter(text, "status", "closed");
-        text = RecordHistory.Append(text, actor, new[] { new FieldChange("status", was, "closed") });
+        text = Md.SetFrontmatter(text, "status", ended);
+        text = RecordHistory.Append(text, actor, new[] { new FieldChange("status", was, ended) });
     }
-    text = SetResolution(text, "duplicate").Text;     // STORY-0050: how it ended
+    text = Md.SetFrontmatterAfter(text, "resolution", "duplicate", "status");     // STORY-0050: how it ended
     // AppendComment is LAST in any multi-step write: it appends at end of file and
     // bumps `updated`, and History must already be above the thread.
     text = Md.AppendComment(text, actor,
@@ -1080,6 +1289,10 @@ app.MapPost("/api/bugs", async (HttpRequest req) =>
     var title = Get("title").Trim();
     if (string.IsNullOrWhiteSpace(title))
         return Results.Json(new { ok = false, error = "title required" }, json, statusCode: 400);
+    // A bug's type is as lenient as it always was — any word is written — but
+    // a retired type takes no new records (STORY-0067).
+    if (Req.Store.Project.RecordTypes().CreateProblem("bugs", Get("type", "bug")) is { } retiredType)
+        return Results.Json(new { ok = false, error = retiredType }, json, statusCode: 400);
 
     // Above every bug id this checkout has ever seen, not just the folder's — see RecordIds.cs.
     var nextId = RecordIds.NextFor("bugs", Req.Store.BugsDir, Path.Combine(Req.Store.ConfigDir, "trash"),
@@ -1093,11 +1306,12 @@ app.MapPost("/api/bugs", async (HttpRequest req) =>
         : "";
     var description = Get("description").Trim();
 
+    // A new bug starts where its type starts (its `start` role): `open`, for a built-in.
     var sb = new StringBuilder();
     sb.Append("---\n");
     sb.Append($"id: {nextId}\n");
     sb.Append($"title: \"{Md.Quote(title)}\"\n");
-    sb.Append("status: open\n");
+    sb.Append($"status: {Req.Store.Project.RecordTypes().StartOf("bugs", Get("type", "bug"))}\n");
     sb.Append($"severity: {Get("severity", "medium")}\n");
     sb.Append($"type: {Get("type", "bug")}\n");
     sb.Append($"subsystem: {Get("subsystem", "unsorted")}\n");
@@ -1120,7 +1334,8 @@ app.MapPost("/api/bugs", async (HttpRequest req) =>
     if (ApplyFields(ref created, "bugs", Get("type", "bug"), body, creating: true, anchor: "links") is { } fieldError)
         return Results.Json(new { ok = false, error = fieldError }, json, statusCode: 400);
 
-    await Req.Store.WriteRecord(BugPath(Req.Store.BugsDir, nextId), created);
+    // Under its type's prefix: the shared one, or a custom type's own.
+    await Req.Store.WriteRecord(BugPath(Req.Store.BugsDir, nextId, Get("type", "bug")), created);
     return Results.Json(new { ok = true, bug = LoadOne(Req.Store.BugsDir, nextId) }, json);
 });
 
@@ -1138,10 +1353,24 @@ app.MapGet("/api/meta", () =>
     }, json);
 });
 
-// A backlog status is legal when the type's ladder has it, or the project added
-// it to that type (RecordSchema). The error message names both.
+// A backlog status is legal when the type has it in the record-type table: on
+// its ladder, `dropped`, or one the project added to that type (RecordSchema).
+// An unknown type has the story's statuses. ItemStatusProblem says why it is not.
 bool ItemStatusAllowed(string type, string status) =>
-    BacklogItem.StatusAllowed(type, status) || Req.Store.Project.Schema().HasStatus("backlog", type, status);
+    Req.Store.Project.RecordTypes().For("backlog", type).Allows(status);
+
+// What a refused backlog status says. A built-in type is named by its name and
+// its ladder, as it always was ("a story cannot be 'parked' — its lifecycle is
+// draft → …"). A type of the project's own is named by its label, as the bug
+// side names an incident, and lists every status it has — its lifecycle is
+// its statuses, `dropped` included, and its name may be `follow_up` where the
+// people reading this call it a follow-up (STORY-0070).
+string ItemStatusProblem(string type, string status)
+{
+    if (Req.Store.Project.RecordTypes().Find("backlog", type) is { Custom: true } own)
+        return $"{(Article(own.Word) == "an" ? "An" : "A")} {own.Word} cannot be '{status}' — its statuses are {string.Join(", ", own.Statuses.Select(s => s.Name))}";
+    return $"{Article(type)} {type} cannot be '{status}' — its lifecycle is {string.Join(" → ", BacklogItem.LadderFor(type))}";
+}
 
 // ---- Backlog --------------------------------------------------------------
 // Epics → stories → tasks in one id space. See BacklogItem.cs for the record
@@ -1167,10 +1396,10 @@ app.MapGet("/api/backlog/meta", () =>
         // The lifecycle table, so the UI renders chevrons and transition
         // buttons from the server's definition instead of a second copy that
         // gets to disagree about which types skip `review`.
-        ladders = BacklogItem.Ladders,
+        ladders = Req.Store.Project.RecordTypes().Ladders("backlog"),
         statuses = BacklogItem.Statuses,
-        types = BacklogItem.Prefixes.Keys.ToList(),
-        prefixes = BacklogItem.Prefixes,
+        types = Req.Store.Project.RecordTypes().Names("backlog"),
+        prefixes = Req.Store.Project.RecordTypes().TypesOf("backlog").ToDictionary(t => t.Name, t => t.Prefix),
         // How much of the store has a target date at all. The dashboard leads
         // with the gap rather than the schedule: items nobody has dated are
         // invisible to every "what is due" question asked of them.
@@ -1202,8 +1431,10 @@ app.MapPost("/api/backlog", async (HttpRequest req) =>
         return Results.Json(new { ok = false, error = "title required" }, json, statusCode: 400);
 
     var type = Get("type", "story").ToLowerInvariant();
-    if (!BacklogItem.Prefixes.ContainsKey(type))
-        return Results.Json(new { ok = false, error = $"type must be one of {string.Join(", ", BacklogItem.Prefixes.Keys)}" }, json, statusCode: 400);
+    if (!Req.Store.Project.RecordTypes().Has("backlog", type))
+        return Results.Json(new { ok = false, error = $"type must be one of {string.Join(", ", Req.Store.Project.RecordTypes().Names("backlog"))}" }, json, statusCode: 400);
+    if (Req.Store.Project.RecordTypes().CreateProblem("backlog", type) is { } retiredType)
+        return Results.Json(new { ok = false, error = retiredType }, json, statusCode: 400);
 
     var all = LoadBacklog(Req.Store.BacklogDir);
     var parent = body.TryGetValue("parent", out var pv)
@@ -1214,9 +1445,12 @@ app.MapPost("/api/backlog", async (HttpRequest req) =>
     if (parent > 0 && all.All(i => i.Id != parent))
         return Results.Json(new { ok = false, error = $"no backlog item #{parent} to parent this to" }, json, statusCode: 400);
 
-    var status = Get("status", "draft");
+    // Unless the request names one, a new item starts where its type starts: its
+    // `start` role, which is `draft` for every built-in type.
+    var status = Get("status", "");
+    if (status.Length == 0) status = Req.Store.Project.RecordTypes().StartOf("backlog", type);
     if (!ItemStatusAllowed(type, status))
-        return Results.Json(new { ok = false, error = $"{Article(type)} {type} cannot be '{status}' — its lifecycle is {string.Join(" → ", BacklogItem.LadderFor(type))}" }, json, statusCode: 400);
+        return Results.Json(new { ok = false, error = ItemStatusProblem(type, status) }, json, statusCode: 400);
 
     var due = Get("due");
     if (!BacklogItem.IsValidDate(due))
@@ -1281,6 +1515,7 @@ app.MapPost("/api/backlog/{id:int}", async (int id, HttpRequest req) =>
     if (actor.Length == 0) actor = Req.Store.Users.HumanAuthor;
 
     var text = await File.ReadAllTextAsync(path);
+    var loaded = text;      // as on disk: SetResolution tells a re-sent word from a moved one
     if (StaleAgainst(text, patch) is { } stale)
         return Results.Json(new { ok = false, conflict = true, error = stale }, json, statusCode: 409);
     string? retype = null;      // set when the patch changes the item's type
@@ -1298,8 +1533,16 @@ app.MapPost("/api/backlog/{id:int}", async (int id, HttpRequest req) =>
                 // it had: a single request may legitimately carry both
                 // `{type: task, status: in-progress}`.
                 var forType = retype ?? item.Type;
-                if (!ItemStatusAllowed(forType, str))
-                    return Results.Json(new { ok = false, error = $"{Article(forType)} {forType} cannot be '{str}' — its lifecycle is {string.Join(" → ", BacklogItem.LadderFor(forType))}" }, json, statusCode: 400);
+                // A status the type no longer walks (STORY-0073) that the item
+                // already holds is kept as it is: the page re-sends the status
+                // on every save, and nothing rewrites a record. Moving INTO one
+                // is refused like any status the type lacks. "Already" is by the
+                // type the item ENDS with, so a patch that re-sends its unchanged
+                // type ahead of the status keeps it too, whatever the key order.
+                var keeps = forType == item.Type && str == item.Status
+                    && Req.Store.Project.RecordTypes().For("backlog", forType).Removed.Contains(str);
+                if (!keeps && !ItemStatusAllowed(forType, str))
+                    return Results.Json(new { ok = false, error = ItemStatusProblem(forType, str) }, json, statusCode: 400);
                 // Read off the text we are about to change: a save that re-sends the
                 // status it already had is not a transition and writes no line.
                 var wasStatus = (Md.GetFrontmatter(text, "status") ?? "").Trim();
@@ -1336,14 +1579,19 @@ app.MapPost("/api/backlog/{id:int}", async (int id, HttpRequest req) =>
             }
             case "type":
             {
-                // The FILE NAME carries the type (BacklogItem.Parse trusts it over
-                // the frontmatter, so the same record can never answer to two
-                // types). Writing `type:` alone would therefore be a no-op that
-                // looks like it worked: the field changes on disk and the parse
-                // puts it straight back. Rename the file too, below.
+                // The `type:` line is what the record is (BacklogItem.Parse), and
+                // the FILE NAME's prefix says it too. Rename the file below, so
+                // the two never disagree: a STORY- file holding a task reads
+                // correctly, but every person and tool scanning the folder by
+                // prefix would be misled by it.
                 var next = str.Trim().ToLowerInvariant();
-                if (!BacklogItem.Prefixes.ContainsKey(next))
-                    return Results.Json(new { ok = false, error = $"type must be one of {string.Join(", ", BacklogItem.Prefixes.Keys)}" }, json, statusCode: 400);
+                if (!Req.Store.Project.RecordTypes().Has("backlog", next))
+                    return Results.Json(new { ok = false, error = $"type must be one of {string.Join(", ", Req.Store.Project.RecordTypes().Names("backlog"))}" }, json, statusCode: 400);
+                // Retyping INTO a retired type makes one more of it, which is what
+                // retiring stops (STORY-0067). A record already of the type keeps
+                // it, and the edit mask re-sends it on every save.
+                if (next != item.Type && Req.Store.Project.RecordTypes().CreateProblem("backlog", next) is { } retiredType)
+                    return Results.Json(new { ok = false, error = retiredType }, json, statusCode: 400);
                 text = Md.SetFrontmatter(text, "type", next);
                 retype = next;
                 break;
@@ -1367,13 +1615,6 @@ app.MapPost("/api/backlog/{id:int}", async (int id, HttpRequest req) =>
             case "labels" or "links" when v.ValueKind == JsonValueKind.Array:
                 text = Md.SetFrontmatter(text, key, Md.ListValue(v.EnumerateArray().Select(e => e.GetString() ?? "")));
                 break;
-            case "resolution" when v.ValueKind == JsonValueKind.String:
-            {
-                var (resError, withRes) = SetResolution(text, str);
-                if (resError is not null) return Results.Json(new { ok = false, error = resError }, json, statusCode: 400);
-                text = withRes;
-                break;
-            }
             case "description":
                 text = Md.SetSection(text, "## Description", str);
                 break;
@@ -1394,10 +1635,17 @@ app.MapPost("/api/backlog/{id:int}", async (int id, HttpRequest req) =>
     // a story in `review` demoted to a task. Clamp AFTER the loop: JSON object
     // keys have no order, so "did the status also change" is only answerable
     // once every key has been applied.
+    // Where it lands is mapped by what the status MEANS (STORY-0071): its role,
+    // then for a built-in status down the canonical order, then its category,
+    // else the new type's start — unless the client chose (`statusMap`), which a
+    // page does when nothing matched and the start would be a guess.
     if (retype is not null && retype != item.Type)
     {
         var effective = newStatus ?? item.Status;
-        var clamped = BacklogItem.ClampStatus(retype, effective);
+        var to = Req.Store.Project.RecordTypes().For("backlog", retype);
+        var (mapError, chosen) = to.Allows(effective) ? (null, null) : StatusMapChoice(patch, effective, to);
+        if (mapError is not null) return Results.Json(new { ok = false, error = mapError }, json, statusCode: 400);
+        var clamped = chosen ?? BacklogItem.ClampStatus(retype, effective, item.Type);
         if (clamped != effective) text = Md.SetFrontmatter(text, "status", clamped);
     }
 
@@ -1415,6 +1663,15 @@ app.MapPost("/api/backlog/{id:int}", async (int id, HttpRequest req) =>
         else changes.Add(new FieldChange("status", statusBefore, finalStatus));
     }
     else if (si >= 0) changes.RemoveAt(si);      // clamped straight back: nothing happened
+
+    // The resolution after the status and the clamp, so it is checked against
+    // where this patch leaves the item, in the type it leaves it (STORY-0064).
+    if (PatchKey(patch, "resolution") is { ValueKind: JsonValueKind.String } resv)
+    {
+        var (resError, withRes) = SetResolution(loaded, text, resv.GetString() ?? "", "backlog", retype ?? item.Type);
+        if (resError is not null) return Results.Json(new { ok = false, error = resError }, json, statusCode: 400);
+        text = withRes;
+    }
 
     if (ApplyFields(ref text, "backlog", retype ?? item.Type, patch, creating: false) is { } fieldError)
         return Results.Json(new { ok = false, error = fieldError }, json, statusCode: 400);
@@ -1435,12 +1692,25 @@ app.MapPost("/api/backlog/{id:int}", async (int id, HttpRequest req) =>
     text = RecordHistory.Append(text, actor, changes);
     text = Md.SetFrontmatter(text, "updated", Md.Now());
 
-    if (retype is not null && retype != item.Type)
+    // Whether the FILE must move is the file's own prefix's question, not the
+    // record's: the `type:` line wins over the prefix (BacklogItem.Parse), so a
+    // hand-edited STORY- file saying `type: task` reads as a task, and setting
+    // it back to story changes the type but must not "rename" STORY-0004.md
+    // onto itself — writing the new file and deleting the old one would then
+    // delete the record. A file under an earlier prefix of the same type stays
+    // where it is, as a prefix change never renames a file. The name compare
+    // ignores case: on Windows a story-0004.md IS STORY-0004.md, and anywhere
+    // else leaving its case alone loses nothing.
+    var renameTo = retype is null ? null
+        : Path.Combine(Req.Store.BacklogDir, Numbering.Current.FileName("backlog", retype, id));
+    if (renameTo is not null
+        && (retype != item.Type || (BacklogItem.PrefixType(item.FileName) is { } fileType && fileType != retype))
+        && !string.Equals(Path.GetFileName(renameTo), Path.GetFileName(path), StringComparison.OrdinalIgnoreCase))
     {
         // Write the NEW file first, then drop the old one: an interruption
         // between the two leaves the record duplicated (visible, fixable by
         // hand) rather than deleted (gone).
-        var next = Path.Combine(Req.Store.BacklogDir, Numbering.Current.FileName("backlog", retype, id));
+        var next = renameTo;
         await Req.Store.WriteRecord(next, text, commit: false);
         File.Delete(path);
         // The rename is one commit: the new file and the old one's removal.
@@ -1649,7 +1919,7 @@ app.MapPost("/api/backlog/{id:int}/duplicate-of", async (int id, HttpRequest req
         var targetBug = LoadOne(Req.Store.BugsDir, r.Id);
         if (targetBug is null) return Results.Json(new { ok = false, error = $"no bug #{r.Id} to point at" }, json, statusCode: 404);
         targetTitle = targetBug.Title;
-        targetType = "";
+        targetType = targetBug.Type;   // a bug type's own prefix, when it has one
         targetPath = BugPath(Req.Store.BugsDir, r.Id);
     }
     else
@@ -1673,13 +1943,17 @@ app.MapPost("/api/backlog/{id:int}/duplicate-of", async (int id, HttpRequest req
     text = Md.SetFrontmatter(text, "links", Md.ListValue(links));
 
     // `assignee` is deliberately untouched: dropping a duplicate is not a handback.
+    // The type's `dropped` status (a role, STORY-0066), else its `done` one.
+    var ended = Req.Store.Project.RecordTypes().For("backlog", self.Type).PutDown;
+    if (DuplicateProblem("backlog", self.Type, ended) is { } dupError)
+        return Results.Json(new { ok = false, error = dupError }, json, statusCode: 400);
     var was = (Md.GetFrontmatter(text, "status") ?? "").Trim();
-    if (was != "dropped")
+    if (was != ended)
     {
-        text = Md.SetFrontmatter(text, "status", "dropped");
-        text = RecordHistory.Append(text, actor, new[] { new FieldChange("status", was, "dropped") });
+        text = Md.SetFrontmatter(text, "status", ended);
+        text = RecordHistory.Append(text, actor, new[] { new FieldChange("status", was, ended) });
     }
-    text = SetResolution(text, "duplicate").Text;     // STORY-0050: how it ended
+    text = Md.SetFrontmatterAfter(text, "resolution", "duplicate", "status");     // STORY-0050: how it ended
     // AppendComment is LAST in any multi-step write: it appends at end of file and
     // bumps `updated`, and History must already be above the thread.
     text = Md.AppendComment(text, actor,
@@ -1756,7 +2030,7 @@ app.MapGet("/api/search", (string? q, int? limit) =>
     foreach (var bug in LoadAll(Req.Store.BugsDir))
     {
         Consider(new SearchDoc(
-            Store: "bugs", Id: bug.Id, Ref: Numbering.Current.Format("bugs", "", bug.Id), Type: bug.Type,
+            Store: "bugs", Id: bug.Id, Ref: Numbering.Current.Format("bugs", bug.Type, bug.Id), Type: bug.Type,
             Title: bug.Title, Status: bug.Status, Assignee: bug.Assignee, Updated: bug.Updated,
             Description: bug.Description,
             Extra: string.Join(' ', bug.Labels.Concat(new[] { bug.Subsystem, bug.Severity }).Concat(bug.Fields.Values)),
@@ -1776,15 +2050,46 @@ app.MapGet("/api/search", (string? q, int? limit) =>
 
     // Best field first, then most recently touched — what you were working on
     // is what you are most likely looking for.
+    //
+    // Each hit says what its type is CALLED and which glyph it wears, from
+    // this store's record-type table (EPIC-0063, STORY-0068), and whether it
+    // is a type of the project's own: the search page's Type column reads
+    // "Question", not "question", and a Question in the dropdown wears its
+    // own icon. The table is this
+    // copy's, so the tracker's hits (asked of /t/api) carry the tracker's
+    // words. A type the table does not know keeps its own name and no icon.
+    // `customStatus` says the status is not one of the store's built-in
+    // vocabulary: the UI shows the labels only for a type of the project's own
+    // or a status of the project's own, so an unconfigured project's results
+    // read exactly as they did ("task", "in-progress"). A built-in type or
+    // status the project RELABELLED (STORY-0073: Chore called Maintenance, its
+    // `investigation` Doing) says so with `typeRelabelled` / `statusRelabelled`
+    // — its label differs from the seed's — and is shown by that label too, as
+    // every list and picker shows it.
+    var types = RecordTypes.Current;
+    var seed = RecordTypes.Seed;
     var results = hits
         .OrderBy(h => h.Rank)
         .ThenByDescending(h => h.Doc.Updated, StringComparer.Ordinal)
         .Take(take)
-        .Select(h => new
+        .Select(h =>
         {
-            store = h.Doc.Store, id = h.Doc.Id, @ref = h.Doc.Ref, type = h.Doc.Type,
-            title = h.Doc.Title, status = h.Doc.Status, assignee = h.Doc.Assignee,
-            updated = h.Doc.Updated, where = h.Where, snippet = h.Snippet,
+            var entry = types.Find(h.Doc.Store, h.Doc.Type);
+            var seedEntry = entry?.Custom == true ? null : seed.Find(h.Doc.Store, h.Doc.Type);
+            var statusLabel = types.For(h.Doc.Store, h.Doc.Type).Known(h.Doc.Status)?.Label ?? h.Doc.Status;
+            var seedStatus = seedEntry?.Known(h.Doc.Status);
+            return new
+            {
+                store = h.Doc.Store, id = h.Doc.Id, @ref = h.Doc.Ref, type = h.Doc.Type,
+                typeLabel = entry?.Label ?? h.Doc.Type, typeIcon = entry?.Icon ?? "", custom = entry?.Custom == true,
+                title = h.Doc.Title, status = h.Doc.Status,
+                typeRelabelled = entry is not null && seedEntry is not null && entry.Label != seedEntry.Label,
+                statusLabel,
+                customStatus = !RecordTypes.BuiltinStatuses(h.Doc.Store).Any(s => s.Name == h.Doc.Status),
+                statusRelabelled = seedStatus is not null && statusLabel != seedStatus.Label,
+                assignee = h.Doc.Assignee,
+                updated = h.Doc.Updated, where = h.Where, snippet = h.Snippet,
+            };
         })
         .ToList();
 
@@ -1825,7 +2130,7 @@ object ConfigPayload(Store s, string? slug = null) => new
     assignees = s.Project.Assignees(),
     // Custom fields, hidden built-ins and custom statuses per record type, and
     // what was wrong with them — read at module load, like the roster.
-    schema = SchemaPayload(s.Project.Schema()),
+    schema = SchemaPayload(s.Project.RecordTypes()),
     // The move tables, their flows and the custom actions (RecordWorkflow.cs).
     workflow = s.Project.Workflow(),
     // How references are written: prefixes, padding, and every prefix still read.
@@ -2002,35 +2307,265 @@ app.MapPost("/api/project/collaborators", async (HttpRequest req) =>
 // in a committed file. Removing a custom status that records still hold is
 // refused with the count — those records would otherwise hold a status nothing
 // knows the category of.
+//
+// `resolutions` (STORY-0064), when the request carries it, is each store's own
+// part of the resolution catalogue — `{ bugs: [{name, label}], backlog: [...] }`,
+// never the six built-in words — and is saved in the same write: a status may
+// allow a resolution this very save adds. Without it the catalogue stays as it
+// is, and so does a store the request leaves out. Removing an entry rewrites no
+// record; a status that still allows it is refused, like any other name the
+// catalogue lacks.
 app.MapPost("/api/project/schema", async (HttpRequest req) =>
 {
     var body = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body, json) ?? new();
     if (!body.TryGetValue("schema", out var sv) || sv.ValueKind != JsonValueKind.Object)
         return Results.Json(new { ok = false, error = "schema object required" }, json, statusCode: 400);
-    var next = RecordSchema.Parse(JsonNode.Parse(sv.GetRawText()));
-    if (next.Warnings.Count > 0)
-        return Results.Json(new { ok = false, error = string.Join("\n", next.Warnings), problems = next.Warnings }, json, statusCode: 400);
-
+    // A store the request does not name keeps what the file has, as the
+    // catalogue below does. A page that shows one store (a backlog-only clone,
+    // tracker mode) sends that store alone, and must not take the other store's
+    // fields, statuses and types out of a shared project.json — least of all
+    // its types of the project's own, which would read as deleted, with
+    // records nobody here can count.
+    var schemaNode = JsonNode.Parse(sv.GetRawText())!.AsObject();
+    // The stores this save leaves as the file has them. They are written back
+    // byte for byte (SetSchema), and a problem they ALREADY have — a hand edit
+    // the page cannot show, let alone fix — does not refuse the save: only what
+    // this save brings is refused, as with numbering below.
+    var untouched = RecordTypes.Stores.Where(st => !schemaNode.ContainsKey(st)).ToList();
+    var keptSchema = new JsonObject();
+    if (Req.Store.Project.Document()["schema"] is JsonObject hadSchema)
+        foreach (var store in untouched)
+            if (hadSchema[store] is { } kept)
+            {
+                schemaNode[store] = kept.DeepClone();
+                keptSchema[store] = kept.DeepClone();
+            }
+    var next = RecordSchema.Parse(schemaNode);
+    var keptParsed = RecordSchema.Parse(keptSchema);
+    var schemaProblems = next.Warnings.Except(keptParsed.Warnings).ToList();
+    if (schemaProblems.Count > 0)
+        return Results.Json(new { ok = false, error = string.Join("\n", schemaProblems), problems = schemaProblems }, json, statusCode: 400);
+    JsonNode? nextResolutions = null;
+    HashSet<string>? sentResolutions = null;
+    if (body.TryGetValue("resolutions", out var rv) && rv.ValueKind != JsonValueKind.Null)
+    {
+        if (rv.ValueKind != JsonValueKind.Object)
+            return Results.Json(new { ok = false, error = "resolutions must be an object of lists by store" }, json, statusCode: 400);
+        nextResolutions = JsonNode.Parse(rv.GetRawText());
+        sentResolutions = nextResolutions!.AsObject().Select(kv => kv.Key).ToHashSet();
+        var unknownStore = nextResolutions!.AsObject().Select(kv => kv.Key).Where(k => !RecordTypes.Stores.Contains(k)).ToList();
+        if (unknownStore.Count > 0)
+            return Results.Json(new { ok = false, error = $"resolutions: unknown store '{unknownStore[0]}' (expected bugs or backlog)" }, json, statusCode: 400);
+        // A store the request does not name keeps what the file has. A page
+        // that shows one store (a backlog-only clone, tracker mode) sends that
+        // store's catalogue alone, and must not take the other store's entries
+        // out of a shared project.json it cannot even show.
+        if (Req.Store.Project.Document()["resolutions"] is JsonObject had)
+            foreach (var (store, list) in had)
+                if (RecordTypes.Stores.Contains(store) && !nextResolutions.AsObject().ContainsKey(store) && list is not null)
+                    nextResolutions[store] = list.DeepClone();
+    }
+    // A TYPE'S PREFIX (STORY-0067) is part of the type from the moment it
+    // exists, so a new type's is saved in this same write: `numbering` in the
+    // request is `{ bugs: { <type>: "INC" }, backlog: { <type>: "Q" } }`, for
+    // the project's own types only — a built-in type's prefix is the Numbering
+    // section's. A backlog type given none files under its name in capitals; a
+    // bug type given none (or "") shares the bug store's prefix.
     var before = Req.Store.Project.Schema();
+    var beforeCustom = before.CustomTypes();
+    var nextCustom = next.CustomTypes();
+    var numberingNode = Req.Store.Project.Document()["numbering"]?.DeepClone() as JsonObject ?? new JsonObject();
+    var numberingChanged = false;
+    JsonObject StoreNode(string store) => numberingNode[store] as JsonObject ?? (JsonObject)(numberingNode[store] = new JsonObject());
+    // A type this save deletes leaves the prefix map (it is no type to file
+    // under any more), but nothing it filed under is forgotten: Carry moves its
+    // prefix into `previous` — the bug store's flat list, or the backlog's
+    // `previous.<type>`, which keeps what the type had there too. Its records
+    // may be in the trash or in git history, and an id is never reused
+    // (Numbering.cs), so those prefixes keep counting and keep their meaning.
+    foreach (var store in RecordTypes.Stores)
+        foreach (var gone in (beforeCustom.GetValueOrDefault(store) ?? Array.Empty<string>()).Except(nextCustom.GetValueOrDefault(store) ?? Array.Empty<string>()))
+        {
+            numberingChanged = true;
+            if (StoreNode(store)["prefix"] is JsonObject pm) pm.Remove(gone);
+        }
+    if (body.TryGetValue("numbering", out var nbv) && nbv.ValueKind == JsonValueKind.Object)
+    {
+        var bad = new List<string>();
+        foreach (var storeProp in nbv.EnumerateObject())
+        {
+            var store = storeProp.Name;
+            if (!RecordTypes.Stores.Contains(store) || storeProp.Value.ValueKind != JsonValueKind.Object)
+            {
+                bad.Add($"numbering: '{store}' is not bugs or backlog, with a prefix per type.");
+                continue;
+            }
+            foreach (var tp in storeProp.Value.EnumerateObject())
+            {
+                if (!(nextCustom.GetValueOrDefault(store) ?? Array.Empty<string>()).Contains(tp.Name))
+                {
+                    bad.Add($"numbering.{store}: '{tp.Name}' is not a {store} type of the project's own; a built-in type's prefix is set under Name and number.");
+                    continue;
+                }
+                var prefix = tp.Value.ValueKind == JsonValueKind.String ? (tp.Value.GetString() ?? "").Trim() : "";
+                var sn = StoreNode(store);
+                if (store == "backlog")
+                {
+                    var map = sn["prefix"] as JsonObject ?? (JsonObject)(sn["prefix"] = new JsonObject());
+                    if (prefix.Length > 0) map[tp.Name] = prefix; else map.Remove(tp.Name);
+                }
+                else
+                {
+                    // The bug store's one string becomes `{ "*": … }` the first
+                    // time a bug type has a prefix of its own.
+                    if (sn["prefix"] is not JsonObject map)
+                    {
+                        var shared = sn["prefix"] is JsonValue pv0 && pv0.TryGetValue<string>(out var s0) && s0.Trim().Length > 0 ? s0.Trim() : RecordTypes.BugPrefix;
+                        map = new JsonObject { ["*"] = shared };
+                        sn["prefix"] = map;
+                    }
+                    if (prefix.Length > 0) map[tp.Name] = prefix; else map.Remove(tp.Name);
+                }
+                numberingChanged = true;
+            }
+        }
+        if (bad.Count > 0)
+            return Results.Json(new { ok = false, error = string.Join("\n", bad), problems = bad }, json, statusCode: 400);
+    }
+    var numberingProblems = new List<string>();
+    var nextNumbering = Numbering.Parse(numberingNode, numberingProblems, nextCustom);
+    var savedNumbering = Numbering.Carry(Req.Store.Project.Numbering(), nextNumbering);
+    // Every prefix in play is checked, not only the ones this save sent: a new
+    // custom type's DEFAULT prefix may be one another type already reads.
+    numberingProblems.AddRange(savedNumbering.Clashes());
+    // ...but only what THIS save brings is refused. A problem the file already
+    // has — a hand-typed pad, a clash an older numbering save let through — is
+    // the Name and number section's to fix, and must not stop someone adding a
+    // field to Story.
+    var hadProblems = new List<string>();
+    hadProblems.AddRange(Numbering.Parse(Req.Store.Project.Document()["numbering"], hadProblems, beforeCustom).Clashes());
+    numberingProblems = numberingProblems.Except(hadProblems).ToList();
+    if (numberingProblems.Count > 0)
+        return Results.Json(new { ok = false, error = string.Join("\n", numberingProblems), problems = numberingProblems }, json, statusCode: 400);
+
+    // The role rules (STORY-0066) and the resolution rules (STORY-0064) need each
+    // type's whole lifecycle — its built-in statuses, what the overrides change
+    // and the statuses this save adds — and the catalogue it is saved with, so
+    // they are checked on the table the save WOULD give, before anything is written.
+    var nextTable = RecordTypes.Build(next, savedNumbering,
+        nextResolutions ?? Req.Store.Project.Document()["resolutions"]);
+    // What the stores this save touches in neither half (schema, catalogue)
+    // already break, read alone: the file's problem, not this save's.
+    var untouchedBoth = untouched.Where(st => sentResolutions is null || !sentResolutions.Contains(st)).ToList();
+    var keptBothSchema = new JsonObject();
+    foreach (var st in untouchedBoth)
+        if (keptSchema[st] is { } ks) keptBothSchema[st] = ks.DeepClone();
+    var keptBothResolutions = new JsonObject();
+    if (Req.Store.Project.Document()["resolutions"] is JsonObject hadRes)
+        foreach (var st in untouchedBoth)
+            if (hadRes[st] is { } kr) keptBothResolutions[st] = kr.DeepClone();
+    var keptTable = RecordTypes.Build(RecordSchema.Parse(keptBothSchema), savedNumbering, keptBothResolutions);
+    var tableProblems = nextTable.Warnings.Except(keptTable.Warnings).ToList();
+    if (nextResolutions is not null && tableProblems.Count > 0)
+        return Results.Json(new { ok = false, error = string.Join("\n", tableProblems), problems = tableProblems }, json, statusCode: 400);
+    var typeProblems = nextTable.TypeProblems.Except(keptTable.TypeProblems).ToList();
+    if (typeProblems.Count > 0)
+        return Results.Json(new { ok = false, error = string.Join("\n", typeProblems), problems = typeProblems }, json, statusCode: 400);
+
     var held = new List<string>();
+    var table = Req.Store.Project.RecordTypes();
     foreach (var (store, types) in before.Types)
     {
         var records = store == "bugs"
             ? (Req.Store.HasBugs ? LoadAll(Req.Store.BugsDir).Select(b => (b.Type, b.Status)).ToList() : new())
             : (Req.Store.HasBacklog ? LoadBacklog(Req.Store.BacklogDir).Select(i => (i.Type, i.Status)).ToList() : new());
         foreach (var (type, spec) in types)
+        {
+            // A type of the project's own that still has records cannot be
+            // deleted (STORY-0067): its records would read as a type nobody
+            // knows. Retiring it keeps them, and stops new ones.
+            if (spec.IsCustom && !next.For(store, type).IsCustom)
+            {
+                var entry = table.Find(store, type);
+                // Whether it still has records is only known where its store is.
+                if (store == "bugs" ? !Req.Store.HasBugs : !Req.Store.HasBacklog)
+                {
+                    held.Add($"{entry?.Label ?? type} cannot be deleted here: this project has no {store} folder, so its records cannot be counted. Delete it where the {store} are, or retire it.");
+                    continue;
+                }
+                var count = records.Count(r => r.Type == type);
+                var plural = (count == 1 ? entry?.Word : entry?.Plural.ToLowerInvariant()) ?? type;
+                if (count > 0) held.Add($"{entry?.Label ?? type} cannot be deleted: {count} {plural} still {(count == 1 ? "has" : "have")} it as their type. Retire it instead — its records keep reading, and no new ones can be made.");
+                continue;
+            }
             foreach (var st in spec.Statuses)
             {
                 if (next.HasStatus(store, type, st.Name)) continue;
                 var n = records.Count(r => r.Type == type && r.Status == st.Name);
                 if (n > 0) held.Add($"'{st.Name}' is held by {n} {type} record{(n == 1 ? "" : "s")}; move them to another status first.");
             }
+            // A BUILT-IN status this save takes off the type (STORY-0073) is held
+            // to the same rule: records that stand in it would be left in a
+            // status their type no longer walks, and nothing rewrites a record.
+            // Only what this save removes is counted — one removed before, that
+            // a record came to hold since (a pull), stops no other change.
+            if (spec.IsCustom) continue;
+            var entry0 = table.Find(store, type);
+            foreach (var (sname, o) in next.For(store, type).Overrides)
+            {
+                if (!o.Removed || spec.Overrides.GetValueOrDefault(sname)?.Removed == true) continue;
+                if (store == "bugs" ? !Req.Store.HasBugs : !Req.Store.HasBacklog) continue;
+                var n = records.Count(r => r.Type == type && r.Status == sname);
+                if (n == 0) continue;
+                var what = n == 1 ? entry0?.Word ?? type : entry0?.Plural.ToLowerInvariant() ?? type;
+                var stLabel = entry0?.Status(sname)?.Label ?? sname;
+                held.Add($"{entry0?.Label ?? type}: {stLabel} cannot be removed — {n} {what} still {(n == 1 ? "holds" : "hold")} it. Move {(n == 1 ? "it" : "them")} to another status first, or keep the status.");
+            }
+        }
     }
     if (held.Count > 0)
         return Results.Json(new { ok = false, error = string.Join("\n", held), problems = held }, json, statusCode: 409);
 
-    var saved = Req.Store.Project.SetSchema(next);
-    return Results.Json(new { ok = true, schema = SchemaPayload(saved) }, json);
+    if (Req.Store.Project.SetSchema(next, nextResolutions, numberingChanged ? savedNumbering : null,
+            keepSchema: untouched,
+            keepResolutions: RecordTypes.Stores.Where(st => sentResolutions is null || !sentResolutions.Contains(st)).ToList()) is { } unwritable)
+        return Results.Json(new { ok = false, error = $"{unwritable}; fix the file by hand first" }, json, statusCode: 409);
+    // A record read by its prefix may be of another type now.
+    Records.Reparse(Req.Store);
+    return Results.Json(new
+    {
+        ok = true, schema = SchemaPayload(Req.Store.Project.RecordTypes()), numbering = Req.Store.Project.Numbering().ToJson(),
+    }, json);
+});
+
+// The record-type table, as the UI and the skills read it (docs/record-types.md):
+// every type of each store with its label, prefix, icon, parents and statuses —
+// roles and resolutions included — each store's resolution catalogue, the schema
+// it was built from, and what was wrong with the file. The same `recordTypes` and
+// `resolutions` ride in /api/config's `schema`; this is for a reader that wants
+// the table alone, like an agent with the bridge running (STORY-0072).
+//
+// What an agent needs besides the table is here too, so one read is enough:
+// `numbering`, because a file is named by its type's prefix AND the store's
+// padding, which the table does not carry; and `path`, the project.json the
+// table was read from. The skills forbid taking an answer from a bridge that
+// may be serving some other project, so they read this one only after
+// checking that `path` is the file they resolved themselves — the same field
+// GET /api/project has always sent. Served at /t/api/project/schema for the
+// tracker, whose project.json is its own.
+app.MapGet("/api/project/schema", () =>
+{
+    var table = Req.Store.Project.RecordTypes();
+    return Results.Json(new
+    {
+        ok = true,
+        path = Req.Store.Project.Path,
+        recordTypes = table.ToJson(),
+        resolutions = table.ResolutionsJson(),
+        schema = table.Schema.ToJson(),
+        numbering = Req.Store.Project.Numbering().ToJson(),
+        warnings = table.Schema.Warnings.Concat(table.Warnings).Concat(table.TypeProblems).ToList(),
+    }, json);
 });
 
 // The numbering, saved from Settings › Record types. A prefix the save replaces is
@@ -2041,23 +2576,21 @@ app.MapPost("/api/project/numbering", async (HttpRequest req) =>
     if (!body.TryGetValue("numbering", out var nv) || nv.ValueKind != JsonValueKind.Object)
         return Results.Json(new { ok = false, error = "numbering object required" }, json, statusCode: 400);
     var problems = new List<string>();
-    var next = Numbering.Parse(JsonNode.Parse(nv.GetRawText()), problems);
+    // The project's own types may hold prefixes too (STORY-0067).
+    var next = Numbering.Parse(JsonNode.Parse(nv.GetRawText()), problems, Req.Store.Project.Schema().CustomTypes());
     if (problems.Count > 0)
         return Results.Json(new { ok = false, error = string.Join("\n", problems), problems }, json, statusCode: 400);
     var saved = Numbering.Carry(Req.Store.Project.Numbering(), next);
     // A prefix still READ by one store or type — a default, or one an earlier
     // save replaced — cannot become another's: `STORY-7` written last year would
-    // then name a bug.
-    var bugSet = saved.BugPrefixes().ToHashSet(StringComparer.OrdinalIgnoreCase);
-    foreach (var (p, t) in saved.BacklogPrefixes())
-        if (bugSet.Contains(p)) problems.Add($"'{p}' already names {(saved.BugPrefix.Equals(p, StringComparison.OrdinalIgnoreCase) ? "bugs" : $"{t} records written earlier")}, so it cannot also name {t} records.");
-    foreach (var (p, t) in saved.BacklogPrefixes())
-        foreach (var (q, u) in saved.BacklogPrefixes())
-            if (t != u && p.Equals(q, StringComparison.OrdinalIgnoreCase) && string.CompareOrdinal(t, u) < 0)
-                problems.Add($"'{p}' would name both {t} and {u} records.");
+    // then name a bug. A clash the file already holds (an older save checked
+    // less) is not this save's doing, so it does not stop it; a save that
+    // changes nothing about it leaves it as it was.
+    problems.AddRange(saved.Clashes().Except(Req.Store.Project.Numbering().Clashes()));
     if (problems.Count > 0)
         return Results.Json(new { ok = false, error = string.Join("\n", problems.Distinct()), problems = problems.Distinct() }, json, statusCode: 400);
     Req.Store.Project.SetNumbering(saved);
+    Records.Reparse(Req.Store);
     return Results.Json(new { ok = true, numbering = saved.ToJson() }, json);
 });
 
@@ -2278,7 +2811,7 @@ app.MapPost("/api/project/workflow", async (HttpRequest req) =>
     if (!body.TryGetValue("workflow", out var wv) || wv.ValueKind is not (JsonValueKind.Object or JsonValueKind.Null))
         return Results.Json(new { ok = false, error = "workflow object required" }, json, statusCode: 400);
     var node = wv.ValueKind == JsonValueKind.Null ? null : JsonNode.Parse(wv.GetRawText());
-    var problems = RecordWorkflow.Check(node, Req.Store.Project.Schema());
+    var problems = RecordWorkflow.Check(node, Req.Store.Project.RecordTypes());
     if (problems.Count > 0)
         return Results.Json(new
         {
@@ -2979,8 +3512,10 @@ static async Task<(string? Text, string Error)> EditCommentIn(string path, int i
 
 // A bug's file: the one it already has, under any prefix or padding the store has
 // used, or the name the project's numbering gives a new one.
-static string BugPath(string dir, int id) =>
-    Numbering.Current.Find(dir, "bugs", id) ?? Path.Combine(dir, Numbering.Current.FileName("bugs", "", id));
+// The file of bug `id`, under any prefix the bug store has used; a NEW one is
+// named for its `type` (a custom bug type may have a prefix of its own).
+static string BugPath(string dir, int id, string type = "") =>
+    Numbering.Current.Find(dir, "bugs", id) ?? Path.Combine(dir, Numbering.Current.FileName("bugs", type, id));
 
 /// "an epic", "a story". These messages are read by people on every rejected
 /// edit, and "a epic" reads as a bug in the tool.

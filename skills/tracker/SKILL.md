@@ -1,6 +1,6 @@
 ---
 name: tracker
-description: "Use when the user asks to track, chase, or update work they have assigned to other people in a BugDesk tracker (a directory of PROJ-/EPIC-/STORY-/TASK-NNNN.md files with target dates) — or asks what is overdue, what is due this week, or what somebody owes them. Also triggers when the user pastes meeting minutes, an email, a chat log or standup notes and wants the tracker updated from them. Triggers on \"/tracker\", \"/tracker intake\", \"what's overdue\", \"what did I assign to X\", \"update the tracker from these minutes\", \"chase list\", or any mention of a BugDesk tracker, a PROJ- record, or a target date on a tracked item."
+description: "Use when the user asks to track, chase, or update work they have assigned to other people in a BugDesk tracker (a directory of PROJ-/EPIC-/STORY-/TASK-NNNN.md files with target dates, plus any record type the tracker defines for itself under a prefix of its own, such as Q-0001.md or DECISION-0002.md) — or asks what is overdue, what is due this week, or what somebody owes them. Also triggers when the user pastes meeting minutes, an email, a chat log or standup notes and wants the tracker updated from them. Triggers on \"/tracker\", \"/tracker intake\", \"what's overdue\", \"what did I assign to X\", \"update the tracker from these minutes\", \"chase list\", or any mention of a BugDesk tracker, a PROJ- record, a <PREFIX>-NNNN record in it, or a target date on a tracked item."
 ---
 
 # /tracker
@@ -11,6 +11,8 @@ drives — one file per item, no database, no server — read and written direct
 **Do not call the BugDesk HTTP API**: everything it would tell you comes from
 the files, and a server listening on this machine may be serving a different
 project entirely, which in a tracker means writing about the wrong people.
+The one exception is reading the record-type table from a bridge that proves it
+serves this tracker (*Record types*, under Lifecycle).
 
 **What makes it different is who is not in the room.** The people this work is
 assigned to mostly have no access to this checkout and often do not know it
@@ -105,8 +107,9 @@ message. That single fact drives every rule below.
 { "collaborators": [ { "name": "priya", "agent": "priya_agent", "added": "2026-09-10" } ] }
 ```
 
-**Where it lives.** `BUGDESK_PROJECT` if set, otherwise
-`<project>/config/project.json`, beside the tickets — see the layout above.
+**Where it lives.** `<project>/bugdesk.json` if that file exists (a tracker
+set up before the roster moved), otherwise `<project>/config/project.json`,
+beside the tickets — see the layout above.
 Nothing here is committed anywhere, because a tracker is not in a repo; the
 committed/ignored split that `.bugdesk/` makes in a code project has nothing to
 divide here. A missing or malformed file is an empty roster, not an error.
@@ -199,7 +202,8 @@ The two fields that make this a tracker rather than a backlog:
   on a handback — same meaning in all three stores.
 
 Everything else behaves exactly as in `/backlog`: `type` must agree with the
-filename prefix (**the filename wins**), `parent` is a bare number, `created`
+filename prefix (if they disagree, **the `type:` line wins** when it names a
+known type, so change both together), `parent` is a bare number, `created`
 is set once, `updated` is set to the current UTC time to the minute
 (`YYYY-MM-DDTHH:MMZ`) on *any* edit, and comment headers are
 `### YYYY-MM-DDTHH:MMZ · author` (UTC to the minute).
@@ -259,6 +263,44 @@ In a tracker, `refined` matters much less than it does in a backlog — you are
 not grooming work for yourself, you are recording what somebody agreed to do.
 `draft` means "raised, not yet agreed"; `in-progress` means "they are on it".
 
+These are the built-in words. A project can give a status of its own a
+**role** — `start`, `ready`, `work`, `review`, `done`, `dropped` — or take one
+off a built-in status with `overrides`; then follow the role, not the word, as
+[`/backlog`](../backlog/SKILL.md) describes: a new item starts at its type's
+`start`, and a dropped one goes to its type's `dropped`. With nothing
+configured those are `draft` and `dropped`, as above.
+
+### Record types
+
+A tracker may define **types of its own** (a Question to chase, a Decision
+somebody owes the user) and may rename or retire the built-in ones. They are
+read exactly as *Record types* in [`/backlog`](../backlog/SKILL.md) says —
+where they are defined, what to call the file, which status each step goes to,
+which resolutions a finished status allows — with two differences:
+
+- **Where they are defined**: `schema.backlog.<type>` in the tracker's own
+  `project.json`, `<config>/project.json` (step 0 — beside the tickets, not in
+  any repo). Prefixes are in its `numbering.backlog`, its own resolutions in
+  `resolutions.backlog`.
+- **From the bridge**: a running BugDesk serves the tracker's table at
+  `GET /t/api/project/schema`, on `ASPNETCORE_URLS` when that is set in your
+  environment, otherwise `http://127.0.0.1:8766`. A BugDesk started as a
+  tracker on its own takes the next free port from 8766 and prints it at
+  startup, so there use the address the user gives you, and don't guess one.
+  Take its answer only when its `path` is that same `project.json`; otherwise,
+  or when nothing answers, read the file. Its `recordTypes.backlog` lists
+  each type's `label`, `prefix`, `retired` flag and `statuses` with their
+  `role`, `category` and, on a finished one, its `resolutions`.
+
+Find the type by what the user calls it ("chase the open questions" is the type
+labelled Question); file one at its type's `start` status, under its type's
+prefix (`Q-0031.md`; with no prefix of its own, its name in capitals, letters
+only, cut to twelve: `DECISION-0032.md`), with its required fields; **never file one of a retired type** — say so
+and ask what to file instead. "They are on it" is the type's `work` status,
+finished is its `done` (with a resolution its status allows, or none where it
+asks none), and dropped its `dropped`. A `finished` status of any type is off
+the schedule, as `done` and `dropped` are.
+
 ## Target dates
 
 The date is a **commitment somebody made**, not your estimate of when the work
@@ -280,8 +322,10 @@ after the work was delivered is not a problem.
 ## Operations
 
 **What is overdue / due** — read the frontmatter of every `PROJ-*.md`,
-`EPIC-*.md`, `STORY-*.md`, `TASK-*.md`. An item is overdue when it has a `due`
-in the past *and* its status is not `done` or `dropped`. Report worst-first,
+`EPIC-*.md`, `STORY-*.md`, `TASK-*.md`, and the files under any prefix of a
+type of the tracker's own. An item is overdue when it has a `due`
+in the past *and* its status is not `done` or `dropped` (nor any other
+`finished` status of its type). Report worst-first,
 **with the assignee's name in every line** — "3 items overdue" is a number
 someone nods at; "Priya — finance sign-off, 9 days late" is one they act on.
 
@@ -291,7 +335,8 @@ last said about it (the most recent comment). Do not draft the message unless
 asked; give them the facts it would be built from.
 
 **New** — scan every prefix for the max `id`, use `max + 1`. Write the file per
-the format above with `status: draft`, `created` today, `updated` now, `reporter`
+the format above, named by its type's prefix, with `status: draft` (the type's `start` status, when a
+project has moved that role), `created` today, `updated` now, `reporter`
 set to the human, and `parent` if you know it. Set `due` **only** if a date was
 actually given.
 
@@ -333,4 +378,7 @@ actually reported.
   Not to read a name, not to check the roster, not to save a record. It is
   optional tooling for the human, not a dependency of the file format — and in a
   tracker, an answer from a server pointed at another project means writing
-  about the wrong people.
+  about the wrong people. The only call allowed is the read in *Record types*,
+  after checking its `path`.
+- Don't file a record of a retired type, nor move one into a status its type
+  does not list.

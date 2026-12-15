@@ -43,12 +43,20 @@
  * has (defaultActions below), which a project edits like any other. And a move
  * into a finished status asks how the record ended — its `resolution` — unless
  * its flow sets that itself; a move out of one clears it.
+ *
+ * RESOLUTIONS BELONG TO FINISHED STATUSES (STORY-0064). What a move offers is
+ * what its TARGET status allows (the record-type table, ./schema.js), with that
+ * status's default preselected; a finished status that asks for none (backlog
+ * `done`) asks nothing. A flow's "Set a field" step that sets the resolution is
+ * checked against the statuses the flow can reach, as the bridge checks it.
  */
 
 import { CONFIG, apiUrl } from './instance.js';
 import {
-    RESOLUTIONS, STORE_TYPES, customFields, customStatuses, isFinished, isHidden, resolutionLabel, withCustomStatuses,
+    RESOLUTIONS, customFields, defaultResolutionFor, isCustomType, isFinished, isHidden, putDownStatus, recordTypes,
+    resolutionCatalogue, resolutionLabel, resolutionsFor, roleOf, statusLabelIn, statusesOf as typeStatuses, typeInfo,
 } from './schema.js';
+import { lifecycleMoves } from './lifecycle_moves.js';
 import { bugRef, formatRef, itemRefOf } from './refs.js';
 
 /* ── the configuration ──────────────────────────────────────────────── */
@@ -85,6 +93,18 @@ export function typeActions(store, type) {
     return missing.length ? [...list, ...missing] : list;
 }
 
+/**
+ * Can a record of this type be marked a duplicate (STORY-0064)? Only where the
+ * status it is put down in allows the resolution `duplicate` — as every
+ * built-in type's does, and as the bridge's duplicate acts require. A project
+ * that narrowed that status's resolutions is not offered the page's Duplicate
+ * button, rather than one the bridge refuses. In a type's own action list the
+ * action stays where the project put it: Settings › Workflow marks its
+ * "Resolution: duplicate" step, and the bridge refuses it by name.
+ */
+export const duplicateAllowed = (store, type) =>
+    resolutionsFor(store, type, putDownStatus(store, type)).some((r) => r.name === 'duplicate');
+
 /** The default actions a type's own `list` lacks and `wf` did not remove on purpose. */
 export function missingDefaults(wf, store, type, list) {
     const removed = wf?.removedDefaults?.[store]?.[type];
@@ -99,9 +119,88 @@ export const statusStep = (graph) =>
 const offeredIn = (a, status) => !Array.isArray(a.when) || !a.when.length || a.when.includes('*') || a.when.includes(status);
 
 /** The configured move table of a store (bugs) or a backlog type, or null. */
-export function configuredMoves(store, type) {
-    const t = store === 'bugs' ? W.bugs : W.backlog?.[type];
-    return Array.isArray(t?.moves) ? t.moves : null;
+export const configuredMoves = (store, type) => moveTable(W, store, type);
+
+/**
+ * The older move table `wf` keeps for a type: the bug store's one table, or a
+ * backlog type's own — or null.
+ *
+ * The bug store's table is one for every bug type, a type of the project's own
+ * included (STORY-0070): a copy of Bug, whose statuses are a bug's, moves by it
+ * as a bug does. But it was written for the bug's lifecycle, and a type with a
+ * lifecycle of its own takes only the rows that fit it (`rowsThatFit`) — from
+ * a status it has (or `*`) to a status it has — so it is never offered a move
+ * the bridge would refuse. When no row fits, it has no moves in that table at
+ * all, and moves along its own lifecycle (./lifecycle_moves.js), as a type with
+ * nothing configured does. When only some fit, they could leave it stranded —
+ * a lone "* → open" offers nothing at open and never reaches an end — so the
+ * statuses the fitting rows lead nowhere from, or never to an end from, keep
+ * their lifecycle moves besides (`waysOut`). A built-in bug type takes the
+ * table as it is written — the bridge lets a built-in bug hold any word — but
+ * for the statuses the project took off it (STORY-0073: a Chore without
+ * `testing`): a row INTO one of those is left out, since the bridge refuses
+ * it, and a row OUT of one stays, so a record left standing there can leave.
+ * A built-in backlog type's own table is read the same way.
+ */
+export function moveTable(wf, store, type, { keepRemoved = false } = {}) {
+    const t = store === 'bugs' ? wf?.bugs : wf?.backlog?.[type];
+    const rows = Array.isArray(t?.moves) ? t.moves : null;
+    // `keepRemoved`: Settings › Workflow reads the rows as written, so a save
+    // there keeps the rows into a status taken off, and they come back when
+    // it is used again (docs/record-types.md, Configured moves).
+    if (rows && !isCustomType(store, type)) return keepRemoved ? rows : withoutRemoved(store, type, rows);
+    if (!rows || store !== 'bugs') return rows;
+    const fit = rowsThatFit(store, type, rows);
+    return fit.length ? [...fit, ...waysOut(store, type, fit)] : null;
+}
+
+/** The statuses a built-in type no longer walks (STORY-0073), or none. */
+const removedOf = (store, type) => new Set(typeInfo(store, type)?.removed || []);
+
+/** Rows (or moves) whose target is not a status the type took off — the same
+ *  rows, untouched, for a type that removed nothing. */
+function withoutRemoved(store, type, rows) {
+    const gone = removedOf(store, type);
+    return gone.size ? rows.filter((m) => !gone.has(m?.to)) : rows;
+}
+
+/** The rows of a move table a type can take: from one of its statuses (or
+ *  `*`) to one of its statuses. */
+export function rowsThatFit(store, type, rows, { known = false } = {}) {
+    const have = new Set((known ? knownStatusesOf : statusesOf)(store, type));
+    return (Array.isArray(rows) ? rows : []).filter((m) => have.has(m?.to) && (m?.from === '*' || have.has(m?.from)));
+}
+
+/**
+ * What a type of the project's own takes from its lifecycle besides the rows
+ * of the bug store's table that fit it: the lifecycle moves of every status
+ * those rows offer no move out of, and of every unfinished status from which
+ * they never reach a finished one — so each of its records can always be
+ * moved, and always be finished. A lifecycle move to a status the rows already
+ * go to from there is left out. Rows in the table's shape, the message taken
+ * by a bug's built-in rule (every move but starting work).
+ */
+function waysOut(store, type, rows) {
+    const all = statusesOf(store, type);
+    const targets = (from) => new Set(rows.filter((m) => (m.from === from || m.from === '*') && m.to !== from).map((m) => m.to));
+    // The statuses that reach an end by these rows: the ends, then whatever leads to one.
+    const reaches = new Set(all.filter((s) => isFinished(store, type, s)));
+    for (let grew = true; grew;) {
+        grew = false;
+        for (const s of all) {
+            if (!reaches.has(s) && [...targets(s)].some((to) => reaches.has(to))) { reaches.add(s); grew = true; }
+        }
+    }
+    const out = [];
+    for (const from of all) {
+        const there = targets(from);
+        if (there.size && reaches.has(from)) continue;
+        for (const [label, to] of lifecycleMoves(store, type, from)) {
+            if (there.has(to)) continue;
+            out.push({ from, label, to, message: !(roleOf(store, type, from) === 'start' && roleOf(store, type, to) === 'work') });
+        }
+    }
+    return out;
 }
 
 /** The project's named flows, of one store or of all (STORY-0028). */
@@ -116,7 +215,12 @@ export const configuredFlows = (store = null, flows = W.flows) =>
  * fields too. Either way it is checked again against each row that uses it.
  */
 export const ANY_STORE = 'any';
-const ALL_TYPES = { bugs: STORE_TYPES.bugs.map(([t]) => t), backlog: STORE_TYPES.backlog.map(([t]) => t) };
+/** Every type of a store, from the record-type table (./schema.js). */
+const allTypes = (store) => recordTypes(store).map((t) => t.name);
+/** Every type of a store the record-type table has — the tracker-only level
+ *  too, in every mode — as the bridge checks a flow that names no types
+ *  (RecordWorkflow.Check: `table.Names(store)`). */
+export const storeTypeNames = (store) => allTypes(store);
 
 /**
  * A move's or an action's `flow` as a graph: the named flow its id names, or —
@@ -146,10 +250,10 @@ export function newFlowId(label, flows = []) {
  */
 export function flowSlots(wf) {
     const out = [];
-    const typeLabel = (store, t) => (store === 'bugs' ? { bug: 'Bug', regression: 'Regression', task: 'Chore' } : {})[t]
-        || t.charAt(0).toUpperCase() + t.slice(1);
+    const typeLabel = (store, t) => typeInfo(store, t)?.label || t.charAt(0).toUpperCase() + t.slice(1);
     for (const [i, m] of (wf?.bugs?.moves || []).entries()) {
-        out.push({ holder: m, store: 'bugs', types: ['bug', 'regression', 'task'], actions: false,
+        // The bug store's older move table is one for every bug type.
+        out.push({ holder: m, store: 'bugs', types: allTypes('bugs'), actions: false,
             owner: `Bugs › ${m.label || 'move'}`, where: `workflow.bugs.moves[${i}]` });
     }
     for (const [t, spec] of Object.entries(wf?.backlog || {})) {
@@ -180,6 +284,16 @@ export function flowSlots(wf) {
 
 /** What uses the named flow `id`: the slots that name it. */
 export const flowUses = (wf, id) => flowSlots(wf).filter((x) => x.ref === id);
+
+/**
+ * The moves of an older move table (`bugs.moves`, `backlog.<type>.moves`) that
+ * run the named flow `id`, as `{store, types, to}` — what `checkFlow`'s `moves`
+ * takes. Pass the workflow as it is SAVED (workflow_model's
+ * withoutTypeActions): a type the page left as it was keeps its older table,
+ * and the bridge checks each of those moves' flows with the move's target.
+ */
+export const moveTargets = (wf, id) => flowUses(wf, id).filter((u) => !u.actions && u.holder?.to)
+    .map((u) => ({ store: u.store, types: u.types, to: u.holder.to }));
 
 /**
  * Lift every flow stored inside a move or action out into a named flow, in
@@ -222,11 +336,15 @@ export function transitionFlow({ to, message = false, prompt = '', toLabel = to 
  * (STORY-0050): pick the master, link `duplicates <master>` with a comment on
  * the master, set the resolution, say so on the record, and end it — one save,
  * as POST …/duplicate-of always made it.
+ *
+ * It ends where the type PUTS A RECORD DOWN (STORY-0066): its `dropped` status,
+ * or its `done` one when it has none — `closed` for a bug, `dropped` for an
+ * item, exactly as the bridge's duplicate-of acts end it.
  */
-export function duplicateFlow(store) {
+export function duplicateFlow(store, type = store === 'bugs' ? 'bug' : 'story') {
     const P = { x: 0, y: 0 };
-    const bugs = store === 'bugs';
-    const ended = bugs ? 'closed' : 'dropped';
+    const ended = putDownStatus(store, type);
+    const closes = roleOf(store, type, ended) !== 'dropped';
     const nodes = [
         { id: 'start', type: 'start', label: 'Start', config: {}, position: P },
         { id: 'master', type: 'prompt', label: 'Pick the master', position: P,
@@ -236,7 +354,7 @@ export function duplicateFlow(store) {
         { id: 'resolution', type: 'set-field', label: 'Resolution: duplicate', position: P,
           config: { field: 'resolution', value: 'duplicate' } },
         { id: 'say', type: 'add-comment', label: 'Say what it was folded into', position: P,
-          config: { body: `${bugs ? 'Closed' : 'Dropped'} as a duplicate of \${input.master} — \${input.master.title}.` } },
+          config: { body: `${closes ? 'Closed' : 'Dropped'} as a duplicate of \${input.master} — \${input.master.title}.` } },
         { id: 'status', type: 'set-status', label: `Change status to ${ended}`, position: P, config: { status: ended } },
     ];
     return { nodes, connections: nodes.slice(1).map((n, i) => ({ source: nodes[i].id, sourcePort: 'out', target: n.id, targetPort: 'in' })) };
@@ -248,9 +366,11 @@ export function duplicateFlow(store) {
  * flow}` with the flow as a graph; offered in every status that is not finished.
  */
 export function defaultActions(store, type) {
-    const label = store === 'bugs' ? 'Mark as duplicate and close' : 'Mark as duplicate and drop';
+    // Closed or dropped, as the type's roles say where a duplicate ends.
+    const drops = roleOf(store, type, putDownStatus(store, type)) === 'dropped';
+    const label = drops ? 'Mark as duplicate and drop' : 'Mark as duplicate and close';
     const when = statusesOf(store, type).filter((st) => !finished(store, type, st));
-    return [{ id: 'duplicate', label, when, flow: duplicateFlow(store) }];
+    return [{ id: 'duplicate', label, when, flow: duplicateFlow(store, type) }];
 }
 
 /** The custom actions of a store and type (STORY-0007). */
@@ -259,24 +379,42 @@ export const configuredActions = (store, type) => {
     return Array.isArray(list) ? list : [];
 };
 
-/** Each backlog type's ladder of statuses. */
-const ITEM_LADDERS = {
-    project: ['draft', 'in-progress', 'done'],
-    epic: ['draft', 'refined', 'in-progress', 'done'],
-    story: ['draft', 'refined', 'in-progress', 'review', 'done'],
-    task: ['draft', 'in-progress', 'done'],
-};
-/** Every status a record of this store and type may hold, in order. */
+/**
+ * Every status a record of this store and type may hold, in order — the type's
+ * statuses in the record-type table (./schema.js): its ladder, `dropped` in the
+ * backlog, and the ones the project added, where it said. With no type, a bug
+ * may hold any bug type's: the first type's in order, then the others' own.
+ */
 export function statusesOf(store, type) {
-    if (store === 'bugs') {
-        const types = type ? [type] : ['bug', 'regression', 'task'];
-        const seen = new Set(['open', 'investigation', 'testing', 'closed']);
-        const out = withCustomStatuses('bugs', types[0], ['open', 'investigation', 'testing', 'closed']);
-        for (const t of types) for (const s of customStatuses('bugs', t)) if (!seen.has(s.name) && !out.includes(s.name)) out.push(s.name);
+    if (store === 'bugs' && !type) {
+        const out = [];
+        for (const t of allTypes('bugs')) for (const st of typeStatuses('bugs', t)) if (!out.includes(st.name)) out.push(st.name);
         return out;
     }
-    return withCustomStatuses('backlog', type, [...(ITEM_LADDERS[type] || ITEM_LADDERS.story), 'dropped']);
+    return typeStatuses(store, type).map((st) => st.name);
 }
+
+/**
+ * The statuses a workflow may NAME for a type: the ones it walks
+ * (`statusesOf`), then the built-in ones it took off in Settings › Record
+ * types (STORY-0073). The contract keeps the rows that name a removed status
+ * as written — a move into it, an action offered in it, a flow step that
+ * sets it — and only hides them (`moveTable`, `movesFor`) until it is used
+ * again, so the checks read this, not `statusesOf`, and a workflow saved
+ * before the removal still saves after it (RecordWorkflow.Statuses does the
+ * same). The pickers keep offering what the type walks alone.
+ */
+export function knownStatusesOf(store, type) {
+    const own = statusesOf(store, type);
+    const types = store === 'bugs' && !type ? allTypes('bugs') : [type];
+    const gone = types.flatMap((t) => [...removedOf(store, t)]).filter((x) => !own.includes(x));
+    return [...own, ...new Set(gone)];
+}
+
+/** A status's label in a type — what a page shows for it — or the name itself
+ *  for a status the type does not have. */
+export const statusLabelOf = (store, type, status) =>
+    typeStatuses(store, type).find((x) => x.name === status)?.label || status;
 
 /**
  * The moves on offer for one record, as `{label, to, message, flow, configured}`.
@@ -287,17 +425,22 @@ export function statusesOf(store, type) {
 export function movesFor(store, type, status, builtin = []) {
     const acts = typeActions(store, type);
     if (acts) {
+        // An action that moves into a status the type took off (STORY-0073) is
+        // one the bridge refuses: it stays in the list Settings shows, and is
+        // simply not offered while the status is gone.
+        const gone = removedOf(store, type);
         return acts.filter((a) => offeredIn(a, status))
             .map((a) => ({ a, to: statusStep(flowGraph(a.flow)) }))
-            .filter(({ to }) => to && to !== status)
+            .filter(({ to }) => to && to !== status && !gone.has(to))
             .map(({ a, to }) => ({ id: a.id, label: a.label, to, message: false, flow: a.flow || null, configured: true }));
     }
     const table = configuredMoves(store, type);
     if (!table) {
         return builtin.map(([label, to]) => ({
             label, to, configured: false,
-            // A bug's built-in rule: every move but starting work takes a message.
-            message: store === 'bugs' ? !(status === 'open' && to === 'investigation') : false,
+            // A bug's built-in rule: every move but starting work (from the
+            // type's start status to its work status) takes a message.
+            message: store === 'bugs' ? !(roleOf(store, type, status) === 'start' && roleOf(store, type, to) === 'work') : false,
             flow: null,
         }));
     }
@@ -338,27 +481,53 @@ export const LINK_VERBS = [
 const READABLE = [['status', 'Status'], ['type', 'Type'], ['reporter', 'Reporter']];
 
 /** The fields of a store's types, `[name, label]`, built-ins first. A flow
- *  for any record gets the fields both stores have. */
-export function fieldChoices(store, types, { readable = false } = {}) {
+ *  for any record gets the fields both stores have.
+ *
+ *  A built-in field every one of these types HIDES is not offered: hidden
+ *  means not on the type's form, so the pickers leave it out. It is still a
+ *  field of the record, which a flow could always set and read — the default
+ *  "Mark as duplicate" sets `resolution` on a type that hides it (STORY-0050)
+ *  — so with `known` it counts, and the checks read that (as RecordWorkflow
+ *  does, and as `knownStatusesOf` keeps a removed status): a workflow saved
+ *  before a field was hidden still saves after it. */
+export function fieldChoices(store, types, { readable = false, known = false } = {}) {
     if (store === ANY_STORE) {
-        const backlog = new Set(fieldChoices('backlog', ALL_TYPES.backlog, { readable }).map(([n]) => n));
-        return fieldChoices('bugs', ALL_TYPES.bugs, { readable }).filter(([n]) => backlog.has(n));
+        const backlog = new Set(fieldChoices('backlog', allTypes('backlog'), { readable, known }).map(([n]) => n));
+        return fieldChoices('bugs', allTypes('bugs'), { readable, known }).filter(([n]) => backlog.has(n));
     }
-    const out = [...SETTABLE[store]];
-    if (readable) for (const r of READABLE) if (!out.some(([n]) => n === r[0])) out.push(r);
+    const list = [...(types || [])];
+    const gone = (name) => !known && list.length > 0 && list.every((t) => isHidden(store, t, name));
+    const out = SETTABLE[store].filter(([n]) => !gone(n));
+    if (readable) for (const r of READABLE) if (!gone(r[0]) && !out.some(([n]) => n === r[0])) out.push(r);
     for (const t of types) {
         for (const f of customFields(store, t)) if (!out.some(([n]) => n === f.name)) out.push([f.name, f.label || f.name]);
     }
     return out;
 }
 
-/** Every status the records may hold — for any record, the ones both stores have. */
-function statusesFor(store, types) {
+/**
+ * A status as the "Change the status" step lists it: its label in the record-type
+ * table — a type of the project's own names its statuses in its own words —
+ * with the name beside it when the label says something else, since the name
+ * is what the step stores and what a hand-edited file holds.
+ */
+function statusName(store, types, status) {
+    const own = store === ANY_STORE ? null
+        : (types || []).map((t) => typeStatuses(store, t).find((x) => x.name === status)).find(Boolean);
+    const label = own?.label || (store === ANY_STORE ? statusLabelIn('bugs', status) || statusLabelIn('backlog', status) : statusLabelIn(store, status));
+    return label && label.toLowerCase() !== status.toLowerCase().replace(/-/g, ' ') ? `${label} (${status})` : (label || status);
+}
+
+/** Every status the records may hold — for any record, the ones both stores
+ *  have. With `known`, a built-in status a type took off counts too
+ *  (`knownStatusesOf`): what a check accepts, not what a picker offers. */
+function statusesFor(store, types, { known = false } = {}) {
     if (store === ANY_STORE) {
-        const backlog = new Set(statusesFor('backlog', ALL_TYPES.backlog));
-        return statusesFor('bugs', ALL_TYPES.bugs).filter((x) => backlog.has(x));
+        const backlog = new Set(statusesFor('backlog', allTypes('backlog'), { known }));
+        return statusesFor('bugs', allTypes('bugs'), { known }).filter((x) => backlog.has(x));
     }
-    return [...new Set(types.flatMap((t) => statusesOf(store, t)))];
+    const of = known ? knownStatusesOf : statusesOf;
+    return [...new Set(types.flatMap((t) => of(store, t)))];
 }
 
 const enumOf = (pairs, title, extra = {}) => ({
@@ -436,7 +605,7 @@ export function stepTypes(store, types, { actions: _actions = false } = {}) {
         { type_id: 'set-status', label: 'Change the status', category: 'record', icon: 'swap_horiz',
           description: 'Moves the record to this status when the flow is done. In a move\'s flow it is the move itself: the status the move goes to.',
           ports: [IN, OUT],
-          config_schema: { type: 'object', required: ['status'], properties: { status: enumOf(statuses.map((s) => [s, s]), 'To') } } },
+          config_schema: { type: 'object', required: ['status'], properties: { status: enumOf(statuses.map((s) => [s, statusName(store, types, s)]), 'To') } } },
     ];
 }
 
@@ -456,6 +625,18 @@ export const emptyFlow = () => ({ nodes: [{ id: 'start', type: 'start', label: '
 
 /* ── checking a flow ───────────────────────────────────────────────── */
 
+/** A type in a sentence, by its label in the record-type table, with its
+ *  article: "a question", "an incident", "a chore" for a bug's task. */
+export function typeWithArticle(store, type) {
+    const word = (typeInfo(store, type)?.label || type || '').toLowerCase();
+    return `${/^[aeiou]/.test(word) ? 'an' : 'a'} ${word}`;
+}
+
+/** What a check names the records of `types` by: one type by its label, several
+ *  (or a flow for any record) as "these records". */
+const recordsWord = (store, types) =>
+    (store !== ANY_STORE && Array.isArray(types) && types.length === 1 ? typeWithArticle(store, types[0]) : 'these records');
+
 const REF = /\$\{\s*([^}]+?)\s*\}/g;
 
 /**
@@ -463,26 +644,43 @@ const REF = /\$\{\s*([^}]+?)\s*\}/g;
  * severity, node_id, field?}`. The bridge checks the same things on save; this
  * is what lets the editor point at the step before anything is sent.
  */
-export function checkFlow(graph, store, types, { actions = false } = {}) {
+export function checkFlow(graph, store, types, { actions = false, to = null, moves = [] } = {}) {
     const out = [];
+    // A flow an older move table runs is checked by the bridge once per move,
+    // with that move's target among the statuses it reaches
+    // (RecordWorkflow.CheckMoves). `moves` is those moves (`moveTargets`), so a
+    // resolution step the target forbids is pointed at here, at the step, and
+    // not only in the bridge's answer to the save. Only that finding is taken
+    // from each: the rest is the same flow, checked the same way, below.
+    for (const m of moves) {
+        for (const f of checkFlow(graph, m.store, m.types, { actions, to: m.to })) {
+            if (f.code === 'resolution_not_allowed' && !out.some((x) => x.node_id === f.node_id && x.message === f.message)) out.push(f);
+        }
+    }
     const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+    // Where the flow can leave the record: its "Change the status" steps, and
+    // the move's own target when it is a move's flow.
+    const reach = [...new Set([...nodes.filter((n) => n?.type === 'set-status').map((n) => n.config?.status), to].filter(Boolean))];
     const known = new Set(stepTypes(store, types, { actions }).map((t) => t.type_id));
-    const settable = new Set(fieldChoices(store, types).map(([n]) => n));
-    const readable = new Set(fieldChoices(store, types, { readable: true }).map(([n]) => n));
-    const statuses = new Set(statusesFor(store, types));
+    const settable = new Set(fieldChoices(store, types, { known: true }).map(([n]) => n));
+    const readable = new Set(fieldChoices(store, types, { readable: true, known: true }).map(([n]) => n));
+    const statuses = new Set(statusesFor(store, types, { known: true }));
     const ids = new Set(nodes.map((n) => n.id));
+    // A flow checked for one type names it by its label, as the bridge does
+    // (RecordWorkflow.Records): "a question", "an incident".
+    const these = recordsWord(store, types);
     for (const n of nodes) {
         const c = n.config || {};
         const err = (code, message, field) => out.push({ code, message, severity: 'error', node_id: n.id, ...(field ? { field } : {}) });
         if (!known.has(n.type)) { err('unknown_step', `“${n.label || n.id}” is a ${n.type} step, which BugDesk cannot run here.`); continue; }
         if ((n.type === 'set-field' || n.type === 'clear-field') && !settable.has(c.field)) {
-            err('unknown_field', c.field ? `“${c.field}” is not a field a flow can set on these records.` : 'Choose the field.', 'field');
+            err('unknown_field', c.field ? `“${c.field}” is not a field a flow can set on ${these}.` : 'Choose the field.', 'field');
         }
         if (n.type === 'condition' && !readable.has(c.field)) {
-            err('unknown_field', c.field ? `“${c.field}” is not a field of these records.` : 'Choose the field to check.', 'field');
+            err('unknown_field', c.field ? `“${c.field}” is not a field of ${these}.` : 'Choose the field to check.', 'field');
         }
         if (n.type === 'set-status' && !statuses.has(c.status)) {
-            err('unknown_status', c.status ? `“${c.status}” is not a status of these records.` : 'Choose the status.', 'status');
+            err('unknown_status', c.status ? `“${c.status}” is not a status of ${these}.` : 'Choose the status.', 'status');
         }
         if (n.type === 'prompt' && c.kind === 'choice' && !(Array.isArray(c.choices) && c.choices.length)) {
             err('no_choices', 'A choice needs something to choose from.', 'choices');
@@ -491,9 +689,9 @@ export function checkFlow(graph, store, types, { actions = false } = {}) {
             if (!LINK_VERBS.some(([v]) => v === c.verb)) err('unknown_link', c.verb ? `“${c.verb}” is not a link.` : 'Choose the link.', 'verb');
             if (!String(c.target || '').trim()) err('no_target', 'Say which record to link to.', 'target');
         }
-        if (n.type === 'set-field' && c.field === 'resolution' && !/\$\{/.test(String(c.value || ''))
-            && !RESOLUTIONS.some(([v]) => v === String(c.value || '').trim())) {
-            err('unknown_resolution', `A resolution is one of: ${RESOLUTIONS.map(([v]) => v).join(', ')}.`, 'value');
+        if (n.type === 'set-field' && c.field === 'resolution' && !/\$\{/.test(String(c.value || ''))) {
+            const problem = resolutionProblem(store, types, reach, String(c.value || '').trim());
+            if (problem) err(problem.code, problem.message, 'value');
         }
         // A reference to a step that is not in the flow, or to a field the records lack.
         for (const [key, val] of Object.entries(c)) {
@@ -501,11 +699,57 @@ export function checkFlow(graph, store, types, { actions = false } = {}) {
             for (const m of val.matchAll(REF)) {
                 const [scope, name] = m[1].split('.');
                 if (scope === 'input' && !ids.has(name)) err('unknown_reference', `\${${m[1]}} names a step that is not in this flow.`, key);
-                if (scope === 'record' && !readable.has(name) && name !== 'id' && name !== 'ref') err('unknown_reference', `\${${m[1]}} names a field these records do not have.`, key);
+                if (scope === 'record' && !readable.has(name) && name !== 'id' && name !== 'ref') {
+                    err('unknown_reference', `\${${m[1]}} names a field ${these === 'these records' ? 'these records do' : `${these} does`} not have.`, key);
+                }
             }
         }
     }
     return out;
+}
+
+/** A store's catalogue names — for a flow for any record, the ones both have. */
+function catalogueNames(store) {
+    if (store === ANY_STORE) {
+        const backlog = new Set(catalogueNames('backlog'));
+        return catalogueNames('bugs').filter((x) => backlog.has(x));
+    }
+    return resolutionCatalogue(store).map((r) => r.name);
+}
+
+/**
+ * Why a "Set a field" step may not set the resolution to `value` — the bridge's
+ * RecordWorkflow.CheckResolution, so the editor points at the step before a save
+ * is refused — or null. The word must be in the store's catalogue; and for each
+ * type, when the flow can reach any of its finished statuses, one of those must
+ * allow it. A flow that reaches no finished status is held to the catalogue.
+ */
+function resolutionProblem(store, types, reach, value) {
+    const catalogue = catalogueNames(store);
+    if (!catalogue.includes(value)) {
+        return { code: 'unknown_resolution', message: `A resolution is one of: ${catalogue.join(', ')}.` };
+    }
+    // A flow for any record is checked by the bridge once per store, every
+    // type of each (RecordWorkflow.Check): so here.
+    if (store === ANY_STORE) {
+        for (const s2 of ['bugs', 'backlog']) {
+            const problem = resolutionProblem(s2, recordTypes(s2).map((x) => x.name), reach, value);
+            if (problem) return problem;
+        }
+        return null;
+    }
+    for (const t of types) {
+        const ends = typeStatuses(store, t).filter((st) => reach.includes(st.name) && st.category === 'finished');
+        if (!ends.length) continue;
+        const allowed = [...new Set(ends.flatMap((st) => resolutionsFor(store, t, st.name).map((r) => r.name)))];
+        if (allowed.includes(value)) continue;
+        const names = ends.map((st) => st.label).join(' or ');
+        const word = typeWithArticle(store, t);
+        return { code: 'resolution_not_allowed', message: allowed.length
+            ? `${names} does not allow “${value}” for ${word}: it allows ${allowed.join(', ')}.`
+            : `${names} asks for no resolution for ${word}, so nothing should set one.` };
+    }
+    return null;
 }
 
 /* ── running a flow ────────────────────────────────────────────────── */
@@ -513,7 +757,7 @@ export function checkFlow(graph, store, types, { actions = false } = {}) {
 /** A record's own reference as a sentence names it — always prefixed. */
 export function selfRef(store, record) {
     if (!(Number(record?.id) > 0)) return '';
-    return store === 'bugs' ? formatRef(bugRef(record.id), 'backlog') : formatRef(itemRefOf(record), 'bugs');
+    return store === 'bugs' ? formatRef(bugRef(record.id, record.rawType || record.type), 'backlog') : formatRef(itemRefOf(record), 'bugs');
 }
 
 /** A record's value for a field, built-in or custom, as text. */
@@ -661,21 +905,39 @@ async function pickRecord(question, { store, record }) {
 
 /**
  * Does moving a record into `to` end it — so the move asks how? A finished
- * status does, but a backlog item's `done`: done already says how it ended.
+ * status does, but one that asks for no resolution (`resolutions: []` in the
+ * table) — a backlog item's `done`: done already says how it ended.
  */
 export function endsRecord(store, type, from, to) {
-    if (!to || to === from || (store === 'backlog' && to === 'done')) return false;
+    if (!to || to === from) return false;
+    const st = typeStatuses(store, type).find((x) => x.name === to);
+    if (Array.isArray(st?.resolutions) && st.resolutions.length === 0) return false;
     return finished(store, type, to) && !finished(store, type, from);
 }
 
-/** The resolution a move into `to` offers first. */
-export const defaultResolution = (store, to) => (store === 'backlog' || to === 'dropped' ? 'wont-fix' : 'fixed');
+/** The resolution a move into `to` offers first: the status's own default in
+ *  the table (fixed for a bug's closed, won't-fix for dropped), else the first
+ *  it allows; for a status the table does not know, the store's — fixed for
+ *  bugs, won't-fix for the backlog. */
+export const defaultResolution = (store, to, type = store === 'bugs' ? 'bug' : 'story') =>
+    defaultResolutionFor(store, type, to)
+    || (typeStatuses(store, type).some((st) => st.name === to) ? '' : (store === 'bugs' ? 'fixed' : 'wont-fix'));
 
-/** The form field that asks how a record ended — for a move's message dialog. */
-export const resolutionField = () => ({
-    name: 'resolution', label: 'Resolution', type: 'select', required: true,
-    options: RESOLUTIONS.map(([value, label]) => ({ value, label })),
-});
+/**
+ * The form field that asks how a record ended — for a move's message dialog:
+ * what moving a record of `type` into `to` allows (STORY-0064). `only`, when
+ * given, narrows it further — a mass move asks once for records of several
+ * types, so it offers what every one of them allows. With no status, the
+ * store's whole catalogue (the six built-in words with no store).
+ */
+export function resolutionField(store = null, type = null, to = null, only = null) {
+    const list = store && to ? resolutionsFor(store, type, to)
+        : store ? resolutionCatalogue(store) : RESOLUTIONS.map(([name, label]) => ({ name, label }));
+    return {
+        name: 'resolution', label: 'Resolution', type: 'select', required: true,
+        options: list.filter((r) => !only || only.includes(r.name)).map((r) => ({ value: r.name, label: r.label })),
+    };
+}
 
 const touchesResolution = (graph) => (Array.isArray(graph?.nodes) ? graph.nodes : [])
     .some((n) => (n?.type === 'set-field' || n?.type === 'clear-field') && n?.config?.field === 'resolution');
@@ -707,8 +969,10 @@ export async function planMove({ store, record, move, ask, askMessage, pick = nu
     let resolution = null;
     const message = async (prompt) => {
         const offer = decides && resolution == null && endsRecord(store, type, record?.status, planned)
-            ? { resolution: defaultResolution(store, planned) } : {};
-        const r = await askMessage(prompt, offer);
+            ? { resolution: defaultResolution(store, planned, type) } : {};
+        // The third argument says where the move goes, so the dialog offers
+        // what that status allows (resolutionField(store, type, to)).
+        const r = await askMessage(prompt, offer, { store, type, to: planned });
         if (!r) return null;
         msg = r;
         if (r.resolution) resolution = r.resolution;
@@ -723,10 +987,17 @@ export async function planMove({ store, record, move, ask, askMessage, pick = nu
     const status = run?.status || move.to;
     if (status && status !== record.status) patch.status = status;
     if (decides && endsRecord(store, type, record?.status, status)) {
+        // The word was asked for where the move was PLANNED to go; a branch of
+        // its flow may have ended it somewhere else, whose list (STORY-0064)
+        // does not hold that word — the bridge would refuse it, so ask again.
+        if (resolution != null && status !== planned) {
+            const allowed = resolutionsFor(store, type, status).map((r) => r.name);
+            if (allowed.length && !allowed.includes(resolution)) resolution = null;
+        }
         if (resolution == null) {
             const r = await ask({
                 title: `${move.label || 'Close'} — how did it end?`,
-                fields: [resolutionField()], defaults: { resolution: defaultResolution(store, status) },
+                fields: [resolutionField(store, type, status)], defaults: { resolution: defaultResolution(store, status, type) },
                 submitLabel: move.label || 'Close',
             });
             if (!r?.resolution) return null;

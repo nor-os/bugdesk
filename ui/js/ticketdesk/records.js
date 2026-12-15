@@ -9,8 +9,9 @@
  * own. `Row` is that derivation, done once.
  *
  * `Row.closed` in particular resolves the two different closed predicates so no caller has to know
- * which store it is looking at: `isClosedItem` is `done|dropped`, `isClosed` is
- * `rawStatus === 'closed'`. A caller that picks the wrong one does not fail loudly — it just shows
+ * which store it is looking at: `isClosedItem` and `isClosed` each ask the record-type table
+ * whether the record's status is a FINISHED one for its type (done, dropped, closed, or a finished
+ * status of the project's own). A caller that picks the wrong one does not fail loudly — it just shows
  * finished work as live, or hides live work as finished.
  *
  * `openRow` is the one place that knows the two page kinds disagree about ids: the ticket page
@@ -19,9 +20,10 @@
 
 import { TICKETS, isClosed, typeLabelOf as bugTypeLabel } from './data.js';
 import {
-    ITEMS, TRACKER, TYPE_ICON, isClosedItem, itemLabel, itemRef,
+    ITEMS, TRACKER, isClosedItem, itemLabel, itemRef, typeIconOf,
     typeLabelOf as itemTypeLabel,
 } from './backlog_data.js';
+import { recordIcon } from './schema.js';
 import { bugRef, itemRefOf, refKey, sameRef } from './refs.js';
 import { isModifiedOpen, openModified } from './record_dnd.js';
 import { KIND } from './instance.js';
@@ -37,7 +39,7 @@ import { KIND } from './instance.js';
 export function bugRow(t) {
     if (!(Number(t?.bugId) > 0)) return null;
     const id = Number(t.bugId);
-    const ref = bugRef(id);
+    const ref = bugRef(id, t.rawType || '');
     const label = `#${id}`;
     const title = t.summary || '';
     return {
@@ -50,7 +52,9 @@ export function bugRow(t) {
         title,
         type: t.type || '',
         typeLabel: bugTypeLabel(t.type),
-        icon: 'bug_report',
+        // `bug_report` for every built-in bug type, as always; a bug type of the
+        // project's own wears its own icon (./schema.js `recordIcon`).
+        icon: recordIcon('bugs', t.rawType || 'bug'),
         status: t.status || '',
         closed: isClosed(t),
         meta: t.subsystem || '',
@@ -73,7 +77,7 @@ export function itemRow(i) {
         title: i.title || '',
         type: i.type || '',
         typeLabel: itemTypeLabel(i.type),
-        icon: TYPE_ICON[i.type] || '',
+        icon: typeIconOf(i.type, ''),
         status: i.statusLabel || i.status || '',
         closed: isClosedItem(i),
         meta: i.phaseLabel || '',

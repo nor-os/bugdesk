@@ -14,28 +14,33 @@ import {
 } from '@flexdesk/flow';
 
 import { CONFIG } from './instance.js';
-import { STORE_TYPES } from './schema.js';
+import { recordTypes } from './schema.js';
 import { BLOCKS, CATEGORIES, checkFlow, emptyFlow, fieldChoices, stepTypes } from './workflow.js';
 
 export const stepCount = (flow) => (flow?.nodes || []).filter((n) => n.type !== 'start').length;
 export const stepsWord = (flow) => { const n = stepCount(flow); return `${n} step${n === 1 ? '' : 's'}`; };
 
 /**
- * The record types this instance has, `{store, type, label, storeLabel}`, in
+ * The record types this instance has, `{store, type, label, plural, storeLabel}`, in
  * the order the page lists them: the bug types, then the backlog's (a
- * tracker's, with its projects, as Tickets).
+ * tracker's, with its projects, as Tickets) — the types the record-type table
+ * has here (./schema.js), the tracker-only level in tracker mode only.
+ *
+ * A RETIRED type is listed too, marked (STORY-0067): it makes no new records,
+ * but the ones it has still move, so its moves and actions stay editable.
  */
 export function typesHere() {
     const store = CONFIG.store || {};
     const out = [];
     const tracker = CONFIG.mode === 'tracker';
+    const here = (s) => recordTypes(s).filter((t) => !t.trackerOnly || tracker);
+    const labelOf = (t) => (t.retired ? `${t.label} (retired)` : t.label);
     if (store.hasBugs !== false && !tracker) {
-        for (const [type, label] of STORE_TYPES.bugs) out.push({ store: 'bugs', type, label, storeLabel: 'Bugs' });
+        for (const t of here('bugs')) out.push({ store: 'bugs', type: t.name, label: labelOf(t), plural: t.plural, storeLabel: 'Bugs' });
     }
     if (store.hasBacklog !== false) {
-        const offered = tracker ? ['project', 'epic', 'story', 'task'] : ['epic', 'story', 'task'];
-        for (const [type, label] of STORE_TYPES.backlog) {
-            if (offered.includes(type)) out.push({ store: 'backlog', type, label, storeLabel: tracker ? 'Tickets' : 'Backlog' });
+        for (const t of here('backlog')) {
+            out.push({ store: 'backlog', type: t.name, label: labelOf(t), plural: t.plural, storeLabel: tracker ? 'Tickets' : 'Backlog' });
         }
     }
     return out;
@@ -56,10 +61,13 @@ export function flowStoresHere() {
  * FlexDesk's outline editor over one flow, mounted into `host` — the window
  * above, and Settings › Flows, which edits a flow on the page itself.
  * Checked as it is edited; `serverFindings` are the bridge's refusals of the
- * last save, drawn on their steps until the next edit.
+ * last save, drawn on their steps until the next edit. `moves` are the older
+ * move-table rows that run this flow (workflow.js moveTargets), so a step that
+ * sets a resolution one of their targets forbids is marked as the bridge
+ * would refuse it.
  * @returns {{getGraph: () => object, check: () => object[], destroy: () => void}}
  */
-export function mountFlowEditor(host, { store, types, graph = null, actions = false, serverFindings = [], onChange = null }) {
+export function mountFlowEditor(host, { store, types, graph = null, actions = false, moves = [], serverFindings = [], onChange = null }) {
     const catalogue = createStepCatalogue(stepTypes(store, types, { actions }), { categories: CATEGORIES });
 
     // Insert a value: what earlier prompts answered, and the record's fields.
@@ -110,7 +118,7 @@ export function mountFlowEditor(host, { store, types, graph = null, actions = fa
 
     const check = () => {
         if (!editor) return [];
-        const findings = [...checkFlow(editor.getGraph(), store, types, { actions }),
+        const findings = [...checkFlow(editor.getGraph(), store, types, { actions, moves }),
             ...serverFindings.map((p) => ({ code: 'bridge', message: p.message, severity: 'error', node_id: p.node_id }))];
         editor.setFindings(findings);
         return findings;

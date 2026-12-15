@@ -600,6 +600,20 @@
 .bd-schema--page .bd-schema__hides { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 2px 16px; }
 .bd-schema--page .bd-schema__hide { align-items: flex-start; }
 .bd-schema--page .bd-schema__hide input { margin-top: 2px; }
+/* Types of the project's own (STORY-0067): New type, retired ones, the lifecycle list. */
+.bd-schema__newtype { margin-top: 2px; gap: 4px; color: var(--text-muted); }
+.bd-schema__newtype .material-symbols-outlined { font-size: 15px; }
+.bd-schema__type--retired { font-style: italic; opacity: .75; }
+.bd-schema__type--retired .td-dim { margin-left: 6px; font-size: 10.5px; font-style: normal; }
+.bd-schema--page .bd-schema__num select { min-width: 0; }
+.bd-schema__newacts { display: flex; align-items: center; gap: 8px; margin: 10px 0 0 120px; }
+.bd-schema__parents { display: grid; grid-template-columns: 110px 1fr; gap: 4px 10px; align-items: start; margin-bottom: 5px; }
+.bd-schema__parents > span:first-child { color: var(--text-muted); }
+.bd-schema__parents > .td-dim { grid-column: 2; font-size: 11px; }
+.bd-schema__parents label { display: inline-flex; align-items: center; gap: 4px; margin-right: 12px; }
+.bd-schema__retired { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); }
+.bd-schema__life { margin: 0 0 8px; padding-left: 20px; line-height: 1.7; font-size: 12px; }
+.bd-schema__life code { font-size: 10.5px; margin: 0 4px; }
 .bd-schema--page .bd-schema__builtin code { font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace; color: var(--text-secondary); background: var(--surface-2); padding: 0 4px; border-radius: 2px; }
 
 /* ── Workflow: the detail pane as an Action block and a Flow block ── */
