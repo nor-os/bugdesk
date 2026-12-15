@@ -868,6 +868,372 @@ record of a retired type.
 `,
     },
 
+    // EPIC-0063. A project that used the built-in types, moving onto types,
+    // roles and resolutions of its own: a short, page-first version of
+    // docs/howto-migrate-record-types.md, which has the project.json for each
+    // step and every message. Keep the two saying the same thing.
+    'migrating-types': {
+        title: 'Moving to your own record types',
+        category: 'records',
+        keywords: ['migrate', 'migration', 'upgrade', 'existing', 'record type', 'custom type', 'new type',
+                   'retype', 'convert', 'role', 'resolution', 'prefix', 'rename', 'relabel', 'retire',
+                   'restore', 'delete type', 'remove status', 'question', 'decision', 'copy', 'project.json'],
+        markdown: `# Moving to your own record types
+
+A project that has used BugDesk with the built-in types can move to types
+of its own at its own pace. Nothing changes until you configure
+something, and nothing ever rewrites a record for you: you change the
+types in **Settings › Record types**, and you move records on purpose,
+one at a time or with an agent. The full guide, with the
+\`project.json\` for every step and every message BugDesk gives, is
+\`docs/howto-migrate-record-types.md\`.
+
+## What you already have
+
+- **The built-in statuses have roles.** In the bugs, \`open\` is start,
+  \`investigation\` work, \`testing\` review and \`closed\` done. In the
+  backlog, \`draft\` is start, \`refined\` ready, \`in-progress\` work,
+  \`review\` review, \`done\` done and \`dropped\` dropped. The moves, New
+  item and the agent find statuses by role, so with nothing changed they
+  land where they always did.
+- **Statuses you added** to a built-in type keep their place. They have
+  **no role** until you give them one.
+- **Resolutions.** \`closed\` and \`dropped\` allow the whole catalogue,
+  with Fixed and Won't fix preselected, and \`done\` asks for none. A
+  finished status you added asks for the whole catalogue. A record keeps
+  the resolution it has, even where its status no longer allows it.
+- **Moves you configured** read as before. A flow step that sets a
+  resolution its status does not allow saves only once you fix it.
+- **One deliberate change.** A file whose \`type:\` line names another
+  known type than its prefix does now reads as its \`type:\` line: a
+  hand-edited \`STORY-0004.md\` that says \`type: task\` is a task. Make
+  the file name and the line agree.
+
+Open Settings › Record types once after you upgrade. A problem in
+\`project.json\` never takes a page down; it shows at the top, in a box
+headed *The schema in project.json has problems, and those entries are not
+in effect*.
+
+## Give an added status a role
+
+Say your Chores have an added \`triage\` status, where the work really
+happens.
+
+1. Open Settings › Record types, then Bugs › Chore.
+2. Under *Custom statuses*, set triage's **Role** to *Work — being worked
+   on*.
+3. A role is held by one status, and a built-in status keeps its role
+   over one you added. So in the same save, under *Built-in statuses*,
+   set investigation's Role to *No role*.
+4. Press **Save**. A change of roles or resolutions alone does not reload
+   the page: reload BugDesk yourself.
+
+What a finished status asks for is set under *How a record ends*: *Asks
+for one of these* with the words ticked, or *Asks for none*, and the
+**Preselected** one. A word that is not in the catalogue yet is added
+with **Add resolution**, under *Resolutions of every backlog type* (or bug
+type).
+
+The roles follow rules, and a save that breaks one is refused. Each role
+is held by at most one status. Done and dropped must be finished; start,
+ready, work and review must not. Every type needs a start status and at
+least one finished status.
+
+## Turn some records into a new type
+
+Say some Stories are really questions.
+
+1. In Settings › Record types, press **New type** under Backlog.
+2. **Start from** *Blank: Open, then Done*, or *A copy of Story*. A copy
+   takes Story's statuses with their roles and resolutions, its fields,
+   parents, icon and colour, and its moves and actions. It copies them
+   once: nothing follows the original afterwards. A Decision copied from
+   Story is the usual case.
+3. Type the **Label**, Question. It fills in the Name, the Plural and the
+   Prefix (QUESTION); change the Prefix to Q. The Name is fixed once you
+   press **Create type**.
+4. Shape the lifecycle. Rename Done to \`answered\` before the first Save
+   (a saved status keeps its name), and add \`answering\` (Active, role
+   Work) and \`dropped\` (Finished, role Dropped).
+5. Press **Save**. The page reloads.
+
+Then **retype** the records. **There is no bulk retype**: no mass action
+and no flow step changes a record's type. Open each story, change its
+**Type** select to Question, and save. When BugDesk cannot tell where the
+status goes, it asks first ("STORY-0012 as a Question: which status?").
+
+- The record keeps its number. A backlog file is renamed to the new
+  prefix: \`STORY-0012.md\` becomes \`Q-0012.md\`. \`STORY-0012\` written in a
+  comment or a link still finds it.
+- The status goes to the one with the same name, else the one with the
+  same role (\`in-progress\` becomes \`answering\`), else (between
+  built-in backlog types) the nearest rung of the ladder that comes no
+  later, else a finished or waiting one of the same category. Otherwise
+  BugDesk asks. A finished
+  record is never reopened by a retype.
+- Values for fields the new type lacks stay in the file, shown as *not in
+  the schema*, and show again if you retype it back.
+
+An agent does not create types, but it can retype in the files: change
+the \`type:\` line, set the status, and \`git mv\` the file to the new
+prefix, keeping its number. A record that belongs in the other store is
+**converted** instead (**Convert to bug…** or **Convert to backlog
+item…** on its page): it gets a new id there, and the original is put
+down and linked to it.
+
+## Or change the built-in type
+
+If every Chore already is what you mean, change Chore instead: nothing is
+retyped and no file is renamed. Give it the Label Maintenance; it is
+still \`type: task\` in its files. Under *Built-in statuses*, rename a
+status, change its role, or **Remove** it (**Use again** brings it
+back). **Retire** a type you no longer want; a built-in type has no
+Delete.
+
+A status that records still stand in cannot be removed. Move them first:
+list them, press **Select**, tick them, and use **Change status to…**.
+
+## Prefixes
+
+Change a prefix under *Name and number* › **Prefix**: letters only, at
+most 12. No file is renamed: existing records keep their names, and
+references to them keep working. The old prefix is kept under
+\`previous\` in \`numbering\`, so its records still open and its numbers
+are never handed out again. Change prefixes here, not by hand. Numbers
+go on from the highest ever used in the store, and a prefix is never
+reused.
+
+## Retire or delete a type
+
+**Retire** a type that has records. It files nothing new, its records
+read, edit and move as before, and the filters list it marked
+*(retired)*, so saved views keep working. **Restore** brings it back.
+
+**Delete** only a type of the project's own that no record has (records
+in the trash do not count). The save is refused while records have it:
+retype them first, or retire it. Deleting keeps its prefixes, and takes
+its moves and actions out of the workflow.
+
+## Check and share
+
+- Settings › Record types shows no warnings box, and
+  \`GET /api/project/schema\` answers an empty \`warnings\`.
+- Open a few retyped records: the status is right, and an old reference
+  still opens them.
+- BugDesk does not commit \`project.json\`: the Changes tab commits
+  records only. Commit \`.bugdesk/project.json\` yourself, with the
+  retyped records. Everyone else reloads BugDesk once after they pull.
+- An agent never writes \`project.json\`. Once the roles are set, it
+  claims into the type's work status, hands back to its review status,
+  and closes with a resolution the status allows.
+
+Moves and actions for the new type are set in **Settings › Workflow**:
+see **Workflows**.
+`,
+    },
+
+    // STORY-0050 and EPIC-0063. Settings › Workflow: actions, flows, mass
+    // actions and what the agents do with them. A short, page-first version
+    // of docs/howto-workflows.md, which has the project.json shape and every
+    // message. Keep the two saying the same thing.
+    'workflows': {
+        title: 'Workflows',
+        category: 'records',
+        keywords: ['workflow', 'action', 'actions', 'move', 'moves', 'flow', 'flows', 'step', 'steps',
+                   'transition', 'claim', 'offered in', 'available to', 'mass action', 'mass actions',
+                   'bulk', 'select', 'change status', 'duplicate', 'comment', 'message', 'prompt',
+                   'resolution', 'settings workflow'],
+        markdown: `# Workflows
+
+A workflow says what a record of each type can do: which moves it is
+offered in each status, and what happens on the side when it moves (a
+question asked, a field set, a comment written, a link added). It is
+edited in **Settings › Workflow** and saved under \`workflow\` in
+\`.bugdesk/project.json\`. The full guide, with the \`project.json\`
+shape and every message, is \`docs/howto-workflows.md\`.
+
+## Actions and flows
+
+Each record type has a list of **actions**. An action has a name (Claim,
+Answer), the statuses it is **offered in** (or any status), and the
+**flow** it runs: a short list of steps. A flow with a *Change the
+status* step makes the action a **move**. One without it is a plain
+action, which leaves the status alone.
+
+Flows are named and shared. Change a flow, and every action that runs
+it changes too.
+
+## With nothing configured
+
+A project with no workflow moves as BugDesk always has:
+
+- **Bug, Regression and Chore** have Start investigation, Hand to
+  testing, Close, the Back to … moves and Reopen. Every move but Start
+  investigation asks for a message.
+- **Project, Epic, Story and Task** walk their ladder: Mark refined,
+  Start work, Send to review, Mark done, the Back to … moves, Drop,
+  Reopen and Restore to draft.
+- **A type of the project's own** moves along its lifecycle: on to the
+  next unfinished status, into each finished one, and back to the one
+  before; Reopen from a finished status; Restore from the dropped one.
+
+Every type also has one default action, **Mark as duplicate and close**
+(bugs) or **Mark as duplicate and drop** (backlog).
+
+So a Question with open → answering → answered, plus dropped, is offered:
+
+| In | Offered |
+|---|---|
+| open | Start work, Mark answered, Drop, Mark as duplicate and drop |
+| answering | Mark answered, Back to open, Drop, Mark as duplicate and drop |
+| answered | Reopen (to answering) |
+| dropped | Restore to open |
+
+A type nobody configured keeps following its statuses: add a status or
+move a role, and its moves change with it. Once a type has a list of its
+own, the list is what it does. It picks up no new status and no role
+change, so change only the types you need to.
+
+## The page
+
+Settings › Workflow has three columns: the record types, the selected
+type's actions (*Actions on a question*), and the selected action with
+its flow. Nothing is written until you press **Save**; **Discard
+changes** throws your edits away. Only what differs from the built-in
+way is saved.
+
+- **The left column is a tree**: the store (Bugs, Backlog), then its
+  types, each with its icon and colour. The number beside a type is how
+  many actions it has. Click a store to fold it. **Shared flows**, under
+  the line below the types, lists every flow. On a project page that
+  shows the tracker, **This project** and **Tracker** come first; the
+  Tracker is folded until you open it, or until it has a problem.
+- **The lifecycle** above the actions shows the type's statuses in
+  order. Each action that moves a record is an arrow from the statuses
+  it is offered in to the one it goes to. An action offered in any
+  status, or that changes no status, is a badge beside it. Click one to
+  select its action.
+- **Add action** adds one. Type its **Name**; its id is fixed once saved.
+- Right-click an action to **Move up**, **Move down**, **Duplicate**,
+  **Edit its flow in Shared flows** or **Delete** it. The order is the
+  order the record's page offers them in.
+- **Offered in** has a chip for each status, and **any status**. With
+  nothing ticked, it is offered in any status. A move is never offered in
+  the status it goes to.
+- **Runs** picks the flow: another one, or **New flow…**. Each action's
+  row names its flow, with *shared ×3* when three actions run it. A
+  shared flow has a box under **Runs**: *Used by 3 actions*, each a link
+  to that action, and **Make a copy for this action only**, which gives
+  the action a flow of its own and leaves the others as they are. A
+  change to a shared flow's steps changes every action that runs it.
+- In **Shared flows**, each flow lists the actions that use it, as
+  links. A flow no action runs is marked *unused*. **Available to** says
+  which types may run a flow.
+
+There is no message switch on an action. To ask for a comment, put an
+**Ask for the comment** step in its flow.
+
+## The steps
+
+| Step | What it does |
+|---|---|
+| **If … otherwise** | runs the steps under Then when the record matches, those under Otherwise when it does not |
+| **Ask for the comment** | asks for the move's comment |
+| **Ask for input** | asks a question: text, a choice, or a record |
+| **Set a field** / **Clear a field** | sets or empties a field |
+| **Add a comment** | adds a comment to the record |
+| **Add a link** | links the record to another, and may comment there |
+| **Change the status** | moves the record when the flow is done |
+| **Stop here** | ends the flow |
+
+The **{ }** button beside a text setting inserts an earlier answer or a
+field of the record. A flow cannot change a record's status with *Set a
+field* (that is *Change the status*), nor its type. It runs all or
+nothing: the move is one save, and cancelling any question leaves the
+record as it was.
+
+A move from an unfinished status into a finished one asks how the record
+ended, offering what that status allows, its default preselected. It does not ask when the
+flow sets or clears the resolution itself, when the status asks for
+none, or when the type hides Resolution. A move out of a finished status
+clears the resolution, unless the flow sets or clears it itself.
+
+## Example: Claim and Answer for a Question
+
+1. Open Settings › Workflow and click **Question**.
+2. Select *Start work* and *Mark answered* in turn, and press **Remove**.
+3. Press **Add action** and name it Claim. Under **Offered in**, tick
+   *Open*. Give its flow three steps: *Ask for input* ("Who answers
+   it?", Text); *Set a field*, Assignee, with the answer picked from
+   **{ }**; *Change the status* to Answering.
+4. Add an action **Answer**, offered in *Answering*, with *Ask for the
+   comment* ("What is the answer?") and *Change the status* to Answered.
+   Answered is finished, so the same dialog asks the resolution, with
+   Answered preselected.
+5. Press **Save**, and reload BugDesk.
+
+## A type copied from another
+
+A type made in Settings › Record types as a copy (a Decision copied from
+Story) gets the original's workflow once: its actions, older move
+table, custom actions, mass actions and removed defaults. Later changes to Story do not
+reach it. If Story had nothing configured, nothing is copied, and the
+Decision moves along its own lifecycle. That reads much like a story,
+but not exactly: a Decision in draft is offered Mark done, a story is
+not.
+
+## When statuses change
+
+- **A new label** needs nothing: the workflow stores status names, and
+  a saved status keeps its name. Action names you typed do not follow a
+  label; rename them yourself.
+- **A new status** gets no move into or out of it, on a type with its
+  own list, until you add one. Actions offered in any status are offered
+  there too.
+- **A built-in status removed** from a built-in type: moves into it are
+  hidden, moves out of it stay, so a record still there can leave.
+- **A status removed** from a type of the project's own is gone. Move
+  its records out first. Then fix every action that names it: until
+  you do, every Save of Settings › Workflow is refused, because the whole
+  workflow is checked.
+- **To change a shared flow for one action**, select the action and
+  press **Make a copy for this action only** under **Runs**: the action
+  gets a copy of its own, and every other action keeps the original.
+
+## Mass actions
+
+Press **Select** above a list and tick several records. The bar offers
+**Change assignee**, **Change status to…** (only the statuses every
+ticked record can move to) and the type's plain actions. Questions are
+asked once, the flow runs per record, and nothing is saved if you cancel
+one. A plain action with an *Ask for the comment* step cannot run on
+several records: ask with *Ask for input* and write the answer with *Add
+a comment*. Under the type's actions, the box *Mass actions — offered
+when several questions are ticked* says which ones a type offers.
+
+No mass action changes a record's type: retype records one by one (see
+**Moving to your own record types**).
+
+## For the agent
+
+The \`/bugs\` and \`/backlog\` skills move records by editing their
+files, so no flow runs for them. The skills tell the agent to apply the
+flow itself, in the same edit and commit as the move. They claim into
+the type's *work* status, hand back to its *review* status and close
+into *done*, whatever the workflow says. So put the statuses your
+actions use in those roles: if Claim goes to \`answering\`, \`answering\`
+should hold *work*.
+
+## Sharing it
+
+When it is saved, the page says *Workflow saved to project.json. Reload
+BugDesk for every page to use it.* Commit \`.bugdesk/project.json\` to
+share it. You may edit \`project.json\` by hand; it is checked on the
+next save of Settings › Workflow (or a Record types save that copies or
+deletes a type), and that save is refused until every problem is fixed.
+`,
+    },
+
     'keyboard-shortcuts': {
         title: 'Keyboard shortcuts',
         category: 'reference',

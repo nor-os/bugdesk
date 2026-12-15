@@ -742,6 +742,14 @@ Record types writes both in one save from the user's point of view).
     record it comes from ("Inherited from DEC-0005"), the nearest ancestor
     with a phase, as the bridge's `EffectivePhase` reads it, not "the owning
     project or epic".
+- **Settings › Workflow reads the table for its tree** (STORY-0074). Its left
+  column nests source, store and type; each type wears the icon the table
+  names and its colour when it is a `#rrggbb` (workflow_editor.js `typesHere`
+  carries `icon` and `color`, read from that copy's own table, so the
+  tracker's types wear the tracker's), and the lifecycle strip above a type's
+  actions draws its statuses by their labels in the table's order. Nothing of
+  it is stored: no `project.json` key and no payload changed, and a Save
+  writes the same workflow as before for the same edits.
 
 ## Built-in types are editable (STORY-0073)
 

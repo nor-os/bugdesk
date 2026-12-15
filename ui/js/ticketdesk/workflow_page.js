@@ -9,9 +9,36 @@
  *                     (and its mass actions)          name, where it is offered,
  *                                                     its flow — edited in place
  *
- * and "Flows", under the types, lists every flow on its own: what it is for
- * (its records, and which of their types it is available to), and what uses it.
- * A flow is shared: change it here and every action that runs it changes too.
+ * and "Shared flows", under the types, lists every flow on its own: what it is
+ * for (its records, and which of their types it is available to), and what
+ * uses it. A flow is shared: change it here and every action that runs it
+ * changes too.
+ *
+ * WHAT IS WHAT, AT A GLANCE (STORY-0074). The left column is a tree, not a
+ * list: source (This project, Tracker), then store (Bugs, Backlog; the
+ * tracker's Tickets), then the types, each wearing its icon and colour from
+ * the record-type table, with how many ACTIONS it has. Each source's flows sit
+ * under a divider as "Shared flows", with a library icon, because a flow is a
+ * library entry that actions borrow, not a type. A store group folds; the
+ * Tracker folds by default, unless the page is on it or it holds a problem,
+ * and going to something inside a folded group (a problem's button, a "Used
+ * by" link) opens it.
+ *
+ * The link between an action and its flow is drawn both ways. An action's row
+ * wears a flow chip ("Close · shared ×3"); its detail picks the flow (this
+ * one, another, a new one) and, when the flow is shared, says by whom — each
+ * user a link to that action — with "Make a copy for this action only". A
+ * shared flow lists the actions that use it as links, and one nothing runs is
+ * marked unused.
+ *
+ * Above a type's actions, its lifecycle: the statuses as chevrons in order,
+ * and each action that moves a record as an arrow from the statuses it is
+ * offered in to the one it goes to (lifecycleLayout). An action offered in any
+ * status, or that changes no status, is a badge beside it. Clicking either
+ * selects the action.
+ *
+ * None of that is stored. The tree's folds, the chips and the strip only READ
+ * the draft; Save writes exactly what it wrote before for the same edits.
  *
  * Every type is shown this way whatever is stored for it — the built-in moves
  * and a move table stored the older way are grouped into actions with flows
@@ -46,7 +73,7 @@ const icon = (name) => `<span class="material-symbols-outlined">${name}</span>`;
 const TONE = { [ANY_STORE]: 'violet', bugs: 'amber', backlog: 'teal' };
 const NEW_FLOW = '__new__';
 
-/** Unsaved changes, kept across leaving the page: `{bases, drafts, view, picked}`. */
+/** Unsaved changes, kept across leaving the page: `{bases, drafts, view, picked, open}`. */
 let _kept = null;
 
 /**
@@ -140,6 +167,92 @@ export function actionProblems(wf, t, action, flow) {
 }
 
 /**
+ * Where each action of a type goes on its lifecycle strip (STORY-0074).
+ *
+ * `statuses` are the type's statuses in order (the chevrons); each action is
+ * `{id, label, when, to}`, `to` being the status its flow's "Change the
+ * status" step sets (workflow.js statusStep), or '' when it sets none. An
+ * action is an ARROW when it is offered in named statuses and goes to one of
+ * the type's: from the statuses it is offered in (the target itself left out —
+ * a move is never offered where it goes) to its target. It is a BADGE when it
+ * is offered in any status (`*`, or nothing ticked), changes no status, goes
+ * to a status the type does not walk (one it took off, STORY-0073), or is
+ * offered only where it already goes: there is no arrow to draw for those, and
+ * `why` says which (`anywhere`, `still`, `elsewhere`).
+ *
+ * Arrows are packed into rows, first fit, so two that share no chevron sit
+ * side by side and the strip stays short; two that touch the same chevron
+ * never share a row, so neither hides the other's end. `lo`/`hi` are the
+ * columns an arrow spans, `from` the columns it leaves, `to` the one it
+ * enters, and `back` is true when every one of its starts is after its
+ * target (Reopen, Back to …). Pure: the page draws it, the tests read it.
+ *
+ * @param {string[]} statuses
+ * @param {{id: string, label?: string, when?: string[], to?: string}[]} actions
+ * @returns {{arrows: object[], badges: object[], rows: number}}
+ */
+export function lifecycleLayout(statuses, actions) {
+    const arrows = [];
+    const badges = [];
+    const rows = [];                                   // per row, the [lo, hi] spans it holds
+    for (const a of actions || []) {
+        const to = a.to ? statuses.indexOf(a.to) : -1;
+        const anywhere = !Array.isArray(a.when) || !a.when.length || a.when.includes('*');
+        const from = anywhere ? []
+            : [...new Set(a.when.map((s) => statuses.indexOf(s)).filter((i) => i >= 0 && i !== to))].sort((x, y) => x - y);
+        if (!a.to || to < 0 || !from.length) {
+            badges.push({ id: a.id, label: a.label || '', to: a.to || '', why: !a.to ? 'still' : anywhere ? 'anywhere' : 'elsewhere' });
+            continue;
+        }
+        const lo = Math.min(to, from[0]);
+        const hi = Math.max(to, from[from.length - 1]);
+        let row = rows.findIndex((spans) => spans.every(([l, h]) => h < lo || l > hi));
+        if (row < 0) { row = rows.length; rows.push([]); }
+        rows[row].push([lo, hi]);
+        arrows.push({ id: a.id, label: a.label || '', from, to, lo, hi, row, back: from.every((i) => i > to) });
+    }
+    return { arrows, badges, rows: rows.length };
+}
+
+/**
+ * Whether a fold of the tree is open (STORY-0074). `key` is `src:<id>` (a
+ * source: `p` the project, `t` the tracker) or `store:<id>|<store>`. A fold
+ * the user opened or closed stays as they left it (`open`). Otherwise a store
+ * is open, and so is a source, except the Tracker: it is folded away unless
+ * the page is on one of its types or its flows (`view`), or one of `problems`
+ * is in it — it is the other store's workflow, seldom what a project page
+ * comes to edit, but never hidden while it needs fixing.
+ *
+ * @param {string} key
+ * @param {{open?: object, view?: string, problems?: {view?: string}[]}} state
+ */
+export function groupOpen(key, { open = {}, view = '', problems = [] } = {}) {
+    if (Object.hasOwn(open, key)) return !!open[key];
+    if (!key.startsWith('src:')) return true;
+    const id = key.slice(4);
+    return id !== 't' || String(view || '').split('|')[0] === id
+        || problems.some((p) => p?.view && p.view.startsWith(`${id}|`));
+}
+
+/**
+ * A type's glyph in the tree: its icon from the record-type table, coloured as
+ * the record lists colour it — a built-in type by its `bd-type--<name>` class
+ * (every bug type by the bug's), a type with a colour of its own by that
+ * colour as an inline variable (schema.js typeColorAttrs). The icon is a
+ * Material Symbols NAME and the colour a `#rrggbb`; anything else a hand edit
+ * put there is dropped, never written into the markup.
+ */
+function typeGlyph(t) {
+    const name = String(t.icon || '').replace(/[^a-z0-9_]/g, '') || 'label';
+    const color = /^#[0-9a-f]{6}$/i.test(String(t.color || '')) ? t.color : '';
+    const cls = t.store === 'bugs' ? 'bug' : String(t.type || '').replace(/[^a-z0-9_-]/g, '');
+    return `<span class="bd-type bd-type--${cls}${color ? ' bd-type--own' : ''}"${color ? ` style="--bd-type-color:${color}"` : ''} aria-hidden="true">${
+        icon(name)}</span>`;
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/**
  * Fill `el` with the workflow page. Returns its cleanup.
  * @param {HTMLElement} el
  * @param {object} [o]
@@ -156,6 +269,9 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
     const first = sources.find((x) => x.types.length) || sources[0];
     let view = first.types[0] ? `${first.id}|${first.types[0].store}.${first.types[0].type}` : `${first.id}|flows`;
     const picked = {};                                     // view -> selected action id / flow id
+    // The tree's groups as the user left them: `src:<id>` and `store:<id>|<store>`
+    // -> open. A group nobody touched follows isOpen's default.
+    const open = {};
     let query = '';
     let problems = [];
     let note = '';
@@ -164,6 +280,7 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
             for (const x of sources) x.draft = _kept.drafts[x.id];
             view = _kept.view;
             Object.assign(picked, _kept.picked);
+            Object.assign(open, _kept.open || {});
         } else note = 'Your unsaved workflow changes were dropped: the workflow was saved elsewhere meanwhile.';
         _kept = null;
     }
@@ -181,13 +298,32 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
     const storeTypes = (store) => (store === ANY_STORE ? [] : storeOf(store)?.types || []);
     const typeLabel = (store, type) => S().types.find((t) => t.store === store && t.type === type)?.label || S().model.typeWord(store, type);
 
+    /* ── the tree's groups ─────────────────────────────────────────── */
+
+    const srcIdOf = (v) => String(v || '').split('|')[0];
+    /** The store a type view is about, or '' for a source's Shared flows. */
+    const storeOfView = (v) => (isFlows(v) ? '' : String(v || '').split('|')[1]?.split('.')[0] || '');
+    const holdsProblem = (prefix) => problems.some((p) => p.view && p.view.startsWith(prefix));
+    const isOpen = (key) => groupOpen(key, { open, view, problems });
+    /** Open the groups that hold view `v`, so going there shows it. */
+    const reveal = (v) => {
+        const id = srcIdOf(v);
+        open[`src:${id}`] = true;
+        if (storeOfView(v)) open[`store:${id}|${storeOfView(v)}`] = true;
+    };
+
     el.innerHTML = `
         <div class="bd-wf bd-proj">
             <div data-slot="problems"></div>
             <div class="bd-wf__split bd-surface">
-                <nav class="bd-wf__types" data-slot="types" aria-label="Record types"></nav>
-                <div class="bd-wf__mid" data-slot="mid"></div>
-                <div class="bd-wf__detail" data-slot="detail"></div>
+                <nav class="bd-wf__types" data-slot="types" aria-label="Record types and shared flows"></nav>
+                <div class="bd-wf__main">
+                    <div class="bd-wf__strip" data-slot="strip"></div>
+                    <div class="bd-wf__panes">
+                        <div class="bd-wf__mid" data-slot="mid"></div>
+                        <div class="bd-wf__detail" data-slot="detail"></div>
+                    </div>
+                </div>
             </div>
             ${projectFoot('Only what differs from the built-in way is saved.')}
         </div>`;
@@ -233,26 +369,87 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
             : '';
     };
 
+    /** A fold of the tree: a source or a store, with its chevron, and a
+     *  problem mark when something inside it has one (seen while folded). */
+    const fold = (key, label, { level, bad = false }) => {
+        const on = isOpen(key);
+        return `<button type="button" class="bd-wf__fold bd-wf__fold--${level}" data-toggle="${esc(key)}" aria-expanded="${on}">
+            ${icon(on ? 'expand_more' : 'chevron_right')}<span class="bd-wf__foldname">${esc(label)}</span>${bad ? icon('error') : ''}</button>`;
+    };
+
+    /** A source's types by store, in the order the source lists them. */
+    const storesOf = (src) => {
+        const out = [];
+        for (const t of src.types) {
+            const g = out.find((x) => x.store === t.store);
+            if (g) g.types.push(t);
+            else out.push({ store: t.store, label: t.storeLabel || t.store, types: [t] });
+        }
+        return out;
+    };
+
     const renderTypes = () => {
         let html = '';
         for (const src of sources) {
-            if (src.label) html += `<div class="bd-wf__source">${esc(src.label)}</div>`;
-            let last = null;
-            for (const t of src.types) {
-                // The tracker's store is "Tickets" to itself; under its own heading here.
-                const group = src.id === 't' ? '' : t.storeLabel;
-                if (group && group !== last) { html += `<div class="bd-wf__group">${esc(group)}</div>`; last = group; }
-                const k = keyOf(src, t);
-                const bad = problems.some((p) => p.view === k);
-                html += `<button type="button" class="bd-wf__type${view === k ? ' is-on' : ''}" data-view="${esc(k)}">
-                    <span>${bad ? icon('error') : ''}${esc(t.label)}</span><span class="bd-wf__count">${listOf(t, src).length}</span></button>`;
+            // One source (no tracker beside it) needs no fold of its own: its stores are the top.
+            const folded = src.label && !isOpen(`src:${src.id}`);
+            html += `<div class="bd-wf__src" data-src="${esc(src.id)}">`;
+            if (src.label) html += fold(`src:${src.id}`, src.label, { level: 'src', bad: holdsProblem(`${src.id}|`) });
+            if (!folded) {
+                html += `<div class="bd-wf__tree${src.label ? ' bd-wf__tree--nested' : ''}">`;
+                for (const g of storesOf(src)) {
+                    const key = `store:${src.id}|${g.store}`;
+                    html += fold(key, g.label, { level: 'store', bad: holdsProblem(`${src.id}|${g.store}.`) });
+                    if (!isOpen(key)) continue;
+                    html += '<div class="bd-wf__leaves">';
+                    for (const t of g.types) {
+                        const k = keyOf(src, t);
+                        const bad = problems.some((p) => p.view === k);
+                        const n = listOf(t, src).length;
+                        html += `<button type="button" class="bd-wf__type${view === k ? ' is-on' : ''}" data-view="${esc(k)}">
+                            <span class="bd-wf__tname">${typeGlyph(t)}<span class="bd-wf__tlabel">${esc(t.label)}</span>${bad ? icon('error') : ''}</span>
+                            <span class="bd-wf__count" title="${plural(n, 'action')}">${n}</span></button>`;
+                    }
+                    html += '</div>';
+                }
+                // The flows are a library the types borrow from, not one more type: set apart.
+                const fk = flowsKey(src);
+                const n = (src.draft.flows || []).length;
+                html += `<div class="bd-wf__divider" role="separator"></div>
+                    <button type="button" class="bd-wf__type bd-wf__type--flows${view === fk ? ' is-on' : ''}" data-view="${esc(fk)}">
+                        <span class="bd-wf__tname">${icon('local_library')}<span class="bd-wf__tlabel">Shared flows</span>${
+                            problems.some((p) => p.view === fk) ? icon('error') : ''}</span>
+                        <span class="bd-wf__count" title="${plural(n, 'flow')}">${n}</span></button>`;
+                html += '</div>';
             }
-            const fk = flowsKey(src);
-            html += `<button type="button" class="bd-wf__type bd-wf__type--flows${view === fk ? ' is-on' : ''}" data-view="${esc(fk)}">
-                <span>${problems.some((p) => p.view === fk) ? icon('error') : icon('account_tree')} ${src.id === 't' ? 'Tracker flows' : 'Flows'}</span>
-                <span class="bd-wf__count">${(src.draft.flows || []).length}</span></button>`;
+            html += '</div>';
         }
         $('types').innerHTML = html;
+    };
+
+    /**
+     * The actions that run flow `id`, as links: `{label, view, pick}` — the
+     * type and action to open — for every user the page lists. `label` is the
+     * place, "Chore › Close", the type by its label in the table.
+     */
+    const usersLinks = (id, src = S()) => flowUses(id, src).map((u) => {
+        const t = src.types.find((x) => x.store === u.store && x.type === u.type);
+        return { label: u.owner, view: t ? keyOf(src, t) : '', pick: u.holder?.id || '' };
+    });
+    /** Those users as a row of chips, each a button that opens its type and action. */
+    const userChips = (links) => links.map((l) => (l.view && l.pick
+        ? `<button type="button" class="bd-wf__user${l.view === view && picked[view] === l.pick ? ' is-current' : ''}" data-goto="${esc(l.view)}"
+              data-goto-pick="${esc(l.pick)}" title="Open ${esc(l.label)}">${esc(l.label)}</button>`
+        : `<span class="bd-wf__user is-static">${esc(l.label)}</span>`)).join('');
+
+    /** An action's flow, on its row: its name, and how many actions share it. */
+    const flowChip = (f) => {
+        if (!f) return `<span class="bd-wf__flowchip is-none">${icon('link_off')}<span>no flow</span></span>`;
+        const n = flowUses(f.id).length;
+        const name = f.label || f.id;
+        return `<span class="bd-wf__flowchip${n > 1 ? ' is-shared' : ''}" title="${n > 1
+            ? `Runs the flow “${esc(name)}”, which ${n} actions share`
+            : `Runs the flow “${esc(name)}”, which no other action runs`}">${icon('account_tree')}<span>${esc(name)}${n > 1 ? ` · shared ×${n}` : ''}</span></span>`;
     };
 
     const actionItem = (t, a) => {
@@ -264,10 +461,50 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
             <span class="bd-wf__chip">${icon(bad ? 'error' : to ? 'swap_horiz' : 'bolt')}</span>
             <span class="bd-wf__text">
                 <span class="bd-wf__name">${esc(a.label || 'Untitled')}</span>
-                <span class="bd-wf__sub">In ${esc(whenWord(a))}${to ? ` → ${esc(to)}` : ' · no status change'}${
-                    !f ? ' · no flow' : (f.label || f.id) !== a.label ? ` · runs ${esc(f.label || f.id)}` : ''}</span>
+                <span class="bd-wf__sub">In ${esc(whenWord(a))}${to ? ` → ${esc(to)}` : ' · no status change'}</span>
+                <span class="bd-wf__meta">${flowChip(f)}</span>
             </span>
         </button>`;
+    };
+
+    /**
+     * The type's lifecycle above its actions: the statuses as chevrons, by
+     * their labels in the table, and the actions as arrows or badges
+     * (lifecycleLayout), each a button that selects its action.
+     */
+    const renderStrip = (t, list) => {
+        const wf = S().wf;
+        const statuses = wf.statusesOf(t.store, t.type);
+        const labelOf = (s) => wf.statusLabelOf(t.store, t.type, s);
+        const lay = lifecycleLayout(statuses, list.map((a) => ({ id: a.id, label: a.label, when: a.when, to: statusStep(flowById(a.flow)?.flow) })));
+        const n = statuses.length;
+        const at = (lo, hi, c) => (((c - lo) + 0.5) / (hi - lo + 1)) * 100;
+        const finished = (s) => (wf.finished ? wf.finished(t.store, t.type, s) : false);
+        const chevrons = statuses.map((s, i) => `<span class="bd-wf__chev${finished(s) ? ' is-finished' : ''}" data-status="${esc(s)}"
+            style="grid-column:${i + 1};grid-row:1" title="${esc(labelOf(s))}">${esc(labelOf(s))}</span>`).join('');
+        const arrows = lay.arrows.map((x) => {
+            const w = (c) => at(x.lo, x.hi, c).toFixed(2);
+            const dir = x.to === x.hi ? 'right' : x.to === x.lo ? 'left' : 'down';
+            const words = `${x.label || 'Untitled'}: from ${x.from.map((i) => labelOf(statuses[i])).join(', ')} to ${labelOf(statuses[x.to])}`;
+            return `<button type="button" class="bd-wf__arrow${x.back ? ' is-back' : ''}${picked[view] === x.id ? ' is-selected' : ''}" data-pick="${esc(x.id)}"
+                        style="grid-column:${x.lo + 1} / ${x.hi + 2};grid-row:${x.row + 2}" title="${esc(words)}" aria-label="${esc(words)}">
+                <span class="bd-wf__line" style="left:${w(x.lo)}%;right:${(100 - at(x.lo, x.hi, x.hi)).toFixed(2)}%"></span>
+                ${x.from.map((c) => `<span class="bd-wf__dot" style="left:${w(c)}%"></span>`).join('')}
+                <span class="bd-wf__ahead bd-wf__ahead--${dir}" style="left:${w(x.to)}%"></span>
+                <span class="bd-wf__alabel">${esc(x.label || 'Untitled')}</span>
+            </button>`;
+        }).join('');
+        const badgeWord = (b) => (b.why === 'still' ? 'changes no status'
+            : b.why === 'anywhere' ? `in any status → ${labelOf(b.to)}` : `→ ${labelOf(b.to)}`);
+        const badges = lay.badges.map((b) => `<button type="button" class="bd-wf__badge${picked[view] === b.id ? ' is-selected' : ''}" data-pick="${esc(b.id)}"
+                title="${esc(`${b.label || 'Untitled'}: ${badgeWord(b)}`)}">${icon(b.why === 'still' ? 'bolt' : 'swap_horiz')}<span>${esc(b.label || 'Untitled')}</span>${
+                b.why === 'still' ? '' : `<span class="bd-wf__bto">${esc(b.why === 'anywhere' ? `any → ${labelOf(b.to)}` : `→ ${labelOf(b.to)}`)}</span>`}</button>`).join('');
+        $('strip').hidden = false;
+        $('strip').innerHTML = `
+            <div class="bd-wf__striphead"><span class="bd-wf__subhead">Lifecycle</span>
+                <span class="td-dim">— each arrow is an action, from where it is offered to where it goes</span></div>
+            <div class="bd-wf__life" style="grid-template-columns:repeat(${Math.max(n, 1)}, minmax(64px, 1fr))">${chevrons}${arrows}</div>
+            ${badges ? `<div class="bd-wf__badges"><span class="td-dim">In any status, or no status change:</span>${badges}</div>` : ''}`;
     };
 
     const massChoices = (t) => [
@@ -290,33 +527,41 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
 
     const renderMid = () => {
         if (isFlows()) {
+            $('strip').hidden = true;
+            $('strip').innerHTML = '';
             const q = query.trim().toLowerCase();
             const all = S().draft.flows || [];
             const shown = all.filter((f) => !q || String(f.label || f.id).toLowerCase().includes(q));
             $('mid').innerHTML = `
-                <div class="bd-wf__head"><h3>Flows</h3>
+                <div class="bd-wf__head"><h3>Shared flows${sources.length > 1 && S().label ? ` <span class="td-dim">— ${esc(S().label)}</span>` : ''}</h3>
                     <button type="button" class="ea-btn" data-act="new-flow">${icon('add')} New flow</button></div>
                 <label class="bd-flows__search">${icon('search')}
                     <input type="search" data-k="query" value="${esc(query)}" placeholder="Find a flow" aria-label="Find a flow"></label>
                 <div class="bd-wf__list">${!all.length ? '<p class="td-dim bd-flows__empty">No flows yet.</p>'
                     : !shown.length ? '<p class="td-dim bd-flows__empty">No flow matches.</p>'
                     : shown.map((f) => {
-                        const uses = usersOf(f.id).length;
+                        const users = usersLinks(f.id);
                         const bad = problems.some((p) => p.view === flowsKey() && p.pick === f.id);
                         const forWord = f.store === ANY_STORE ? 'Any record'
                             : `${storeOf(f.store)?.label || f.store}${Array.isArray(f.types) && f.types.length ? ` › ${f.types.map((x) => typeLabel(f.store, x)).join(', ')}` : ''}`;
-                        return `<button type="button" class="bd-wf__item${picked[flowsKey()] === f.id ? ' is-selected' : ''}" data-pick="${esc(f.id)}"
+                        // The row is the flow; under it, who uses it — each a way to that action.
+                        return `<div class="bd-wf__flowrow${users.length ? '' : ' is-unused'}" data-flow="${esc(f.id)}">
+                            <button type="button" class="bd-wf__item${picked[flowsKey()] === f.id ? ' is-selected' : ''}" data-pick="${esc(f.id)}"
                                     data-tone="${TONE[f.store] || 'grey'}" title="Right-click for more">
                             <span class="bd-wf__chip">${icon(bad ? 'error' : 'account_tree')}</span>
-                            <span class="bd-wf__text"><span class="bd-wf__name">${esc(f.label || 'Untitled')}</span>
-                                <span class="bd-wf__sub">${esc(forWord)} · ${esc(S().ed.stepsWord(f.flow))} · ${uses ? `used by ${uses}` : 'not used'}</span></span>
-                        </button>`;
+                            <span class="bd-wf__text"><span class="bd-wf__name">${esc(f.label || 'Untitled')}${
+                                users.length ? '' : ' <span class="bd-wf__unused" title="No action runs this flow">unused</span>'}</span>
+                                <span class="bd-wf__sub">${esc(forWord)} · ${esc(S().ed.stepsWord(f.flow))}</span></span>
+                            </button>
+                            ${users.length ? `<div class="bd-wf__users"><span class="td-dim">Used by</span>${userChips(users)}</div>` : ''}
+                        </div>`;
                     }).join('')}</div>`;
             return;
         }
         const t = typeOf(view);
         const list = listOf(t);
         const mass = massOf(t);
+        renderStrip(t, list);
         $('mid').innerHTML = `
             <div class="bd-wf__head"><h3>Actions on ${esc(S().wf.typeWithArticle(t.store, t.type))}</h3>
                 <button type="button" class="ea-btn" data-act="new-action">${icon('add')} Add action</button></div>
@@ -335,9 +580,12 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
         handles = [];
     };
 
-    /** The flow part of the detail: name, what it is for, what uses it, its steps. */
+    /** The flow part of the detail: name, what it is for, what uses it, its
+     *  steps. Under an action the banner above it says who shares it, so the
+     *  "Used by" line is drawn only where the flow is opened on its own. */
     const flowPanel = (f, { removable = false } = {}) => {
         const uses = usersOf(f.id);
+        const links = usersLinks(f.id);
         const inUse = new Set(flowUses(f.id).flatMap((u) => u.types || []));
         return `
             <div class="bd-wf__block">
@@ -355,11 +603,31 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
                             <input type="checkbox" data-avail="${esc(x)}" ${on ? 'checked' : ''} ${locked ? 'disabled' : ''}> ${esc(typeLabel(f.store, x))}</label>`;
                     }).join('')}</div>`}
                 </div>
-                <div class="bd-wf__uses td-dim">${uses.length
-                    ? `Run by ${esc(uses.join(', '))}${uses.length > 1 ? ' — a change here changes them all' : ''}.`
-                    : 'Not run by any action yet.'}</div>
+                ${!removable ? '' : `<div class="bd-wf__uses">${links.length
+                    ? `<span class="td-dim">Used by ${plural(links.length, 'action')}:</span>${userChips(links)}${
+                        links.length > 1 ? '<span class="td-dim">— a change here changes them all.</span>' : ''}`
+                    : '<span class="bd-wf__unused">unused</span><span class="td-dim">No action runs this flow yet.</span>'}</div>`}
             </div>
             <div class="bd-flowedit__host bd-wf__editor"></div>`;
+    };
+
+    /**
+     * Under an action's flow picker: who else runs its flow. Shared, it is a
+     * banner naming every action that uses it — this one too, marked — each a
+     * link to that action, and the way out: a copy of the flow for this action
+     * alone. Run by this action only, one plain line says so.
+     */
+    const sharedBanner = (f) => {
+        const links = usersLinks(f.id);
+        if (links.length < 2) {
+            return `<div class="bd-wf__shared is-own td-dim">${icon('account_tree')}<span>Only this action runs “${esc(f.label || f.id)}”.</span></div>`;
+        }
+        return `<div class="bd-wf__shared" role="note">
+            <div class="bd-wf__sharedhead">${icon('group_work')}<span>Used by ${plural(links.length, 'action')}:</span>${userChips(links)}</div>
+            <div class="bd-wf__sharedfoot"><span class="td-dim">A change to its steps changes them all.</span>
+                <button type="button" class="ea-btn" data-act="own-flow" title="Give this action a copy of “${esc(f.label || f.id)}” that only it runs">${
+                    icon('content_copy')} Make a copy for this action only</button></div>
+        </div>`;
     };
 
     const mountFlow = (f) => {
@@ -426,8 +694,15 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
                 <span>Runs</span>
                 <select data-k="action-flow" aria-label="The flow it runs"></select>
                 </div>
+                ${f ? sharedBanner(f) : ''}
             </div>
             ${f ? flowPanel(f) : '<p class="td-dim bd-flowsmgr__none">This action runs no flow yet: pick one above, or make one.</p>'}`;
+        // The picker: this flow, another the type may run, or a new one. Each
+        // says how many actions run it, so a shared one is known before it is picked.
+        const hintOf = (x) => {
+            const n = flowUses(x.id).length;
+            return `${S().ed.stepsWord(x.flow)} · ${x.id === a.flow ? 'this one' : n ? `used by ${n}` : 'unused'}`;
+        };
         handles.push(attachSelect($('detail').querySelector('[data-k="action-flow"]'), {
             value: a.flow || '',
             allowNew: true,
@@ -435,7 +710,7 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
             newLabel: (typed) => `New flow “${typed}”`,
             optionsFor: () => [
                 ...(S().draft.flows || []).filter((x) => S().model.flowAvailable(x, t.store, t.type))
-                    .map((x) => ({ value: x.id, label: x.label || x.id, icon: 'account_tree', hint: S().ed.stepsWord(x.flow) })),
+                    .map((x) => ({ value: x.id, label: x.label || x.id, icon: 'account_tree', hint: hintOf(x) })),
                 { value: NEW_FLOW, label: 'New flow…', icon: 'add' },
             ],
             onChange: (v) => {
@@ -461,6 +736,14 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
         renderTypes(); renderMid(); renderProblems(); renderDetail(); renderState();
     };
 
+    /** Go to a view — a type, or a source's Shared flows — and select `pick` in it. */
+    const go = (v, pick) => {
+        view = v;
+        if (pick) picked[v] = pick;
+        reveal(v);
+        renderAll();
+    };
+
     /* ── changing the draft ────────────────────────────────────────── */
 
     const touch = () => { note = ''; renderState(); };
@@ -481,6 +764,29 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
         name?.focus(); name?.select();
     };
 
+    /**
+     * Give the selected action a flow of its own: a copy of the one it shares,
+     * placed after it, available to this type alone (a flow for any record
+     * stays one), and named after the action's place ("Close (Chore)"). Every
+     * other action keeps the flow it ran, unchanged.
+     */
+    const copyFlowForAction = () => {
+        const t = typeOf(view);
+        const a = listOf(t).find((x) => x.id === picked[view]);
+        const f = flowById(a?.flow);
+        if (!a || !f) return;
+        const flows = S().draft.flows;
+        const word = S().model.typeWord(t.store, t.type);
+        const owner = a.label && a.label !== f.label ? `${word} › ${a.label}` : word;
+        const label = `${f.label || f.id} (${owner})`;
+        const copy = { ...JSON.parse(JSON.stringify(f)), id: S().wf.newFlowId(label, flows), label };
+        if (copy.store !== ANY_STORE) copy.types = [t.type];
+        flows.splice(flows.indexOf(f) + 1, 0, copy);
+        a.flow = copy.id;
+        note = '';
+        renderAll();
+    };
+
     const actionMenu = (x, y, id) => {
         const t = typeOf(view);
         const list = listOf(t);
@@ -490,7 +796,7 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
             { label: 'Move up', icon: 'arrow_upward', action: 'up', disabled: i <= 0 },
             { label: 'Move down', icon: 'arrow_downward', action: 'down', disabled: i >= list.length - 1 },
             { label: 'Duplicate', icon: 'content_copy', action: 'duplicate' },
-            { label: 'Edit its flow in Flows', icon: 'account_tree', action: 'flow', disabled: !list[i]?.flow },
+            { label: 'Edit its flow in Shared flows', icon: 'account_tree', action: 'flow', disabled: !list[i]?.flow },
             { separator: true },
             { label: 'Delete', icon: 'delete', action: 'delete', danger: true },
         ], (act) => {
@@ -502,7 +808,7 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
                 const copy = { ...JSON.parse(JSON.stringify(list[i])), ...S().model.newAction(list, `${list[i].label} (copy)`), flow: list[i].flow, when: [...(list[i].when || ['*'])] };
                 list.splice(i + 1, 0, copy);
                 picked[view] = copy.id;
-            } else if (act === 'flow') { const fk = flowsKey(); picked[fk] = list[i].flow; view = fk; }
+            } else if (act === 'flow') { go(flowsKey(), list[i].flow); return; }
             else if (act === 'delete') {
                 list.splice(i, 1);
                 // A mass action naming it goes with it.
@@ -583,9 +889,7 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
         }
         if (problems.length) {
             const p0 = problems[0];
-            view = p0.view;
-            if (p0.pick) picked[view] = p0.pick;
-            renderAll();
+            go(p0.view, p0.pick);
             return;
         }
         // Each workflow that changed, into its own project.json.
@@ -619,7 +923,7 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
         }
         if (problems.length) {
             const p0 = problems.find((p) => p.view);
-            if (p0) { view = p0.view; if (p0.pick) picked[view] = p0.pick; }
+            if (p0) { view = p0.view; if (p0.pick) picked[view] = p0.pick; reveal(view); }
         } else {
             eventBus?.emit?.('toast:show', { type: 'info', message: `Workflow saved to project.json. Reload ${appName()} for every page to use it.` });
         }
@@ -709,15 +1013,19 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
     el.addEventListener('click', async (e) => {
         const b = e.target.closest('button');
         if (!b || b.disabled) return;
-        if (b.dataset.view) { view = b.dataset.view; renderAll(); return; }
+        if (b.dataset.toggle) { open[b.dataset.toggle] = !isOpen(b.dataset.toggle); renderTypes(); return; }
+        if (b.dataset.view) { go(b.dataset.view); return; }
+        // A "Used by" link: the type and the action, wherever they are in the tree.
+        if (b.dataset.goto) { go(b.dataset.goto, b.dataset.gotoPick); return; }
         if (b.dataset.pick) { picked[view] = b.dataset.pick; renderAll(); return; }
         if (b.dataset.problem) {
             const p = problems[Number(b.dataset.problem)];
-            if (p?.view) { view = p.view; if (p.pick) picked[view] = p.pick; renderAll(); }
+            if (p?.view) go(p.view, p.pick);
             return;
         }
         const act = b.dataset.act;
         if (act === 'new-action') { addAction(); return; }
+        if (act === 'own-flow') { copyFlowForAction(); return; }
         if (act === 'new-flow') {
             const f = S().model.newFlow(S().draft.flows = S().draft.flows || [], { label: query.trim() || 'New flow', store: storeChoices()[0].store });
             S().draft.flows.push(f);
@@ -764,7 +1072,7 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
     return () => {
         if (dirty()) {
             _kept = { bases: Object.fromEntries(sources.map((x) => [x.id, x.base])),
-                      drafts: Object.fromEntries(sources.map((x) => [x.id, x.draft])), view, picked: { ...picked } };
+                      drafts: Object.fromEntries(sources.map((x) => [x.id, x.draft])), view, picked: { ...picked }, open: { ...open } };
         }
         bar.remove();
         destroyDetail();

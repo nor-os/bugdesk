@@ -573,6 +573,15 @@ const gone = checkout('gone', {
     bugs: { 'BUG-0004.md': record({ id: 4, title: '"Arrived in testing by a pull"', status: 'testing', type: 'bug' }) },
 });
 
+// STORY-0074: an unconfigured project whose workflow Settings › Workflow saves
+// after "Make a copy for this action only".
+const wfpage = checkout('wfpage', {
+    bugs: {
+        'BUG-0001.md': record({ id: 1, title: '"A bug"', status: 'testing', type: 'bug' }),
+        'BUG-0002.md': record({ id: 2, title: '"A chore"', status: 'testing', type: 'task' }),
+    },
+});
+
 // The tracker of the same server: its own project.json, beside its tickets,
 // with a Decision of its own (STORY-0072: the schema read in tracker mode).
 const trackerBase = join(TMP, 'tracker');
@@ -608,6 +617,7 @@ writeFileSync(toml, [
     '[projects.untyped]', `bugs = '${join(untyped, 'bugs')}'`, `backlog = '${join(untyped, 'backlog')}'`, '',
     '[projects.handedits]', `bugs = '${join(handedits, 'bugs')}'`, `backlog = '${join(handedits, 'backlog')}'`, '',
     '[projects.gone]', `bugs = '${join(gone, 'bugs')}'`, `backlog = '${join(gone, 'backlog')}'`, '',
+    '[projects.wfpage]', `bugs = '${join(wfpage, 'bugs')}'`, `backlog = '${join(wfpage, 'backlog')}'`, '',
 ].join('\n'));
 
 const freePort = () => new Promise((resolve, reject) => {
@@ -2821,6 +2831,38 @@ try {
         assert.equal(r.status, 200, JSON.stringify(r.body));
         assert.equal(r.body.bug.type, 'task');
         assert.notEqual(r.body.bug.status, 'testing');
+    });
+
+    /* ── Settings › Workflow's own flow for one action (STORY-0074) ──────── */
+
+    await t('a flow copied for one action, as Settings › Workflow saves it, is taken by the bridge; the other bug types keep their moves', async () => {
+        const W = '/p/wfpage/api';
+        const ui = (f) => import(pathToFileURL(join(ROOT, 'ui', 'js', 'ticketdesk', f)).href);
+        const model = await ui('workflow_model.js');
+        const wfm = await ui('workflow.js');
+        // The types the page lists on a project page (workflow_editor.js typesHere),
+        // over the seed: nothing is configured here.
+        const types = [['bugs', 'bug', 'Bugs'], ['bugs', 'regression', 'Bugs'], ['bugs', 'task', 'Bugs'],
+            ['backlog', 'epic', 'Backlog'], ['backlog', 'story', 'Backlog'], ['backlog', 'task', 'Backlog']]
+            .map(([store, type, storeLabel]) => ({ store, type, storeLabel }));
+        const draft = model.withTypeActions({}, types);
+        // "Make a copy for this action only" on Chore › Close.
+        const i = draft.flows.findIndex((f) => f.id === 'close');
+        const mine = { ...JSON.parse(JSON.stringify(draft.flows[i])), id: wfm.newFlowId('Close (Chore)', draft.flows), label: 'Close (Chore)', types: ['task'] };
+        draft.flows.splice(i + 1, 0, mine);
+        draft.types.bugs.task.find((a) => a.id === 'close').flow = mine.id;
+        const workflow = model.withoutTypeActions(draft, {}, types);
+        const r = await post(`${W}/project/workflow`, { workflow });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        const file = JSON.parse(readFileSync(join(wfpage, '.bugdesk', 'project.json'), 'utf8')).workflow;
+        assert.deepEqual(Object.keys(file.types.bugs), ['task'], 'a type nobody changed was written');
+        assert.equal(file.types.bugs.task.find((a) => a.id === 'close').flow, mine.id);
+        assert.deepEqual(file.flows.find((f) => f.id === mine.id).types, ['task']);
+        // Its records close through it; a Bug still closes the built-in way.
+        for (const id of [1, 2]) {
+            const closed = await post(`${W}/bugs/${id}`, { status: 'closed', resolution: 'fixed', actor: 'alice' });
+            assert.equal(closed.status, 200, JSON.stringify(closed.body));
+        }
     });
 } finally {
     server.kill('SIGTERM');

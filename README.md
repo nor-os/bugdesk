@@ -937,6 +937,28 @@ with the ladder in the error, and retyping an item onto a shorter ladder clamps
 its status **downward** — a story in `review` demoted to a task becomes an
 `in-progress` task, never a `done` one, because nobody decided it was done.
 
+## Record types and workflows
+
+A project can add types of its own (a Question with open, answering,
+answered and dropped; a Decision copied from Story), give statuses roles
+and resolutions, and relabel, trim or retire the built-in types, all in
+Settings › Record types. What each type can do from each status — its
+moves and actions, the flows they run, and the mass actions — is set in
+Settings › Workflow. Both are saved in `.bugdesk/project.json`; the help
+(**?**) has a topic for each.
+
+- [docs/record-types.md](docs/record-types.md) — the contract: the
+  `schema`, `resolutions` and `numbering` keys, how a record is read, and
+  how a retype or a convert maps its status.
+- [docs/howto-migrate-record-types.md](docs/howto-migrate-record-types.md)
+  — moving an existing project onto types of its own: roles for the
+  statuses you added, a new type and retyping records into it (one at a
+  time: there is no bulk retype), prefixes, retiring and deleting.
+- [docs/howto-workflows.md](docs/howto-workflows.md) — creating and
+  adapting workflows: actions and flows in Settings › Workflow, a worked
+  Question example, a copied type, what to fix when statuses change, mass
+  actions, the `workflow` keys, and how the agents follow them.
+
 ## Tracker mode
 
 ```bash

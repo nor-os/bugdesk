@@ -14,6 +14,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { register } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
@@ -21,6 +22,33 @@ import { installFlexdeskAliases } from './flexdesk-aliases.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const UI = join(ROOT, 'ui', 'js');
+
+// The tracker's copy of the ticketdesk modules, as the bridge serves it: a
+// `ticketdesk@t/` URL is read from `ticketdesk/` but keeps its own URL, so it
+// is a second module instance (see test-dashboards-tracker.mjs). Only
+// Settings › Workflow beside a tracker loads it here (STORY-0074); every other
+// module resolves as it always did.
+register('data:text/javascript,' + encodeURIComponent(`
+import { readFile } from 'node:fs/promises';
+const ALIAS = '/ticketdesk@t/';
+export async function resolve(spec, ctx, next) {
+    if (/^(\\.|file:)/.test(spec) && ctx.parentURL) {
+        const u = new URL(spec, ctx.parentURL);
+        if (u.pathname.includes(ALIAS)) return { url: u.href, format: 'module', shortCircuit: true };
+    }
+    if (ctx.parentURL && ctx.parentURL.includes(ALIAS)) {
+        return next(spec, { ...ctx, parentURL: ctx.parentURL.replace(ALIAS, '/ticketdesk/') });
+    }
+    return next(spec, ctx);
+}
+export async function load(url, ctx, next) {
+    if (url.includes(ALIAS)) {
+        const real = new URL(url.replace(ALIAS, '/ticketdesk/').split('?')[0]);
+        return { format: 'module', source: await readFile(real), shortCircuit: true };
+    }
+    return next(url, ctx);
+}
+`));
 
 installFlexdeskAliases();
 
@@ -7766,6 +7794,453 @@ console.log('\nThe pages follow the type a record has');
                 assert.match(s.host.querySelector('[data-wfa="duplicate"]')?.textContent.trim() || '', /Mark as duplicate and drop$/, 'a story drops, as always');
             } finally { s.done(); }
         } finally { schema.setSchema(null); }
+    });
+}
+
+/* ── Settings › Workflow shows its hierarchy (STORY-0074) ──────────────
+ *
+ * The left nav is a tree — source, store, type, with each type's icon and
+ * colour from the record-type table, Shared flows set apart, the Tracker
+ * folded unless it is needed — and the link between an action and its flow
+ * is drawn both ways: a chip on the row, a banner naming who shares the flow
+ * (each a link), a picker and "Make a copy for this action only", and "Used
+ * by" links under each shared flow. Above a type's actions, its lifecycle as
+ * arrows. None of it is stored: what Save writes is pinned against what the
+ * model makes of the same edits, byte for byte. */
+
+console.log('\nSettings › Workflow shows its hierarchy, and the link between an action and its flow (STORY-0074)');
+{
+    const schema = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const wf = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow.js')).href);
+    const model = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow_model.js')).href);
+    const ed = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow_editor.js')).href);
+    const wfPage = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow_page.js')).href);
+    const settleWf = async () => { for (let i = 0; i < 8; i++) await tick(); };
+    const click = (node) => node.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    const words = (node) => (node?.textContent || '').replace(/\s+/g, ' ').trim();
+    const clone = (x) => JSON.parse(JSON.stringify(x));
+    const QUESTION = { custom: true, label: 'Question', plural: 'Questions', icon: 'help', color: '#7b61ff', parents: [], fields: [], hidden: [],
+        statuses: [
+            { name: 'open', label: 'Open', category: 'active', role: 'start' },
+            { name: 'answered', label: 'Answered', category: 'finished', role: 'done' },
+        ] };
+
+    /** Settings › Workflow on a page of its own, saving into `posts`. */
+    const mountWf = async ({ workflow = null, schemaRaw = null } = {}) => {
+        schema.setSchema(schemaRaw);
+        wf.setWorkflow(workflow);
+        const prev = globalThis.fetch;
+        const posts = [];
+        put('fetch', async (url, init = {}) => {
+            if ((init.method || 'GET') === 'POST' && /project\/workflow$/.test(String(url))) {
+                const body = JSON.parse(init.body);
+                posts.push({ url: String(url), body, raw: init.body });
+                return { ok: true, status: 200, json: async () => ({ ok: true, workflow: body.workflow }) };
+            }
+            return { ok: false, status: 404, json: async () => ({ ok: false, error: 'no route' }) };
+        });
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const cleanup = await wfPage.mountWorkflowPage(host, {});
+        await settleWf();
+        const $ = (sel) => host.querySelector(sel);
+        const $$ = (sel) => [...host.querySelectorAll(sel)];
+        return {
+            host, posts, $, $$,
+            view: (v) => click($(`[data-view="${v}"]`)),
+            pick: (id) => click($(`.bd-wf__list [data-pick="${id}"]`)),
+            selected: () => $('.bd-wf__list .bd-wf__item.is-selected')?.dataset.pick,
+            on: () => $('.bd-wf__type.is-on')?.dataset.view,
+            save: async () => { click($('.bd-pagebar [data-act="save"]')); await settleWf(); },
+            dirty: () => !$('.bd-pagebar [data-act="save"]').disabled,
+            done: () => {
+                const discard = $('.bd-pagebar [data-act="discard"]');
+                if (discard && !discard.disabled) click(discard);
+                cleanup();
+                host.remove();
+                put('fetch', prev);
+                wf.setWorkflow(null);
+                schema.setSchema(null);
+            },
+        };
+    };
+    /** Pick `label` in the detail's flow picker. */
+    const pickFlow = async (m, label) => {
+        click(m.$('.bd-wf__detail .twm-select'));
+        await tick();
+        const row = [...document.querySelectorAll('.bd-select-panel [role="option"]')]
+            .find((x) => x.querySelector('.twm-option-list__label')?.textContent === label);
+        assert.ok(row, `the picker offers no “${label}”`);
+        click(row);
+        await settleWf();
+    };
+    /** What the page shows for a stored workflow, as the model makes it, and what it saves of a draft. */
+    const pristine = (stored = {}) => model.withTypeActions(stored, ed.typesHere());
+    const saved = (draft, stored = {}) => JSON.stringify({ workflow: model.withoutTypeActions(draft, stored, ed.typesHere()) });
+
+    await t('the left nav nests store and type, each type with its icon and colour from the table, and Shared flows set apart', async () => {
+        const m = await mountWf({ schemaRaw: { types: { backlog: { question: QUESTION } }, warnings: [] } });
+        try {
+            assert.equal(m.$('[data-toggle^="src:"]'), null, 'one source needs no fold of its own');
+            assert.deepEqual(m.$$('.bd-wf__fold').map((b) => [b.dataset.toggle, b.getAttribute('aria-expanded'), words(b.querySelector('.bd-wf__foldname'))]),
+                [['store:p|bugs', 'true', 'Bugs'], ['store:p|backlog', 'true', 'Backlog']]);
+            assert.deepEqual(m.$$('.bd-wf__leaves').map((l) => [...l.querySelectorAll('.bd-wf__tlabel')].map(words)),
+                [['Bug', 'Regression', 'Chore'], ['Epic', 'Story', 'Task', 'Question']], 'each type under its store');
+            const q = m.$('[data-view="p|backlog.question"] .bd-type');
+            assert.equal(words(q), 'help', 'the icon the table gives it');
+            assert.ok(q.classList.contains('bd-type--own'));
+            assert.match(q.getAttribute('style'), /--bd-type-color:#7b61ff/);
+            assert.equal(words(m.$('[data-view="p|bugs.regression"] .bd-type')), 'history');
+            assert.equal(words(m.$('[data-view="p|backlog.epic"] .bd-type')), 'workspaces');
+            assert.ok(m.$('[data-view="p|backlog.epic"] .bd-type').classList.contains('bd-type--epic'), 'a built-in type keeps its class colour');
+            // The number is of actions, and says so.
+            m.view('p|backlog.question');
+            const count = m.$('[data-view="p|backlog.question"] .bd-wf__count');
+            assert.equal(count.title, `${m.$$('.bd-wf__list .bd-wf__item').length} actions`);
+            assert.equal(count.textContent, String(m.$$('.bd-wf__list .bd-wf__item').length));
+            // Shared flows: under a divider, with the library icon, not one more type.
+            const flows = m.$('[data-view="p|flows"]');
+            assert.ok(flows.previousElementSibling?.classList.contains('bd-wf__divider'), 'no divider above Shared flows');
+            assert.equal(flows.closest('.bd-wf__leaves'), null, 'Shared flows sits among the types');
+            assert.match(words(flows), /^local_library\s*Shared flows/);
+            assert.match(flows.querySelector('.bd-wf__count').title, /^\d+ flows$/);
+            // A store folds away, and opens again; folding is no edit.
+            click(m.$('[data-toggle="store:p|backlog"]'));
+            assert.equal(m.$('[data-toggle="store:p|backlog"]').getAttribute('aria-expanded'), 'false');
+            assert.equal(m.$('[data-view^="p|backlog."]'), null, 'a folded store still shows its types');
+            assert.ok(m.$('[data-view="p|bugs.bug"]'));
+            assert.ok(m.$('[data-view="p|flows"]'), 'Shared flows folded with the store');
+            assert.equal(m.$('.bd-wf__strip .bd-wf__subhead')?.textContent, 'Lifecycle', 'the page left the type it is on');
+            click(m.$('[data-toggle="store:p|backlog"]'));
+            assert.ok(m.$('[data-view="p|backlog.story"]'));
+            assert.equal(m.dirty(), false);
+        } finally { m.done(); }
+    });
+
+    await t('a fold stays as the user left it; the Tracker is folded unless the page is on it or it holds a problem', () => {
+        const g = wfPage.groupOpen;
+        assert.equal(g('src:p', {}), true);
+        assert.equal(g('store:p|bugs', {}), true);
+        assert.equal(g('store:t|backlog', {}), true);
+        assert.equal(g('src:t', { view: 'p|bugs.bug' }), false);
+        assert.equal(g('src:t', { view: 't|backlog.epic' }), true);
+        assert.equal(g('src:t', { view: 't|flows' }), true);
+        assert.equal(g('src:t', { view: 'p|bugs.bug', problems: [{ view: 't|backlog.story' }] }), true, 'a problem in it opens it');
+        assert.equal(g('src:t', { view: 'p|bugs.bug', problems: [{ view: 'p|bugs.bug' }, { message: 'no place' }] }), false);
+        assert.equal(g('src:t', { open: { 'src:t': true }, view: 'p|bugs.bug' }), true);
+        assert.equal(g('src:t', { open: { 'src:t': false }, view: 't|backlog.epic', problems: [{ view: 't|backlog.epic' }] }), false);
+        assert.equal(g('store:p|bugs', { open: { 'store:p|bugs': false } }), false);
+    });
+
+    await t('beside the tracker: This project, then the Tracker folded; a problem in it opens it and selects the action', async () => {
+        dom.window.__BUGDESK_TRACKER_CONFIG__ = { mode: 'tracker', store: { hasBugs: false, hasBacklog: true },
+            workflow: { types: { backlog: { epic: [{ id: 'nameless', label: '', when: ['*'], flow: null }] } } } };
+        const m = await mountWf();
+        try {
+            assert.deepEqual(m.$$('[data-toggle^="src:"]').map((b) => [words(b.querySelector('.bd-wf__foldname')), b.getAttribute('aria-expanded')]),
+                [['This project', 'true'], ['Tracker', 'false']]);
+            assert.equal(m.$('[data-view^="t|"]'), null, 'the folded Tracker shows its types');
+            assert.ok(m.$('[data-view="p|bugs.bug"]'));
+            // Opened, it is a store (Tickets) of types, and flows of its own.
+            click(m.$('[data-toggle="src:t"]'));
+            assert.equal(words(m.$('[data-toggle="store:t|backlog"] .bd-wf__foldname')), 'Tickets');
+            assert.deepEqual([...m.$('[data-src="t"]').querySelectorAll('.bd-wf__tlabel')].map(words), ['Project', 'Epic', 'Story', 'Task', 'Shared flows']);
+            assert.equal(words(m.$('[data-view="t|backlog.project"] .bd-type')), 'folder_special');
+            click(m.$('[data-toggle="src:t"]'));
+            assert.equal(m.$('[data-view^="t|"]'), null);
+
+            // An edit here, and Save: the tracker's nameless action stops it, and is shown.
+            const mass = m.$('[data-mass="status"]');
+            mass.checked = false;
+            mass.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+            await m.save();
+            assert.equal(m.posts.length, 0, 'saved with a problem');
+            assert.equal(m.$('[data-toggle="src:t"]').getAttribute('aria-expanded'), 'true', 'the problem is in a folded group');
+            assert.equal(m.on(), 't|backlog.epic');
+            assert.equal(m.selected(), 'nameless');
+            assert.match(words(m.$('.bd-schema__problems')), /Tracker › Epic › untitled: Every action needs a name/);
+            // Folded again, its fold says something inside needs fixing; the problem's button opens it.
+            click(m.$('[data-toggle="src:t"]'));
+            assert.equal(m.$('[data-view^="t|"]'), null);
+            assert.match(words(m.$('[data-toggle="src:t"]')), /error$/);
+            m.view('p|backlog.story');
+            click(m.$('.bd-wf__goto'));
+            assert.equal(m.$('[data-toggle="src:t"]').getAttribute('aria-expanded'), 'true');
+            assert.equal(m.on(), 't|backlog.epic');
+            assert.equal(m.selected(), 'nameless');
+        } finally { m.done(); delete dom.window.__BUGDESK_TRACKER_CONFIG__; }
+    });
+
+    await t('an action names its flow on its row and in its detail, and who shares it, each a link to that action', async () => {
+        const m = await mountWf();
+        try {
+            m.view('p|bugs.bug');
+            const row = m.$('.bd-wf__list [data-pick="close"]');
+            assert.equal(words(row.querySelector('.bd-wf__flowchip')), 'account_treeClose · shared ×3');
+            assert.doesNotMatch(words(row.querySelector('.bd-wf__sub')), /runs/, 'the grey text is still there');
+            m.pick('close');
+            const banner = m.$('.bd-wf__detail .bd-wf__shared');
+            assert.match(words(banner), /^group_work\s*Used by 3 actions:/);
+            const users = [...banner.querySelectorAll('[data-goto]')];
+            assert.deepEqual(users.map(words), ['Bug › Close', 'Regression › Close', 'Chore › Close']);
+            assert.ok(users[0].classList.contains('is-current'), 'this action is not marked among them');
+            assert.ok(m.$('.bd-wf__detail [data-act="own-flow"]'), 'no way to a flow of its own');
+            click(users[2]);
+            assert.equal(m.on(), 'p|bugs.task');
+            assert.equal(m.selected(), 'close');
+            assert.ok(m.$('.bd-wf__shared [data-goto="p|bugs.task"]').classList.contains('is-current'));
+            // A flow only this action runs: one plain line, and nothing to copy.
+            m.view('p|backlog.story');
+            m.pick('send-to-review');
+            assert.equal(words(m.$('.bd-wf__list [data-pick="send-to-review"] .bd-wf__flowchip')), 'account_treeSend to review');
+            assert.match(words(m.$('.bd-wf__shared.is-own')), /Only this action runs “Send to review”/);
+            assert.equal(m.$('[data-act="own-flow"]'), null);
+            assert.equal(m.dirty(), false, 'following the links is no edit');
+        } finally { m.done(); }
+    });
+
+    await t('Make a copy for this action only gives it a flow of its own; the others keep theirs, and Save writes what the model makes of it', async () => {
+        const m = await mountWf();
+        try {
+            m.view('p|bugs.task');
+            m.pick('close');
+            click(m.$('[data-act="own-flow"]'));
+            assert.equal(m.selected(), 'close');
+            assert.equal(words(m.$('.bd-wf__list [data-pick="close"] .bd-wf__flowchip')), 'account_treeClose (Chore)');
+            assert.match(words(m.$('.bd-wf__shared.is-own')), /Only this action runs “Close \(Chore\)”/);
+            m.view('p|bugs.bug');
+            assert.equal(words(m.$('.bd-wf__list [data-pick="close"] .bd-wf__flowchip')), 'account_treeClose · shared ×2', 'the others still share the old flow');
+            m.view('p|flows');
+            assert.deepEqual([...m.$('.bd-wf__flowrow[data-flow="close"]').querySelectorAll('[data-goto]')].map(words), ['Bug › Close', 'Regression › Close']);
+            const copy = m.$('.bd-wf__flowrow[data-flow="close"]').nextElementSibling;
+            assert.equal(words(copy.querySelector('.bd-wf__name')), 'Close (Chore)', 'the copy is not beside its original');
+            assert.deepEqual([...copy.querySelectorAll('[data-goto]')].map(words), ['Chore › Close']);
+            await m.save();
+            assert.equal(m.posts.length, 1);
+            // The same edit by hand, on the draft the page started from.
+            const d = pristine();
+            const i = d.flows.findIndex((f) => f.id === 'close');
+            const mine = { ...clone(d.flows[i]), id: wf.newFlowId('Close (Chore)', d.flows), label: 'Close (Chore)', types: ['task'] };
+            d.flows.splice(i + 1, 0, mine);
+            d.types.bugs.task.find((a) => a.id === 'close').flow = mine.id;
+            assert.equal(m.posts[0].raw, saved(d));
+            const sent = m.posts[0].body.workflow;
+            assert.deepEqual(Object.keys(sent.types), ['bugs']);
+            assert.deepEqual(Object.keys(sent.types.bugs), ['task'], 'a Bug and a Regression were written, though nothing changed for them');
+            assert.equal(sent.flows.find((f) => f.id === mine.id).label, 'Close (Chore)');
+            assert.deepEqual(sent.flows.find((f) => f.id === mine.id).flow, pristine().flows.find((f) => f.id === 'close').flow, 'the copy has other steps');
+        } finally { m.done(); }
+    });
+
+    await t('the flow picker switches an action to another flow or a new one; the other users of the old flow are unchanged', async () => {
+        const m = await mountWf();
+        try {
+            m.view('p|bugs.bug');
+            m.pick('close');
+            await pickFlow(m, 'Reopen');
+            assert.equal(words(m.$('.bd-wf__list [data-pick="close"] .bd-wf__flowchip')), 'account_treeReopen · shared ×4');
+            assert.deepEqual([...m.$('.bd-wf__shared').querySelectorAll('[data-goto]')].map(words),
+                ['Bug › Close', 'Bug › Reopen', 'Regression › Reopen', 'Chore › Reopen']);
+            m.view('p|bugs.regression');
+            assert.equal(words(m.$('.bd-wf__list [data-pick="close"] .bd-wf__flowchip')), 'account_treeClose · shared ×2');
+            m.pick('close');
+            await pickFlow(m, 'New flow…');
+            assert.equal(words(m.$('.bd-wf__list [data-pick="close"] .bd-wf__flowchip')), 'account_treeClose');
+            m.view('p|bugs.task');
+            assert.equal(words(m.$('.bd-wf__list [data-pick="close"] .bd-wf__flowchip')), 'account_treeClose', 'Chore › Close now runs Close alone');
+            await m.save();
+            const d = pristine();
+            d.types.bugs.bug.find((a) => a.id === 'close').flow = 'reopen';
+            const nf = model.newFlow(d.flows, { label: 'Close', store: 'bugs', types: ['regression'] });
+            d.flows.push(nf);
+            d.types.bugs.regression.find((a) => a.id === 'close').flow = nf.id;
+            assert.equal(m.posts[0].raw, saved(d));
+            assert.deepEqual(Object.keys(m.posts[0].body.workflow.types.bugs), ['bug', 'regression']);
+        } finally { m.done(); }
+    });
+
+    await t('in Shared flows each user of a flow is a link to its action, opening a folded store; an unused flow is marked', async () => {
+        const m = await mountWf();
+        try {
+            m.view('p|flows');
+            const row = m.$('.bd-wf__flowrow[data-flow="close"]');
+            assert.deepEqual([...row.querySelectorAll('.bd-wf__users [data-goto]')].map(words), ['Bug › Close', 'Regression › Close', 'Chore › Close']);
+            assert.equal(row.querySelector('.bd-wf__unused'), null);
+            click(m.$('[data-toggle="store:p|bugs"]'));
+            assert.equal(m.$('[data-view="p|bugs.regression"]'), null);
+            click(row.querySelector('[data-goto="p|bugs.regression"]'));
+            assert.equal(m.$('[data-toggle="store:p|bugs"]').getAttribute('aria-expanded'), 'true');
+            assert.equal(m.on(), 'p|bugs.regression');
+            assert.equal(m.selected(), 'close');
+            // The flow's own detail lists them as links too.
+            m.view('p|flows');
+            m.pick('close');
+            assert.deepEqual([...m.$('.bd-wf__detail .bd-wf__uses').querySelectorAll('[data-goto]')].map(words),
+                ['Bug › Close', 'Regression › Close', 'Chore › Close']);
+            // A new flow nothing runs yet is marked unused, in the list and in its detail.
+            click(m.$('[data-act="new-flow"]'));
+            const fresh = m.$('.bd-wf__flowrow[data-flow="new-flow"]');
+            assert.ok(fresh.classList.contains('is-unused'));
+            assert.equal(words(fresh.querySelector('.bd-wf__unused')), 'unused');
+            assert.equal(fresh.querySelector('.bd-wf__users'), null);
+            assert.equal(words(m.$('.bd-wf__detail .bd-wf__uses .bd-wf__unused')), 'unused');
+            assert.equal(m.$$('.bd-wf__flowrow.is-unused').length, 1, 'a flow some action runs is marked unused');
+        } finally { m.done(); }
+    });
+
+    await t('the lifecycle strip: arrows from where an action is offered to its target, badges for the rest', () => {
+        const lay = wfPage.lifecycleLayout(['open', 'doing', 'done', 'dropped'], [
+            { id: 'start', label: 'Start', when: ['open'], to: 'doing' },
+            { id: 'finish', label: 'Finish', when: ['open', 'doing'], to: 'done' },
+            { id: 'reopen', label: 'Reopen', when: ['done'], to: 'open' },
+            { id: 'bury', label: 'Bury', when: ['done'], to: 'dropped' },
+            { id: 'drop', label: 'Drop', when: ['*'], to: 'dropped' },
+            { id: 'note', label: 'Note', when: ['doing'], to: '' },
+            { id: 'gone', label: 'Gone', when: ['open'], to: 'testing' },
+            { id: 'stay', label: 'Stay', when: ['done', 'nowhere'], to: 'done' },
+        ]);
+        assert.deepEqual(lay.arrows.map(({ id, from, to, lo, hi, row, back }) => [id, from, to, lo, hi, row, back]), [
+            ['start', [0], 1, 0, 1, 0, false],
+            ['finish', [0, 1], 2, 0, 2, 1, false],
+            ['reopen', [2], 0, 0, 2, 2, true],
+            ['bury', [2], 3, 2, 3, 0, false],          // beside Start: they share no chevron
+        ]);
+        assert.deepEqual(lay.badges.map((b) => [b.id, b.why, b.to]),
+            [['drop', 'anywhere', 'dropped'], ['note', 'still', ''], ['gone', 'elsewhere', 'testing'], ['stay', 'elsewhere', 'done']]);
+        assert.equal(lay.rows, 3);
+    });
+
+    await t('the lifecycle strip is drawn above a type\'s actions, by the table\'s labels, and clicking an arrow or a badge selects the action', async () => {
+        const m = await mountWf();
+        try {
+            m.view('p|backlog.story');
+            assert.deepEqual(m.$$('.bd-wf__strip .bd-wf__chev').map(words), ['Draft', 'Refined', 'In progress', 'Review', 'Done', 'Dropped']);
+            assert.equal(m.$$('.bd-wf__strip .bd-wf__arrow').length, m.$$('.bd-wf__list .bd-wf__item').length, 'an unconfigured Story: every action moves');
+            const arrow = m.$('.bd-wf__arrow[data-pick="send-to-review"]');
+            assert.equal(arrow.title, 'Send to review: from In progress to Review');
+            assert.match(arrow.getAttribute('style'), /grid-column:3 \/ 5/);
+            click(arrow);
+            assert.equal(m.selected(), 'send-to-review');
+            assert.ok(m.$('.bd-wf__arrow[data-pick="send-to-review"]').classList.contains('is-selected'));
+            assert.equal(m.$$('.bd-wf__arrow.is-selected').length, 1);
+            assert.equal(m.$('.bd-wf__detail [data-k="action-label"]').value, 'Send to review');
+            // An action that changes no status is a badge.
+            click(m.$('[data-act="new-action"]'));
+            const badge = m.$('.bd-wf__badge[data-pick="new-action"]');
+            assert.ok(badge, 'a new action, offered anywhere and moving nothing, has no badge');
+            assert.ok(badge.classList.contains('is-selected'));
+            click(m.$('.bd-wf__arrow[data-pick="mark-done"]'));
+            assert.equal(m.selected(), 'mark-done');
+            assert.ok(!m.$('.bd-wf__badge[data-pick="new-action"]').classList.contains('is-selected'));
+            click(m.$('.bd-wf__badge[data-pick="new-action"]'));
+            assert.equal(m.selected(), 'new-action');
+            // Shared flows has no lifecycle.
+            m.view('p|flows');
+            assert.ok(m.$('.bd-wf__strip').hidden);
+            assert.equal(m.$('.bd-wf__strip .bd-wf__chev'), null);
+        } finally { m.done(); }
+    });
+
+    await t('problem navigation selects the type, action or flow, and opens the folded store that holds it', async () => {
+        const m = await mountWf();
+        try {
+            m.view('p|bugs.regression');
+            m.pick('reopen');
+            const name = m.$('[data-k="action-label"]');
+            name.value = '';
+            name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+            m.view('p|backlog.story');
+            click(m.$('[data-toggle="store:p|bugs"]'));
+            assert.equal(m.$('[data-view="p|bugs.regression"]'), null);
+            await m.save();
+            assert.equal(m.posts.length, 0);
+            assert.equal(m.$('[data-toggle="store:p|bugs"]').getAttribute('aria-expanded'), 'true', 'Save went to a folded type');
+            assert.equal(m.on(), 'p|bugs.regression');
+            assert.equal(m.selected(), 'reopen');
+            click(m.$('[data-toggle="store:p|bugs"]'));
+            assert.match(words(m.$('[data-toggle="store:p|bugs"]')), /error$/, 'the fold hides that a type in it has a problem');
+            m.view('p|backlog.epic');
+            click(m.$('.bd-wf__goto'));
+            assert.equal(m.$('[data-toggle="store:p|bugs"]').getAttribute('aria-expanded'), 'true');
+            assert.equal(m.on(), 'p|bugs.regression');
+            assert.equal(m.selected(), 'reopen');
+            // A flow's problem goes to Shared flows and selects it.
+            m.view('p|flows');
+            m.pick('drop');
+            const fl = m.$('[data-k="flow-label"]');
+            fl.value = '';
+            fl.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+            m.view('p|backlog.task');
+            await m.save();
+            m.view('p|bugs.bug');
+            const p = m.$$('.bd-wf__goto').find((b) => b.textContent === 'drop');
+            assert.ok(p, 'the flow has no problem button');
+            click(p);
+            assert.equal(m.on(), 'p|flows');
+            assert.equal(m.selected(), 'drop');
+        } finally { m.done(); }
+    });
+
+    await t('nothing the new parts do is saved, and an ordinary edit saves exactly what it saved before', async () => {
+        const stored = { types: { bugs: { bug: [{ id: 'close', label: 'Close', when: ['open', 'testing'], flow: 'close' }] } },
+            flows: [{ id: 'close', label: 'Close', store: 'bugs', flow: wf.transitionFlow({ to: 'closed', message: true }) }] };
+        const m = await mountWf({ workflow: clone(stored) });
+        try {
+            // Fold and unfold, follow the links, walk the strip, open Shared flows.
+            click(m.$('[data-toggle="store:p|backlog"]'));
+            click(m.$('[data-toggle="store:p|backlog"]'));
+            m.view('p|bugs.regression');
+            click(m.$('.bd-wf__arrow[data-pick="reopen"]'));
+            m.view('p|flows');
+            click(m.$('.bd-wf__flowrow[data-flow="close"] [data-goto="p|bugs.bug"]'));
+            assert.equal(m.dirty(), false, 'looking around made the page dirty');
+            // An ordinary edit: Close is no longer offered in testing.
+            const chip = m.$('[data-when="testing"]');
+            chip.checked = false;
+            chip.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+            await m.save();
+            assert.equal(m.posts.length, 1);
+            const d = pristine(stored);
+            d.types.bugs.bug.find((a) => a.id === 'close').when = ['open'];
+            assert.equal(m.posts[0].raw, saved(d, stored), 'the save is not what the same edit saved before STORY-0074');
+            assert.deepEqual(m.posts[0].body.workflow.types, { bugs: { bug: [
+                { id: 'close', label: 'Close', when: ['open'], flow: 'close' },
+                ...pristine(stored).types.bugs.bug.slice(1),
+            ] } });
+            assert.deepEqual(m.posts[0].body.workflow.flows.find((f) => f.id === 'close'), stored.flows[0]);
+        } finally { m.done(); }
+    });
+
+    await t('labels from project.json are text in the tree, the strip, the chips and the banner, never markup', async () => {
+        const evil = '<img src=x onerror="globalThis.__wfPwned=1">';
+        const m = await mountWf({
+            schemaRaw: { types: { backlog: { question: { ...QUESTION, label: `Q ${evil}`, icon: 'help"><img src=y>', color: 'red;background:url(z)',
+                statuses: [
+                    { name: 'open', label: '<b>Open</b>', category: 'active', role: 'start' },
+                    { name: 'answered', label: '<i>Answered</i>', category: 'finished', role: 'done' },
+                ] } } }, warnings: [] },
+            workflow: {
+                types: { backlog: { question: [{ id: 'ask', label: `<i>Ask</i>${evil}`, when: ['open'], flow: 'ask' }] } },
+                flows: [{ id: 'ask', label: `<u>Ask flow</u>${evil}`, store: 'backlog', types: ['question'], flow: wf.transitionFlow({ to: 'answered' }) }],
+            },
+        });
+        try {
+            m.view('p|backlog.question');
+            m.pick('ask');
+            const markup = () => [...m.host.querySelectorAll('img, b, i, u')].filter((x) => !x.closest('.bd-wf__editor'));
+            assert.deepEqual(markup(), [], 'a label was drawn as markup');
+            assert.equal(globalThis.__wfPwned, undefined);
+            assert.ok(words(m.$('[data-view="p|backlog.question"]')).includes(`Q ${evil}`));
+            assert.deepEqual(m.$$('.bd-wf__chev').map(words), ['<b>Open</b>', '<i>Answered</i>']);
+            assert.equal(words(m.$('.bd-wf__arrow .bd-wf__alabel')), `<i>Ask</i>${evil}`);
+            assert.equal(words(m.$('.bd-wf__list .bd-wf__flowchip')), `account_tree<u>Ask flow</u>${evil}`);
+            assert.ok(words(m.$('.bd-wf__shared')).includes(`<u>Ask flow</u>${evil}`));
+            const glyph = m.$('[data-view="p|backlog.question"] .bd-type');
+            assert.ok(!/url|red/.test(glyph.getAttribute('style') || ''), 'a colour that is no #rrggbb reached the style');
+            m.view('p|flows');
+            assert.deepEqual(markup(), []);
+            assert.deepEqual([...m.$('.bd-wf__flowrow[data-flow="ask"]').querySelectorAll('[data-goto]')].map(words), [`Q ${evil} › <i>Ask</i>${evil}`]);
+        } finally { m.done(); }
     });
 }
 

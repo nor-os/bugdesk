@@ -14,20 +14,29 @@ import {
 } from '@flexdesk/flow';
 
 import { CONFIG } from './instance.js';
-import { recordTypes } from './schema.js';
+import { recordTypes, typeColor } from './schema.js';
 import { BLOCKS, CATEGORIES, checkFlow, emptyFlow, fieldChoices, stepTypes } from './workflow.js';
 
 export const stepCount = (flow) => (flow?.nodes || []).filter((n) => n.type !== 'start').length;
 export const stepsWord = (flow) => { const n = stepCount(flow); return `${n} step${n === 1 ? '' : 's'}`; };
 
 /**
- * The record types this instance has, `{store, type, label, plural, storeLabel}`, in
- * the order the page lists them: the bug types, then the backlog's (a
- * tracker's, with its projects, as Tickets) — the types the record-type table
- * has here (./schema.js), the tracker-only level in tracker mode only.
+ * The record types this instance has, `{store, type, label, plural, storeLabel,
+ * icon, color}`, in the order the page lists them: the bug types, then the
+ * backlog's (a tracker's, with its projects, as Tickets) — the types the
+ * record-type table has here (./schema.js), the tracker-only level in tracker
+ * mode only.
  *
  * A RETIRED type is listed too, marked (STORY-0067): it makes no new records,
  * but the ones it has still move, so its moves and actions stay editable.
+ *
+ * `icon` and `color` are the type's own in the table (STORY-0074), so the
+ * page's tree wears what Settings › Record types gave it: the icon the table
+ * names (a Regression's clock, a Chore's spanner — not the one bug glyph the
+ * record lists draw for every built-in bug type, since here the point is to
+ * tell the types apart), and the colour only when it is a valid `#rrggbb`
+ * (typeColor), '' otherwise. They are read from THIS copy's table, so the
+ * tracker's types wear the tracker's.
  */
 export function typesHere() {
     const store = CONFIG.store || {};
@@ -35,12 +44,16 @@ export function typesHere() {
     const tracker = CONFIG.mode === 'tracker';
     const here = (s) => recordTypes(s).filter((t) => !t.trackerOnly || tracker);
     const labelOf = (t) => (t.retired ? `${t.label} (retired)` : t.label);
+    const looks = (s, t) => ({ icon: t.icon || '', color: typeColor(s, t.name) });
     if (store.hasBugs !== false && !tracker) {
-        for (const t of here('bugs')) out.push({ store: 'bugs', type: t.name, label: labelOf(t), plural: t.plural, storeLabel: 'Bugs' });
+        for (const t of here('bugs')) {
+            out.push({ store: 'bugs', type: t.name, label: labelOf(t), plural: t.plural, storeLabel: 'Bugs', ...looks('bugs', t) });
+        }
     }
     if (store.hasBacklog !== false) {
         for (const t of here('backlog')) {
-            out.push({ store: 'backlog', type: t.name, label: labelOf(t), plural: t.plural, storeLabel: tracker ? 'Tickets' : 'Backlog' });
+            out.push({ store: 'backlog', type: t.name, label: labelOf(t), plural: t.plural, storeLabel: tracker ? 'Tickets' : 'Backlog',
+                       ...looks('backlog', t) });
         }
     }
     return out;
