@@ -757,7 +757,7 @@ await t('the field picker lists every field, custom ones included; the number pi
     assert.ok(numeric.includes('points') && numeric.includes('cf.risk'), 'points or the custom number field is missing');
     for (const k of ['cf.team', 'status', 'labels', 'assignee']) assert.ok(!numeric.includes(k), `${k} offered as a number`);
     const plot = options(form, 'bd_plot');
-    assert.deepEqual(plot, ['count', 'sum', 'avg', 'histogram', 'perWeek', 'burndown']);
+    assert.deepEqual(plot, ['count', 'sum', 'avg', 'histogram', 'perWeek', 'burndown', 'timeline']);
     // The number picker is only shown for the numeric plots.
     assert.ok(form.querySelector('[data-field-row="bd_value_backlog"]').hidden, 'number field shown for a count');
     await fillForm({ bd_plot: 'sum' });

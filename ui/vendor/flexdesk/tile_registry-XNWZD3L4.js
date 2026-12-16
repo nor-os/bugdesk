@@ -10,7 +10,7 @@ import {
   registerWidget,
   setTileLogger,
   tile_registry_default
-} from "./chunk-FOOS3T5L.js";
+} from "./chunk-Z7ZDDMGB.js";
 import "./chunk-JYWURG5T.js";
 init_tile_registry();
 export {
@@ -25,4 +25,4 @@ export {
   registerWidget,
   setTileLogger
 };
-//# sourceMappingURL=tile_registry-6WZPTUZV.js.map
+//# sourceMappingURL=tile_registry-XNWZD3L4.js.map

@@ -1,4 +1,4 @@
-// src/ui/components/row_activation.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/row_activation.js
 var ROW_CONTROL_SELECTOR = [
   "button",
   "a",
@@ -40,4 +40,4 @@ export {
   endsTextSelection,
   isRowActivation
 };
-//# sourceMappingURL=chunk-VLOAI3HS.js.map
+//# sourceMappingURL=chunk-B4RS76EO.js.map

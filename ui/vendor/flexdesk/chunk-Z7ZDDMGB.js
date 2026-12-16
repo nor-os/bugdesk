@@ -3,7 +3,7 @@ import {
   __export
 } from "./chunk-JYWURG5T.js";
 
-// src/tiles/tile_registry.js
+// ../../../../../../../../repos/FlexDesk/src/tiles/tile_registry.js
 var tile_registry_exports = {};
 __export(tile_registry_exports, {
   TileRegistry: () => TileRegistry,
@@ -83,7 +83,7 @@ function getWidgetMetadata(type) {
 }
 var registry, _logger, TileRegistry, tile_registry_default;
 var init_tile_registry = __esm({
-  "src/tiles/tile_registry.js"() {
+  "../../../../../../../../repos/FlexDesk/src/tiles/tile_registry.js"() {
     registry = /* @__PURE__ */ new Map();
     _logger = null;
     TileRegistry = {
@@ -114,4 +114,4 @@ export {
   tile_registry_exports,
   init_tile_registry
 };
-//# sourceMappingURL=chunk-FOOS3T5L.js.map
+//# sourceMappingURL=chunk-Z7ZDDMGB.js.map

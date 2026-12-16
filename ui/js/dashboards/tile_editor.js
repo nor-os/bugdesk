@@ -305,6 +305,8 @@ function suitChartType(api, plot) {
     const type = api.get('chart_type');
     if (type === undefined) return;
     if (plot === 'histogram') api.set('chart_type', 'histogram');
+    else if (plot === 'timeline') api.set('chart_type', 'gantt');
+    else if (type === 'gantt') api.set('chart_type', plot === 'burndown' || plot === 'perWeek' ? 'line' : 'bar');
     else if (plot === 'burndown') api.set('chart_type', 'line');
     else if (plot === 'perWeek' && !['line', 'area', 'bar', 'bar-stacked'].includes(type)) api.set('chart_type', 'line');
     else if (['count', 'sum', 'avg'].includes(plot) && ['line', 'area', 'area-stacked', 'histogram', 'scatter'].includes(type)) api.set('chart_type', 'bar');
@@ -380,6 +382,8 @@ export async function openTileSettings({ kind, config, schema, sources, preferre
         onFieldChange: (name, _value, api) => {
             if (sources.length && !absent) {
                 if (name === 'bd_plot' || (name === null && fresh)) suitChartType(api, api.get('bd_plot'));
+                // A Gantt draws one plot only: picking it picks the timeline.
+                if (name === 'chart_type' && api.get('chart_type') === 'gantt' && api.get('bd_plot') !== 'timeline') api.set('bd_plot', 'timeline');
                 syncVisibility(api, sources, kind, binding);
             }
             for (const [field, when] of shown) {

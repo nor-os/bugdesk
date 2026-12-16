@@ -28,6 +28,7 @@ import { createSearchResultsContent } from './search_results.js';
 import { installHistoryBack } from './history_nav.js';
 import { taxonomy, activeTopNavKind, migrateLayout, HOME_KIND, LANDING_SECTION, MERGED_TRACKER } from './kind_taxonomy.js';
 import { appName, trackerOffReason } from '../core/app_identity.js';
+import { BUGDESK_SETTINGS_SLICE } from '../core/settings.js';
 import { showAbout } from '../bootstrap/boot.js';
 import { fetchConfig, shapeTrackerConfig, trackerApiUrl } from '../core/page_config.js';
 import { createSettingsContent } from '../ticketdesk/settings_content.js';
@@ -806,10 +807,13 @@ function _installTicketActions(wm, trackerMode = false) {
 
 /** The application menu: FlexDesk's menu bar drawn as a hamburger
  *  (`style: 'hamburger'`) at the top bar's left, before the brand, as in
- *  EcoSim and EcoAgent. Two menus fly out of it: the app's own (Settings,
- *  Team, your name) and Help. The dialogs are imported when picked, and are
- *  handed the bus through `window.__bugdesk` because the menu is built
- *  before the shell exists. */
+ *  EcoSim and EcoAgent. Its own menu lists every Settings page at the top
+ *  level (FlexDesk 0.23.0's `inline` menu) — Profile and Behaviour, then the
+ *  project's pages, each opening Settings on that page — and "Change your
+ *  name…"; Help flies out below them. The button has no tooltip: the ☰ says
+ *  what it is. The dialogs are imported when picked, and are handed the bus
+ *  through `window.__bugdesk` because the menu is built before the shell
+ *  exists. */
 export function installAppMenu() {
     const el = document.getElementById('bugdesk-menu-bar');
     if (!el) return null;
@@ -817,11 +821,16 @@ export function installAppMenu() {
     const lazy = (load, run) => () => load()
         .then(run)
         .catch((err) => console.error('[bugdesk] menu action failed', err));
+    const openSettingsOn = (category) => lazy(() => import('../ticketdesk/settings_content.js'), (m) => m.openSettings(category));
+    // The Settings pages, in the sidebar's order, a separator between its sections.
+    const settingsItems = [];
+    let section = null;
+    for (const c of [...BUGDESK_SETTINGS_SLICE.categories].sort((a, b) => a.order - b.order)) {
+        if (section !== null && c.section !== section) settingsItems.push({ separator: true });
+        section = c.section;
+        settingsItems.push({ id: `settings:${c.id}`, label: c.label });
+    }
     const ACTIONS = {
-        settings: lazy(() => import('../ticketdesk/settings_content.js'), (m) => m.openSettings()),
-        // Settings › Team, as a window: "who can I assign this to" is a
-        // question you have while looking at a record, not while browsing settings.
-        team: lazy(() => import('../ticketdesk/collaborators.js'), (m) => m.openCollaborators({ eventBus: bus() })),
         // A dialog, not the Settings page: opened in the primary tile from a
         // focused side tile, the page change happened somewhere the user was
         // not looking and read as "nothing happened".
@@ -834,10 +843,11 @@ export function installAppMenu() {
     return createMenuBar(el, {
         label: 'Application menu',
         style: 'hamburger',
+        tooltip: false,
         menus: [
-            { id: 'app', label: appName(), items: [
-                { id: 'settings', label: 'Settings' },
-                { id: 'team', label: 'Team…' },
+            { id: 'app', label: appName(), inline: true, items: [
+                ...settingsItems,
+                { separator: true },
                 { id: 'name', label: 'Change your name…' },
             ] },
             { id: 'help', label: 'Help', items: [
@@ -847,7 +857,7 @@ export function installAppMenu() {
                 { id: 'help-about', label: `About ${appName()}` },
             ] },
         ],
-        onAction: (id) => ACTIONS[id]?.(),
+        onAction: (id) => (id.startsWith('settings:') ? openSettingsOn(id.slice(9))() : ACTIONS[id]?.()),
     });
 }
 

@@ -1,4 +1,4 @@
-// src/core/settings.js
+// ../../../../../../../../repos/FlexDesk/src/core/settings.js
 var DEFAULTS = Object.freeze({
   workspace: Object.freeze({
     save: Object.freeze({
@@ -672,4 +672,4 @@ export {
   getCategories,
   getSettingsByCategory
 };
-//# sourceMappingURL=chunk-HNU6MM2B.js.map
+//# sourceMappingURL=chunk-WYO5X22C.js.map

@@ -194,7 +194,10 @@ export const BUGDESK_SETTINGS_SLICE = {
         { id: 'recordTypes', label: 'Record types', icon: 'schema', section: 'This project', order: 21, shared: true, fill: true,
           description: 'Each record type\'s fields and statuses, and how new records of it are named and numbered.' },
         // Its Tracker section is saved to the tracker's own project.json.
-        { id: 'workflow', label: 'Workflow', icon: 'account_tree', section: 'This project', order: 22, fill: true,
+        // Not `fill`: its strip, action list and flow editor are drawn at their full
+        // height and the Settings content scrolls as a whole. Squeezed into the
+        // window, each pane scrolled on its own and little of any was visible.
+        { id: 'workflow', label: 'Workflow', icon: 'account_tree', section: 'This project', order: 22,
           shared: 'Changes here apply to everyone who pulls this repo — and in the Tracker section, to everyone who uses that tracker.',
           description: 'What each record type can do: its actions, and the flows they run' },
         { id: 'team', label: 'Team', icon: 'group', section: 'This project', order: 23, shared: true,

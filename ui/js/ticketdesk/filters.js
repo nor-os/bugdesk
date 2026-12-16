@@ -22,7 +22,7 @@ import {
     getFilter as storeGet, listFilters as storeList,
     loadFilters, onFiltersChanged, saveFilter as storeSave,
 } from './filter_store.js';
-import { ASSIGNEES, HUMAN_AUTHOR, AGENT_AUTHOR } from './data.js';
+import { ASSIGNEES, HUMAN_AUTHOR, AGENT_AUTHOR, TICKETS } from './data.js';
 
 export { loadFilters, onFiltersChanged };
 
@@ -103,7 +103,7 @@ export const FILTER_FIELDS = [
         get options() { return [...resolutionCatalogue('bugs').map((r) => ({ value: r.name, label: r.label })), { value: 'none', label: 'none' }]; },
         get: (r) => r.resolution || 'none',
     },
-    { key: 'summary', label: 'Summary', type: 'text', get: (t) => t.summary || '' },
+    { key: 'summary', label: 'Summary', type: 'text', suggest: false, get: (t) => t.summary || '' },
     { key: 'subsystem', label: 'Subsystem', type: 'text', get: (t) => t.subsystem || '' },
     {
         key: 'assignee', label: 'Assignee', type: 'enum',
@@ -134,7 +134,8 @@ export const FILTER_FIELDS = [
 ];
 markHiddenFilterFields('bugs', FILTER_FIELDS);
 
-export const MODEL = createFilterModel({ fields: FILTER_FIELDS, noun: 'bug' });
+// The value box of a text or labels condition offers what the bugs hold (live search).
+export const MODEL = createFilterModel({ fields: FILTER_FIELDS, noun: 'bug', rows: () => TICKETS });
 
 export const {
     matcherFor, describeFilter, validateFilter, evaluateFilter,

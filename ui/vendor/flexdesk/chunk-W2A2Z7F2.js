@@ -1,12 +1,12 @@
 import {
   revealInStrip,
   wheelStripSideways
-} from "./chunk-N7HC3ADV.js";
+} from "./chunk-TQSVWMFE.js";
 import {
   DragReorder
-} from "./chunk-WVFGV5FT.js";
+} from "./chunk-NCSSWY4A.js";
 
-// src/ui/components/tabs.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/tabs.js
 var TAB_LEVELS = Object.freeze(["info", "warning", "alert"]);
 var stripCount = 0;
 function createTabs(container, {
@@ -372,4 +372,4 @@ export {
   TAB_LEVELS,
   createTabs
 };
-//# sourceMappingURL=chunk-HYJYYEPK.js.map
+//# sourceMappingURL=chunk-W2A2Z7F2.js.map

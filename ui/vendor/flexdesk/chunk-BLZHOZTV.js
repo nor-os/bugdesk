@@ -5,12 +5,12 @@ import {
   isInAnchoredLayer,
   openAnchoredLayer,
   shownValue
-} from "./chunk-Q7BALEPX.js";
+} from "./chunk-6S5I7LMA.js";
 import {
   getSetting
-} from "./chunk-HNU6MM2B.js";
+} from "./chunk-WYO5X22C.js";
 
-// src/ui/components/managed_window.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/managed_window.js
 var DEFAULT_WINDOW_STORAGE_KEY = "flexdesk.managedWindows.v1";
 var _storageKey = DEFAULT_WINDOW_STORAGE_KEY;
 var DEFAULT_MAX_SAVED_WINDOWS = 50;
@@ -1392,7 +1392,7 @@ var ManagedWindow = class {
   }
 };
 
-// src/ui/components/toggle_field.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/toggle_field.js
 var ToggleField = class {
   /**
    * @param {object}    o
@@ -1537,13 +1537,13 @@ var ToggleField = class {
   }
 };
 
-// src/ui/utils/fire_event.js
+// ../../../../../../../../repos/FlexDesk/src/ui/utils/fire_event.js
 function fireEvent(target, type, init) {
   const view = target.ownerDocument.defaultView;
   target.dispatchEvent(new view.CustomEvent(type, init));
 }
 
-// src/ui/components/color_field.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/color_field.js
 var HEX_RE = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
 var RGB_RE = /^rgba?\(\s*([^)]*)\)$/i;
 function isHexColor(value) {
@@ -1702,7 +1702,7 @@ var ColorField = class {
   }
 };
 
-// src/ui/components/option_list.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/option_list.js
 var SEQ = 0;
 function node(tag, className, text) {
   const n = document.createElement(tag);
@@ -1835,7 +1835,7 @@ function createOptionList({ onPick, onActive = null }) {
   };
 }
 
-// src/ui/components/combobox.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/combobox.js
 var DEBOUNCE_MS = 150;
 var SEQ2 = 0;
 function attachInputOptions(input, {
@@ -2199,4 +2199,4 @@ export {
   attachInputOptions,
   createCombobox
 };
-//# sourceMappingURL=chunk-HL3IIHU3.js.map
+//# sourceMappingURL=chunk-BLZHOZTV.js.map

@@ -260,8 +260,9 @@ page's own **New** button opens the full bug form. **Ctrl/⌘ + K** puts
 the caret in the search field at the top: full-text search across both
 stores (and the tracker). **Ctrl/⌘ + F** finds text in the open item.
 
-Settings, Help, "About", your name and the team list are in the menu at
-the top left.
+The menu at the top left (☰) lists every Settings page — Profile,
+Behaviour, Record types, Workflow, Team, Alerts, Automations, Git — each
+opening Settings on it, then "Change your name…" and Help, with "About".
 
 ## Rails and panels
 
@@ -768,7 +769,7 @@ back to them.
 
 ## The team
 
-**Settings › Team** (or the menu's **Team…**) is the project's
+**Settings › Team** (the menu's **Team**) is the project's
 roster, shared in \`.bugdesk/project.json\`: the people work can be
 assigned to. The right panel shows who is on what.
 

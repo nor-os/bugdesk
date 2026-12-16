@@ -44,13 +44,47 @@ const TYPE_GROUP = {
     date: 'Dates',
 };
 
+/** The most values a value box offers at once. */
+const SUGGEST_MAX = 50;
+
+/**
+ * A text or set field's live search (FlexDesk 0.23.0 `suggestions`): the values
+ * the store's records hold for it now, those holding what is typed, the ones
+ * that START with it first, then alphabetically.
+ */
+export function suggestionsFor(field, rows) {
+    return (query) => {
+        const needle = String(query || '').trim().toLowerCase();
+        const seen = new Set();
+        for (const r of rows() || []) {
+            let v;
+            try { v = field.get ? field.get(r) : r[field.key]; } catch { continue; }
+            for (const one of Array.isArray(v) ? v : [v]) {
+                const text = one === null || one === undefined ? '' : String(one).trim();
+                if (text && text.toLowerCase().includes(needle)) seen.add(text);
+            }
+        }
+        const at = (t) => t.toLowerCase().indexOf(needle);
+        return [...seen].sort((a, b) => at(a) - at(b) || a.localeCompare(b)).slice(0, SUGGEST_MAX);
+    };
+}
+
 /**
  * @param {object}  o
- * @param {Array}   o.fields  `{ key, label, type, get(row), options?, custom? }[]`.
+ * @param {Array}   o.fields  `{ key, label, type, get(row), options?, custom?, suggest? }[]`.
  *                            Entries are kept, not copied: `options` may be a getter.
  * @param {string}  [o.noun]  what one row is called, for messages ("bug", "item")
+ * @param {Function} [o.rows] the store's records now: a text or set field offers
+ *                            the values they hold as the reader types in the filter
+ *                            editor, unless it says `suggest: false` (a title: every
+ *                            one is different) or brings its own `suggestions`
  */
-export function createFilterModel({ fields, noun }) {
-    for (const f of fields) f.group = f.custom ? 'Custom fields' : TYPE_GROUP[f.type];
+export function createFilterModel({ fields, noun, rows = null }) {
+    for (const f of fields) {
+        f.group = f.custom ? 'Custom fields' : TYPE_GROUP[f.type];
+        if (rows && !f.suggestions && f.suggest !== false && (f.type === 'text' || f.type === 'set')) {
+            f.suggestions = suggestionsFor(f, rows);
+        }
+    }
     return bindFilterModel({ fields, noun, unknownName: (key) => key.replace(/^cf\./, '') });
 }

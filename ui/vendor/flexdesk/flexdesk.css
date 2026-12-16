@@ -1551,6 +1551,9 @@ body.twm-dt-col-resizing {
 }
 /* ══ end SLIDER FIELD COMPANIONS ══ */
 /* ===== Sortable List Component ===== */
+/* A row and the add button are raised (--surface-2) over the group the list
+   sits in, and a row's text box is a control (0.18.3; they were the literals
+   #2a2a2c and --surface-0). */
 .twm-sortable-list {
     display: flex;
     flex-direction: column;
@@ -1566,8 +1569,8 @@ body.twm-dt-col-resizing {
     align-items: center;
     gap: var(--space-md);
     padding: var(--space-sm) 8px;
-    background: #2a2a2c;
-    border: 1px solid #3a3a3c;
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
     border-radius: var(--radius-md);
     transition: border-color var(--transition-normal), background var(--transition-normal);
 }
@@ -1631,7 +1634,7 @@ body.twm-dt-col-resizing {
     padding: var(--space-md) 14px;
     border-radius: var(--radius-md);
     border: 1px solid #454547;
-    background: #2a2a2c;
+    background: var(--surface-2);
     color: #b0b0b0;
     font-size: var(--font-size-sm);
     font-weight: 500;
@@ -1653,16 +1656,16 @@ body.twm-dt-col-resizing {
     color: #6e6e70;
     font-size: var(--font-size-sm);
     font-style: italic;
-    border: 1px dashed #3a3a3c;
+    border: 1px dashed var(--border-strong);
     border-radius: var(--radius-md);
-    background: rgba(42, 42, 44, 0.5);
+    background: color-mix(in srgb, var(--surface-2) 50%, transparent);
 }
 .twm-sortable-list__input {
     flex: 1;
     min-width: 0;
     padding: var(--space-xs) 8px;
-    background: var(--surface-0);
-    border: 1px solid #3a3a3c;
+    background: var(--surface-control);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     color: var(--text-secondary);
     font-size: var(--font-size-sm);
@@ -3938,12 +3941,15 @@ body.twm-window-maximized .twm-resize-handle {
 }
 
 /* ── the header strip ────────────────────────────────────────────────── */
+/* The strip takes the tile's own fill (0.18.3): it painted --surface-0 on a
+   --surface-1 tile, so the header was darker than the tile it heads. The rule
+   under it divides the two. */
 .tile-header {
     display: flex;
     align-items: center;
     gap: var(--space-xs);
     padding: 0 var(--space-sm);
-    background: var(--surface-0);
+    background: transparent;
     border-bottom: 1px solid var(--border-default);
     min-height: 22px;
     flex-shrink: 0;
@@ -5716,9 +5722,11 @@ body.twm-window-maximized .twm-resize-handle {
 
 /* ========== Window Container ========== */
 
+/* A window's body is a page (--surface-0) under its title bar (--surface-1).
+   It was #1a1a1a, darker than every page of the shell (0.18.3). */
 .twm-managed-window {
     position: fixed;
-    background: #1a1a1a;
+    background: var(--surface-0);
     border: 1px solid var(--surface-3);
     border-radius: 0;
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
@@ -7199,9 +7207,9 @@ button.twm-about-dialog__btn--close:focus {
 .twm-managed-window--modal .twm-modal__row.twm-is-invalid > span:first-child {
     color: #f0a8a8;
 }
-/* Input wells — deeper than the body so the field reads as "the place
- * you type" against the panel. Sharp 1 px border with a 1 px inner
- * shadow that simulates being inset. */
+/* Inputs — controls, as every text box and select in the library is
+ * (0.18.3; they were #0a0a0a wells beside a combobox in --surface-3).
+ * Sharp 1 px border with a 1 px inner shadow that simulates being inset. */
 .twm-managed-window--modal .twm-modal__row input[type="text"],
 .twm-managed-window--modal .twm-modal__row input[type="number"],
 .twm-managed-window--modal .twm-modal__row input[type="password"],
@@ -7209,9 +7217,9 @@ button.twm-about-dialog__btn--close:focus {
 .twm-managed-window--modal .twm-modal__row input[type="email"],
 .twm-managed-window--modal .twm-modal__row select,
 .twm-managed-window--modal .twm-modal__row textarea {
-    background: #0a0a0a;
+    background: var(--surface-control);
     color: var(--ea-text);
-    border: 1px solid #3a3a3a;
+    border: 1px solid var(--border-control);
     border-radius: 0;
     /* Shared input padding (same token as `.ea-tin`). Was `0 8px` with a
      * line-height fudge for vertical centering — real padding instead. */
@@ -7588,9 +7596,9 @@ button.twm-about-dialog__btn--close:focus {
 .twm-modal__row input[type="email"],
 .twm-modal__row select,
 .twm-modal__row textarea {
-    background: var(--ea-bg-well);
+    background: var(--surface-control);
     color: var(--ea-text);
-    border: 1px solid var(--ea-border);
+    border: 1px solid var(--border-control);
     padding: 0 var(--ea-pad-snug);
     border-radius: 0;
     font: inherit;
@@ -7733,7 +7741,9 @@ button.twm-about-dialog__btn--close:focus {
     height: 100%;
     min-height: 0;
     overflow: hidden;          /* keep the actions strip anchored at the bottom */
-    background: var(--ea-bg-chrome);
+    /* The landing is a page; its pane heads, table heads and actions strip
+       are bars over it (0.18.3: it was chrome, and the strip a well). */
+    background: var(--ea-bg-content);
     color: var(--ea-text);
     font-size: var(--ea-font-body);
 }
@@ -7854,7 +7864,7 @@ button.twm-about-dialog__btn--close:focus {
     height: 30px;
     min-height: 30px;
     padding: 0 var(--ea-pad-snug);
-    background: var(--ea-bg-well);
+    background: var(--ea-bg-chrome);
     border-top: 1px solid var(--ea-border);
     flex: 0 0 30px;
     position: relative;
@@ -8900,8 +8910,8 @@ body.twm-dragging * { user-select: none; }
     box-sizing: border-box;
     width: 100%;
     padding: 3px var(--space-sm);
-    background: var(--surface-3);
-    border: 1px solid var(--border-strong);
+    background: var(--surface-control);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     color: var(--text-primary);
     font: inherit;
@@ -9529,6 +9539,19 @@ body.twm-dragging * { user-select: none; }
     color: var(--text-bright);
     border-bottom-color: var(--accent-bright);
 }
+/* A count on a mode's strip button (`setBadge`). */
+.twm-nav__badge {
+    min-width: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--accent-bright);
+    color: var(--text-bright);
+    font-size: 10px;
+    line-height: 16px;
+    text-align: center;
+}
+.twm-nav__badge--warning { background: var(--color-warning); }
+.twm-nav__badge--error { background: var(--color-error, #f44336); }
 /* Filter strip — inherits look from sidebar.css's .twm-sidebar-controls
  * primitive. Just tweak the bottom border to match our pane chrome. */
 .twm-nav .twm-sidebar-controls.twm-nav__filter {
@@ -11593,13 +11616,15 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
 
 /* ══ SETTINGS VIEW (STORY-0050) ══════════════════════════════════════
  * SettingsView: a sidebar of categories with a filter box, beside the
- * chosen category's settings in groups. Tokens only.
+ * chosen category's settings in groups. Tokens only. The settings are the
+ * page (--surface-0) and the sidebar a bar beside it (--surface-1); it was the
+ * other way round until 0.18.3, a page lighter than its sidebar.
  */
 .twm-settings {
     display: flex;
     height: 100%;
     min-height: 0;
-    background: var(--surface-1);
+    background: var(--surface-0);
     color: var(--text-body);
     font-size: var(--font-size-sm);
 }
@@ -11611,7 +11636,7 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
     gap: var(--space-sm);
     padding: var(--space-md);
     border-right: 1px solid var(--border-subtle);
-    background: var(--surface-0);
+    background: var(--surface-1);
 }
 .twm-settings__sidebar-title {
     display: flex;
@@ -11627,7 +11652,7 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
     padding: 0 var(--space-sm);
     min-height: var(--ea-row-h);
     background: var(--ea-input-bg);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     color: var(--text-muted);
 }
@@ -11769,7 +11794,7 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
     min-height: var(--ea-row-h);
     padding: 0 var(--space-sm);
     background: var(--ea-input-bg);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     color: var(--text-body);
     font: inherit;
@@ -11887,8 +11912,8 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
     gap: var(--space-xs, 4px);
     min-width: 0;
     padding: 3px var(--space-xs, 4px);
-    background: var(--surface-3, #3c3c3c);
-    border: 1px solid var(--border-strong, #383838);
+    background: var(--surface-control);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm, 4px);
     cursor: text;
 }
@@ -11965,7 +11990,9 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
  * `createTagInput`'s suggestions share (option_list.js), and `openPopover`
  * (popover.js). Every panel here is placed by `positionAnchored`, which writes
  * top, left and max-height inline; each is `position: fixed` on --z-over-windows,
- * over the managed window it opened from. */
+ * over the managed window it opened from. The select and the combobox's box are
+ * controls: --surface-control and --border-control, as every other text box,
+ * select and the flow kit's fields are (0.18.3; they were --surface-3). */
 .twm-select-field { display: block; min-width: 0; }
 .twm-select {
     display: inline-flex;
@@ -11975,8 +12002,8 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
     min-width: 0;
     box-sizing: border-box;
     padding: var(--space-xs) var(--space-sm);
-    background: var(--surface-3);
-    border: 1px solid var(--border-strong);
+    background: var(--surface-control);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     color: var(--text-primary);
     font-family: inherit;
@@ -12012,8 +12039,8 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
     width: 100%;
     box-sizing: border-box;
     padding: var(--space-xs) var(--space-sm);
-    background: var(--surface-3);
-    border: 1px solid var(--border-strong);
+    background: var(--surface-control);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     color: var(--text-primary);
     font-family: inherit;
@@ -12183,9 +12210,9 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
     width: 96px;
     margin-left: auto;
     padding: var(--space-xxs) var(--space-xs);
-    background: var(--surface-3);
+    background: var(--surface-control);
     color: var(--text-primary);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
 }
 .twm-series-transforms__param:disabled {
@@ -12282,9 +12309,9 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
     flex: 1 1 auto;
     padding: var(--space-xxs) var(--space-xs);
     font: inherit;
-    background: var(--surface-3);
+    background: var(--surface-control);
     color: var(--text-primary);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
 }
 .twm-plot-config__input--number {
@@ -12413,9 +12440,9 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
 .twm-plot-config .twm-color-field__hex {
     box-sizing: border-box;
     padding: var(--space-xxs) var(--space-xs);
-    background: var(--surface-3);
+    background: var(--surface-control);
     color: var(--text-primary);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
 }
 /* ... and still shows a hex that is not a colour (the well's border above
@@ -12781,7 +12808,7 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
 .twm-chat__jump:hover { background: var(--state-hover); }
 .twm-chat__jump[hidden] { display: none; }
 .twm-chat__composer { flex: 0 0 auto; display: flex; align-items: flex-end; gap: var(--space-sm); padding: var(--space-sm) var(--space-md); border-top: 1px solid var(--border-subtle); }
-.twm-chat__input { flex: 1 1 auto; min-height: 30px; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--surface-3); border-radius: var(--radius-sm); background: var(--surface-1); color: var(--text-body); font: inherit; line-height: var(--line-height-normal); resize: none; overflow-y: hidden; }
+.twm-chat__input { flex: 1 1 auto; min-height: 30px; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--border-control); border-radius: var(--radius-sm); background: var(--surface-control); color: var(--text-body); font: inherit; line-height: var(--line-height-normal); resize: none; overflow-y: hidden; }
 .twm-chat__input:focus { outline: none; border-color: var(--accent-bright); }
 .twm-chat__send { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border: 0; border-radius: var(--radius-sm); background: var(--accent); color: var(--text-bright); cursor: pointer; }
 .twm-chat__send:hover { background: var(--accent-hover); }
@@ -13189,7 +13216,7 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
     border: 1px solid var(--text-dim);
     border-radius: var(--radius-sm);
     outline: none;
-    background: var(--surface-3);
+    background: var(--surface-control);
     color: var(--text-secondary);
     font: inherit;
     resize: none;
@@ -13272,6 +13299,7 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
     padding: var(--space-md) var(--space-lg);
     color: var(--text-muted);
 }
+.twm-git-panel__file[hidden] { display: none; }
 .twm-git-panel__file {
     position: relative;
     display: flex;
@@ -13345,8 +13373,10 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
 
 /* ── The assistant chat shell (chat_shell.js) ─────────────────────────────
  * Conversation tabs, the conversation view, a bar with the mode toggle and the
- * model picker. It fills its host; the transcript scrolls inside it. */
-.twm-chat-shell { display: flex; flex-direction: column; flex: 1 1 auto; height: 100%; min-height: 0; background: var(--surface-1); color: var(--text-primary); font-size: var(--font-size-sm); }
+ * model picker. It fills its host; the transcript scrolls inside it. It paints
+ * no fill of its own (0.18.3; it painted --surface-1 over whatever held it): the
+ * host's surface shows through, a panel's or a window's. */
+.twm-chat-shell { display: flex; flex-direction: column; flex: 1 1 auto; height: 100%; min-height: 0; background: transparent; color: var(--text-primary); font-size: var(--font-size-sm); }
 .twm-chat-shell [hidden] { display: none !important; }
 .twm-chat-shell__tab-bar { position: relative; flex: 0 0 auto; display: flex; align-items: stretch; min-width: 0; border-bottom: 1px solid var(--border-subtle); }
 .twm-chat-shell__tabs { flex: 1 1 auto; min-width: 0; }
@@ -13464,6 +13494,41 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
     .twm-chat .twm-chat-shell__tool--running .twm-chat-shell__tool-icon,
     .twm-chat-shell__status--pending { animation: none; }
 }
+
+/* ══ FILE TREE ═════════════════════════════════════════════════════════
+   `createFileTree` (file_tree.js): TreeView's pieces plus what a file tree
+   adds. The host is the scroll container. */
+.twm-file-tree {
+    min-height: 0;
+    padding: 4px 0;
+    outline: none;
+}
+.twm-file-tree__content > * { margin: 0; }
+.twm-file-tree .twm-tree-item.open .twm-tree-item__label { font-weight: 500; }
+.twm-file-tree__focus { box-shadow: inset 0 0 0 1px var(--accent-bright); }
+.twm-file-tree:not(:focus-within) .twm-file-tree__focus { box-shadow: none; }
+.twm-file-tree .twm-file-tree__drop-target {
+    background: color-mix(in srgb, var(--accent-bright) 25%, transparent);
+    outline: 1px dashed var(--accent-bright);
+}
+.twm-file-tree__empty {
+    padding: 16px 12px;
+    font-size: var(--font-size-sm);
+    color: var(--text-muted);
+}
+.twm-tree-item__tag {
+    flex: none;
+    margin-left: auto;
+    padding: 0 5px;
+    border-radius: 3px;
+    background: var(--state-hover);
+    color: var(--text-secondary);
+    font-size: 10px;
+    line-height: 15px;
+}
+.twm-tree-item__tag--type { color: var(--text-muted); font-style: italic; }
+.twm-git-pane { min-height: 0; flex: 1 1 auto; height: 100%; }
+
 
 /* ══ FLOW · KIT ═══════════════════════════════════════════════════════ */
 /* The shared flow-editor kit (36 §3, §3.12): the settings panel and its
@@ -13642,6 +13707,55 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
     color: var(--twm-flow-warning-text);
 }
 
+/* ── the settings panel as a sheet (variant: 'sheet', 0.18.2) ──────────
+ * Flat: no fill and no chip. The title and the description sit in a margin at
+ * the left, the fields beside them; two sheets in a row are split by a rule, so
+ * a page of them reads as one form in sections. Narrower than 560px, the margin
+ * goes above the fields. */
+.twm-flow-panel--sheet {
+    container-type: inline-size;
+    gap: 0;
+    padding: 14px 0;
+    background: transparent;
+}
+.twm-flow-panel--sheet + .twm-flow-panel--sheet {
+    border-top: 1px solid var(--border-subtle);
+}
+.twm-flow-panel__sheet {
+    display: grid;
+    grid-template-columns: minmax(120px, 180px) minmax(0, 1fr);
+    gap: 10px 28px;
+    align-items: start;
+}
+.twm-flow-panel__margin {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    padding-top: 5px;
+}
+.twm-flow-panel__body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+}
+.twm-flow-panel--sheet .twm-flow-panel__icon { display: none; }
+.twm-flow-panel--sheet .twm-flow-panel__titles { flex-basis: auto; }
+.twm-flow-panel--sheet .twm-flow-panel__title,
+.twm-flow-panel--sheet .twm-flow-panel__title-input {
+    font-size: var(--font-size-md);
+}
+.twm-flow-panel--sheet .twm-flow-panel__description {
+    font-size: var(--font-size-xs);
+    color: var(--twm-flow-muted);
+}
+.twm-flow-panel--sheet .twm-flow-panel__fields { gap: 10px; }
+.twm-flow-panel--sheet .twm-flow-field__label { flex-basis: 110px; }
+@container (max-width: 560px) {
+    .twm-flow-panel__sheet { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* ── a field: its label, its control, its finding, its help ─────────── */
 .twm-flow-field {
     display: flex;
@@ -13744,6 +13858,30 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
     align-items: center;
     min-width: 0;
 }
+/* a list of records (0.21.0): each record a card of its fields, Remove at its top right */
+.twm-flow-field__records {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+.twm-flow-field__record {
+    display: flex;
+    gap: 6px;
+    align-items: flex-start;
+    min-width: 0;
+    padding: 6px 6px 6px 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+}
+.twm-flow-field__record-fields {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+.twm-flow-field__record-fields > .twm-flow-field > .twm-flow-field__label { flex-basis: 90px; }
 .twm-flow-field__row > .twm-flow-input { flex: 0 0 34%; min-width: 0; }
 .twm-flow-field__row > .twm-flow-input--select { flex: 0 0 auto; width: auto; }
 .twm-flow-field__row > .twm-flow-refbox { flex: 1 1 auto; }
@@ -13753,6 +13891,45 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
     min-width: 0;
 }
 .twm-flow-field__slot > .twm-flow-refbox { flex: 1 1 auto; }
+/* the secret widget (0.20.0): Stored / Not stored, its actions, the password box while it is set */
+.twm-flow-secret {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+.twm-flow-secret__line,
+.twm-flow-secret__editor,
+.twm-flow-secret__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    min-width: 0;
+}
+.twm-flow-secret__status {
+    min-height: 26px;
+    display: inline-flex;
+    align-items: center;
+    font-size: var(--font-size-sm);
+    color: var(--twm-flow-muted);
+}
+.twm-flow-secret__status--stored { color: var(--text-primary); }
+.twm-flow-secret__editor > .twm-flow-input { flex: 1 1 180px; }
+.twm-flow-secret__action { flex: 0 0 auto; }
+.twm-flow-secret__in-settings {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    flex: 1 1 100%;
+}
+.twm-flow-secret__message {
+    margin: 0;
+    font-size: var(--font-size-xs);
+    color: var(--twm-flow-error);
+    overflow-wrap: anywhere;
+}
 .twm-flow-field__add { align-self: flex-start; border-style: dashed; }
 .twm-flow-field__remove { flex: 0 0 26px; padding: 0; }
 .twm-flow-field__remove .twm-btn__glyph.material-symbols-outlined { font-size: 15px; }
@@ -13787,6 +13964,7 @@ button.twm-alerts__ref:hover { text-decoration: underline; }
     resize: vertical;
 }
 .twm-flow-checkbox {
+    align-self: flex-start;
     margin: 6px 0 0;
     accent-color: var(--twm-flow-focus);
 }

@@ -1,9 +1,9 @@
 import {
   collectFocusable,
   openAnchoredLayer
-} from "./chunk-Q7BALEPX.js";
+} from "./chunk-6S5I7LMA.js";
 
-// src/ui/components/popover.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/popover.js
 var OPEN = /* @__PURE__ */ new Set();
 var nothingOpened = (toggled) => ({ el: null, close() {
 }, closed: Promise.resolve(), reposition() {
@@ -79,4 +79,4 @@ function openPopover({
 export {
   openPopover
 };
-//# sourceMappingURL=chunk-DNJ3N4T4.js.map
+//# sourceMappingURL=chunk-RVZMAKK5.js.map

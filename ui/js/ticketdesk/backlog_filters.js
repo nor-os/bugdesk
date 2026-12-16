@@ -99,7 +99,7 @@ export const FILTER_FIELDS = [
         options: [{ value: 'no', label: 'no' }, { value: 'yes', label: 'yes' }],
         get: (i) => (isSnoozed('backlog', i.type, i.fields) ? 'yes' : 'no'),
     },
-    { key: 'title', label: 'Title', type: 'text', get: (i) => i.title || '' },
+    { key: 'title', label: 'Title', type: 'text', suggest: false, get: (i) => i.title || '' },
     {
         key: 'phase', label: 'Phase', type: 'enum',
         get options() { return PHASES; },
@@ -174,7 +174,8 @@ export const FILTER_FIELDS = [
 ];
 markHiddenFilterFields('backlog', FILTER_FIELDS);
 
-export const MODEL = createFilterModel({ fields: FILTER_FIELDS, noun: 'item' });
+// The value box of a text or labels condition offers what the items hold (live search).
+export const MODEL = createFilterModel({ fields: FILTER_FIELDS, noun: 'item', rows: () => ITEMS });
 
 export const {
     matcherFor, describeFilter, validateFilter, evaluateFilter,

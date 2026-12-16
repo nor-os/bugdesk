@@ -299,7 +299,7 @@ export function getSource(id) {
         ...spec.extraFields(),
         ...spec.customFilterFields(spec.store),
     ];
-    const model = createFilterModel({ fields, noun: spec.noun });
+    const model = createFilterModel({ fields, noun: spec.noun, rows: spec.rows });
     const typeField = fields.find((f) => f.key === 'type');
     const isFinished = (r, status) => spec.statusCategory(spec.store, spec.typeOf(r), status) === 'finished';
     return {
@@ -318,6 +318,8 @@ export function getSource(id) {
         savedFilters: () => filters.listFilters(),
         isFinished,
         isFinishedNow: (r) => isFinished(r, spec.statusOf(r)),
+        /** 'active' | 'waiting' | 'finished': the record's status category (a timeline's bar style). */
+        categoryOf: (r) => spec.statusCategory(spec.store, spec.typeOf(r), spec.statusOf(r)),
         /** Does `status` put this record DOWN — its type's `dropped` role
          *  (STORY-0066)? A burndown takes such a record out of its scope. */
         isDropped: (r, status) => (spec.roleOf ? spec.roleOf(spec.store, spec.typeOf(r), status) === 'dropped' : status === 'dropped'),

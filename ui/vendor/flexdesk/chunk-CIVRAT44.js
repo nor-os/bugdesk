@@ -1,4 +1,4 @@
-// src/ui/utils/menu_viewport.js
+// ../../../../../../../../repos/FlexDesk/src/ui/utils/menu_viewport.js
 var MENU_VIEWPORT_MARGIN = 8;
 function placeMenuInViewport(menu, x, y, margin = MENU_VIEWPORT_MARGIN) {
   const view = menu.ownerDocument?.defaultView || window;
@@ -37,4 +37,4 @@ export {
   focusMenuItem,
   moveMenuFocus
 };
-//# sourceMappingURL=chunk-QXAOTGCC.js.map
+//# sourceMappingURL=chunk-CIVRAT44.js.map

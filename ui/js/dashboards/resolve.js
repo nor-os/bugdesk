@@ -8,7 +8,9 @@
  *     filter?: {key} | {expr, label},   a built-in view by key, or an expression
  *                                       (a saved filter is COPIED in: saved filters
  *                                       are per person, a tile may be shared)
- *     plot: 'count' | 'sum' | 'avg' | 'histogram' | 'perWeek',
+ *     plot: 'count' | 'sum' | 'avg' | 'histogram' | 'perWeek' | 'burndown' | 'timeline',
+ *                                       (timeline: a Gantt, one bar per record from
+ *                                       created to finished, its target date or today)
  *     field?: string,                   what to group by (count / sum / avg on a chart)
  *     split?: string,                   count only: one series per value of this field
  *                                       (STORY-0038: due state per assignee)
@@ -56,6 +58,7 @@ export const PLOTS = {
     histogram: 'Histogram',
     perWeek: 'Created and finished per week',
     burndown: 'Burndown',
+    timeline: 'Timeline (Gantt)',
 };
 export const KPI_PLOTS = { count: 'Number of records', sum: 'Sum', avg: 'Average' };
 
@@ -219,6 +222,7 @@ export async function resolveTile(src, binding, { kind = 'chart', today = todayI
         return { data: { series: [{ values, name: valueField.label }], note } };
     }
     if (plot === 'burndown') return burndownTile(src, binding, rows, today);
+    if (plot === 'timeline') return timelineTile(src, rows, today);
     if (plot === 'perWeek') {
         const to = binding.to || today;
         const bad = [binding.from, binding.to].find((d) => d && !isDay(d));
@@ -409,6 +413,71 @@ async function burndownTile(src, binding, filtered, today) {
         xKind: 'date',
         note: notes.join(' '),
     } };
+}
+
+/** The most bars a timeline draws: past this a Gantt is a smear, not a plan. */
+export const TIMELINE_MAX = 60;
+
+const clip = (text, n = 48) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
+
+/**
+ * A timeline tile's data: a Gantt, one bar per record from the day it was
+ * created to the day it was finished (History), or, while it is open, to its
+ * target date — and to today when it has none or is past it. The bars are
+ * coloured by where the record stands: Finished, On track, Late, No target
+ * date. A late record also gets a ◆ milestone on its row at the target it
+ * missed; a bar's inner progress bar is its acceptance criteria met, and a
+ * record waiting on someone is drawn as an outline. A click on a bar or a
+ * milestone opens the record (its customdata is the record's id).
+ */
+async function timelineTile(src, rows, today) {
+    if (!rows.length) return { empty: 'No records match this tile\'s filter.' };
+    const hist = await src.history();
+    const groups = { finished: [], track: [], late: [], undated: [], missed: [] };
+    let undatedStart = 0;
+    const sorted = [...rows].sort((a, b) => String(src.createdOf(a) || '').localeCompare(String(src.createdOf(b) || ''))
+        || (Number(src.idOf(a)) || 0) - (Number(src.idOf(b)) || 0));
+    const shown = sorted.slice(-TIMELINE_MAX);
+    for (const r of shown) {
+        const start = String(src.createdOf(r) || '').slice(0, 10);
+        if (!isDay(start)) { undatedStart++; continue; }
+        const label = clip(String(src.itemPropsOf?.(r)?.label || src.refOf?.(r) || src.idOf(r)));
+        const due = src.dueOf ? String(src.dueOf(r) || '') : '';
+        const total = Number(r.criteriaTotal) || 0;
+        const task = (end, why) => ({
+            id: String(src.idOf(r)), label, start, end, customdata: String(src.idOf(r)),
+            hover: `${label}<br>${start} → ${end}${why ? ` (${why})` : ''}${total ? `<br>${Number(r.criteriaDone) || 0} of ${total} criteria met` : ''}`,
+            // Acceptance criteria met, as the bar's progress; waiting on someone, an outline.
+            ...(total ? { progress: (Number(r.criteriaDone) || 0) / total } : {}),
+            ...(src.categoryOf?.(r) === 'waiting' ? { style: 'outline' } : {}),
+        });
+        if (src.isFinishedNow(r)) {
+            const done = finishedDay(hist[String(src.idOf(r))], (s) => src.isFinished(r, s), src.updatedOf(r));
+            groups.finished.push(task(isDay(done) ? done : today, 'finished'));
+        } else if (isDay(due) && due >= today) groups.track.push(task(due, 'target date'));
+        else if (isDay(due)) {
+            groups.late.push(task(today, `target date was ${due}`));
+            // The target it missed, on its own row: how far it has slipped.
+            groups.missed.push({ label: `${label} target`, row: String(src.idOf(r)), milestone: true, start: due,
+                customdata: String(src.idOf(r)), hover: `${label}<br>target date ${due}, missed` });
+        }
+        else groups.undated.push(task(today, 'open, no target date'));
+    }
+    const series = [
+        { name: 'Finished', color: '#6e7681', tasks: groups.finished },
+        { name: 'On track', color: '#3fb950', tasks: groups.track },
+        { name: 'Late', color: '#f85149', tasks: groups.late },
+        { name: src.dueOf ? 'No target date' : 'Open', color: '#58a6ff', tasks: groups.undated },
+        { name: 'Missed target', color: '#f85149', symbol: 'diamond', tasks: groups.missed },
+    ].filter((s) => s.tasks.length);
+    if (!series.length) return { empty: 'None of these records has a creation date to start a bar from.' };
+    const notes = [];
+    if (sorted.length > shown.length) notes.push(`The ${shown.length} most recently created of ${sorted.length} records.`);
+    if (undatedStart) notes.push(`${undatedStart} without a creation date ${undatedStart === 1 ? 'is' : 'are'} not shown.`);
+    notes.push(src.dueOf
+        ? 'A bar runs from created to finished, else to the target date, else to today; ◆ a missed target date, the inner bar the criteria met, an outline a record waiting on someone.'
+        : 'A bar runs from created to finished, else to today.');
+    return { data: { series, markers: [{ x: today, label: 'Today' }], note: notes.join(' ') } };
 }
 
 /**

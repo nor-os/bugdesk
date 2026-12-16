@@ -1086,8 +1086,9 @@ tr[draggable="true"]:active { cursor: grabbing; }
 .bd-flows__search input { flex: 1 1 auto; min-width: 0; }
 .bd-flows__empty { margin: 10px; line-height: 1.6; max-width: 70ch; }
 
-/* As tall as the Settings panel it is in (settings_page.css, the `fill`
-   pages): its panes scroll, the page does not (STORY-0075). */
+/* Drawn at its full height: Workflow is not a `fill` page, so the Settings
+   content scrolls as a whole and no pane of the editor scrolls on its own
+   (the caps below only bite in a `fill` page, whose height is the window's). */
 .bd-wf { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; }
 /* The problems after a refused Save: a long list scrolls rather than
    squeezing the editor under it to nothing in a short window. */
@@ -1126,6 +1127,8 @@ tr[draggable="true"]:active { cursor: grabbing; }
 .bd-wf__count { font-size: 11px; color: var(--text-secondary, #9a9a9a); }
 .bd-wf__main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .bd-wf__panes { flex: 1 1 auto; min-height: 0; display: flex; }
+.settings-page__content:not(.settings-page__content--fill) .bd-wf__strip,
+.settings-page__content:not(.settings-page__content--fill) .bd-wf > [data-slot="problems"] { max-height: none; overflow-y: visible; }
 
 /* The lifecycle strip: chevrons in a grid, and each action an arrow over the
    columns it spans — dots where it is offered, a head where it goes. An

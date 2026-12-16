@@ -10,17 +10,17 @@ import {
   registerWidget,
   setTileLogger,
   tile_registry_exports
-} from "./chunk-FOOS3T5L.js";
+} from "./chunk-Z7ZDDMGB.js";
 import {
   SlideOutPanel
-} from "./chunk-UKP22RUG.js";
+} from "./chunk-KJSPYJC2.js";
 import {
   ActionDropdown
-} from "./chunk-PAI2ZUWV.js";
+} from "./chunk-DTP2NSXV.js";
 import {
   openModal,
   showContextMenu
-} from "./chunk-NFZJ6P42.js";
+} from "./chunk-3Y24LMD4.js";
 import {
   buildHistogramTrace,
   buildLegendLayout,
@@ -31,28 +31,30 @@ import {
   createChart,
   ensurePlotly,
   getSeriesColor,
+  hexToRgba,
   openRawTracesWindow,
   purge,
   resize,
   strideDownsampleShared
-} from "./chunk-4X4SY3CP.js";
-import "./chunk-QRBOIUU3.js";
-import "./chunk-VLOAI3HS.js";
+} from "./chunk-LNEZ7CTM.js";
+import "./chunk-7LVLQAO3.js";
+import "./chunk-XZLKJH3O.js";
+import "./chunk-B4RS76EO.js";
 import {
   fireEvent,
   isHexColor
-} from "./chunk-HL3IIHU3.js";
+} from "./chunk-BLZHOZTV.js";
 import {
   modalHost
-} from "./chunk-Q7BALEPX.js";
-import "./chunk-HNU6MM2B.js";
-import "./chunk-WVFGV5FT.js";
-import "./chunk-QXAOTGCC.js";
+} from "./chunk-6S5I7LMA.js";
+import "./chunk-WYO5X22C.js";
+import "./chunk-NCSSWY4A.js";
+import "./chunk-CIVRAT44.js";
 import {
   __toCommonJS
 } from "./chunk-JYWURG5T.js";
 
-// src/tiles/config_schema.js
+// ../../../../../../../../repos/FlexDesk/src/tiles/config_schema.js
 var FieldTypes = {
   TEXT: "text",
   NUMBER: "number",
@@ -201,7 +203,7 @@ function getNamespaceOptions(data) {
   return Array.from(namespaces).sort().map((ns) => ({ value: ns, label: ns }));
 }
 
-// src/tiles/tile_base.js
+// ../../../../../../../../repos/FlexDesk/src/tiles/tile_base.js
 var TileBase = class {
   /** @type {string} Widget type identifier - override in subclass */
   static TYPE = "base";
@@ -1020,7 +1022,7 @@ var TileBase = class {
   }
 };
 
-// src/tiles/figure_tile.js
+// ../../../../../../../../repos/FlexDesk/src/tiles/figure_tile.js
 var FIGURE_CONFIG = Object.freeze({
   scrollZoom: false,
   displayModeBar: false,
@@ -1248,7 +1250,7 @@ function slug(text) {
   return String(text).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "chart";
 }
 
-// src/tiles/chart_tiles.js
+// ../../../../../../../../repos/FlexDesk/src/tiles/chart_tiles.js
 init_tile_registry();
 var CATEGORICAL_ONLY = /* @__PURE__ */ new Set(["pie", "donut", "funnel"]);
 var CHART_TILE_TYPES = Object.freeze([
@@ -1262,12 +1264,13 @@ var CHART_TILE_TYPES = Object.freeze([
   { value: "pie", label: "Pie" },
   { value: "donut", label: "Donut" },
   { value: "funnel", label: "Funnel" },
-  { value: "histogram", label: "Histogram" }
+  { value: "histogram", label: "Histogram" },
+  { value: "gantt", label: "Gantt" }
 ]);
 var AXIS_CHARTS = ["bar", "bar-stacked", "bar-horizontal", "line", "area", "area-stacked", "scatter"];
 var READS = Object.freeze({
-  legend: /* @__PURE__ */ new Set([...AXIS_CHARTS, "pie", "donut", "histogram"]),
-  axis_titles: /* @__PURE__ */ new Set([...AXIS_CHARTS, "histogram"]),
+  legend: /* @__PURE__ */ new Set([...AXIS_CHARTS, "pie", "donut", "histogram", "gantt"]),
+  axis_titles: /* @__PURE__ */ new Set([...AXIS_CHARTS, "histogram", "gantt"]),
   y_scale: /* @__PURE__ */ new Set(["bar", "bar-horizontal", "line", "area", "scatter"]),
   y_range: /* @__PURE__ */ new Set(["bar", "bar-stacked", "bar-horizontal", "line", "area", "scatter"]),
   show_markers: /* @__PURE__ */ new Set(["line", "area", "area-stacked"])
@@ -1280,7 +1283,7 @@ function normalizeChartData(data) {
   if (Array.isArray(d)) d = { series: d };
   else if (typeof d !== "object") return null;
   else if (!Array.isArray(d.series)) {
-    const single = ["x", "y", "labels", "values"].some((k) => Array.isArray(d[k]));
+    const single = ["x", "y", "labels", "values", "tasks"].some((k) => Array.isArray(d[k]));
     d = { ...d, series: single ? [d] : [] };
   }
   const series = d.series.filter((s) => s && pointCount(s) > 0);
@@ -1290,11 +1293,13 @@ function normalizeChartData(data) {
     markers: Array.isArray(d.markers) ? d.markers : [],
     referenceLines: Array.isArray(d.referenceLines) ? d.referenceLines : [],
     xKind: d.xKind || null,
+    bands: Array.isArray(d.bands) ? d.bands : [],
+    annotations: Array.isArray(d.annotations) ? d.annotations : [],
     note: typeof d.note === "string" ? d.note : ""
   };
 }
 function pointCount(s) {
-  for (const k of ["y", "values", "x", "labels"]) {
+  for (const k of ["y", "values", "x", "labels", "tasks"]) {
     if (Array.isArray(s[k])) return s[k].length;
   }
   return 0;
@@ -1303,7 +1308,7 @@ var ChartTile = class extends FigureTile {
   static TYPE = "flexdesk.chart";
   static TITLE = "Chart";
   static ICON = "insert_chart";
-  static DESCRIPTION = "Line, bar, area, pie, donut, funnel or histogram over series you supply.";
+  static DESCRIPTION = "Line, bar, area, pie, donut, funnel, histogram or Gantt over series you supply.";
   static DEFAULT_SIZE = { w: 6, h: 4 };
   static SIZE_CONSTRAINTS = { minW: 3, minH: 3, maxW: 12, maxH: 10 };
   /** Pure and static-only — it runs inside `TileBase`'s constructor. */
@@ -1410,7 +1415,11 @@ var ChartTile = class extends FigureTile {
   figure(data) {
     const norm = normalizeChartData(data);
     if (!norm) return null;
-    return { ...this._plan(norm), note: norm.note };
+    const plan = this._plan(norm);
+    if (!plan.traces.length) return null;
+    const { skipped, ...fig } = plan;
+    const left = skipped ? `${skipped} ${skipped === 1 ? "task has" : "tasks have"} no usable date and ${skipped === 1 ? "is" : "are"} not shown.` : "";
+    return { ...fig, note: [norm.note, left].filter(Boolean).join(" ") };
   }
   /** Download PNG alone — see the header. */
   menuItems() {
@@ -1451,6 +1460,7 @@ var ChartTile = class extends FigureTile {
         }
       };
     }
+    if (type === "gantt") return this._gantt(norm);
     if (type === "histogram") {
       const traces2 = series.map((s, i) => {
         const raw = s.values ?? s.y ?? s.x ?? [];
@@ -1535,6 +1545,320 @@ var ChartTile = class extends FigureTile {
     if (overlay.shapes.length) layout.shapes = overlay.shapes;
     if (overlay.annotations.length) layout.annotations = overlay.annotations;
     return { traces, layout };
+  }
+  /**
+   * A GANTT (0.23.0): a plan on a date axis, a row per task.
+   *
+   *   series[i] = { name, color?, style?, symbol?, tasks: [task] }   a group: its colour,
+   *               its bar style and milestone symbol, one legend entry
+   *   task      = { label, start, end?, id?, color?, style?, progress?, milestone?,
+   *               symbol?, row?, after?, customdata?, hover? }
+   *   data      = { …, bands?: [{start, end, label?, color?}],      shaded spans across
+   *               every row (a sprint, a freeze); markers: vertical lines (Today)
+   *               annotations?: [{at, text, row?, color?}] }       a note on the plan:
+   *               at a date, pointing at a row when `row` names one
+   *
+   * A BAR runs from `start` to `end`, a day at least; an end before its start is
+   * drawn between the two. `style` is 'solid' (the default), 'outline', 'dashed'
+   * (a dashed outline) or 'hatched' (diagonal lines over a faint fill); `progress`
+   * (0..1) fills that share of the bar, the rest of it faded. A
+   * MILESTONE (`milestone: true`, its day `start`, no end needed) is a symbol —
+   * 'diamond' (the default), 'star', 'triangle', 'circle', 'square' — on its own
+   * row, or on another task's row when `row` names that task's label or id.
+   * `after` (an id, or ids) draws a DEPENDENCY: an arrow from the end of each
+   * task named to this one's start. Colour: the task's, else its group's.
+   *
+   * Rows read top-down by start, across the series (ties: the order given). A
+   * task without a usable start (or a bar without a usable end) is left out and
+   * counted in the note. Plotly has no gantt trace: a bar's `base` is the start
+   * and its length the span in milliseconds, which a date axis draws as a bar
+   * between the two days; a milestone is a scatter marker.
+   */
+  _gantt(norm) {
+    const DAY = 864e5;
+    const at = (v) => {
+      if (v instanceof Date) return v.getTime();
+      if (typeof v === "number") return Number.isFinite(v) ? v : NaN;
+      if (typeof v !== "string" || !v.trim()) return NaN;
+      const t = v.trim();
+      return Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(t) ? `${t}T00:00:00Z` : t);
+    };
+    const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+    const SYMBOL = { diamond: "diamond", star: "star", triangle: "triangle-up", circle: "circle", square: "square" };
+    const tint = (c, a) => /^#?[0-9a-f]{6}$/i.test(c) ? hexToRgba(c.startsWith("#") ? c : `#${c}`, a) : c;
+    const placed = [];
+    let skipped = 0;
+    norm.series.forEach((s, si) => {
+      const groupColor = s.color || getSeriesColor(si);
+      (Array.isArray(s.tasks) ? s.tasks : []).forEach((t, j) => {
+        if (!t) {
+          skipped += 1;
+          return;
+        }
+        const milestone = t.milestone === true;
+        let a = at(t.start), b = milestone ? a : at(t.end);
+        if (!Number.isFinite(a) || !Number.isFinite(b)) {
+          skipped += 1;
+          return;
+        }
+        if (b < a) [a, b] = [b, a];
+        const label = String(t.label ?? t.name ?? `Task ${j + 1}`);
+        placed.push({
+          si,
+          label,
+          milestone,
+          a,
+          b,
+          id: t.id != null ? String(t.id) : null,
+          row: t.row != null ? String(t.row) : null,
+          color: t.color || groupColor,
+          style: t.style || s.style || "solid",
+          symbol: SYMBOL[t.symbol || s.symbol] || "diamond",
+          progress: Number.isFinite(Number(t.progress)) && t.progress !== null && t.progress !== "" ? Math.max(0, Math.min(1, Number(t.progress))) : null,
+          after: (Array.isArray(t.after) ? t.after : t.after != null ? [t.after] : []).map(String),
+          customdata: t.customdata ?? null,
+          hover: t.hover || (milestone ? `${label}<br>${day(a)}` : `${label}<br>${day(a)} \u2192 ${day(b)}`),
+          n: placed.length
+        });
+      });
+    });
+    if (!placed.length) return { traces: [], layout: {}, skipped };
+    const byKey = /* @__PURE__ */ new Map();
+    for (const p of placed) {
+      if (p.id) byKey.set(p.id, p);
+      if (!byKey.has(p.label)) byKey.set(p.label, p);
+    }
+    for (const p of placed) p.rowLabel = p.row && byKey.get(p.row)?.label || p.label;
+    const order = [...placed].filter((p) => p.rowLabel === p.label).sort((p, q) => p.a - q.a || p.n - q.n).map((p) => p.label);
+    for (const p of placed) if (!order.includes(p.rowLabel)) order.push(p.rowLabel);
+    const rows = [...new Set(order)];
+    const rowIdx = (label) => rows.indexOf(label);
+    const traces = [];
+    const dashed = [];
+    const hatched = [];
+    norm.series.forEach((s, si) => {
+      const name = s.name || `Series ${si + 1}`;
+      const bars = placed.filter((p) => p.si === si && !p.milestone);
+      const marks = placed.filter((p) => p.si === si && p.milestone);
+      if (bars.length) {
+        const solid = (p) => p.style === "solid" && p.progress === null;
+        traces.push({
+          type: "bar",
+          orientation: "h",
+          name,
+          legendgroup: name,
+          width: 0.6,
+          y: bars.map((p) => p.rowLabel),
+          base: bars.map((p) => day(p.a)),
+          x: bars.map((p) => Math.max(p.b - p.a, DAY)),
+          customdata: bars.map((p) => p.customdata),
+          hovertext: bars.map((p) => p.hover),
+          hovertemplate: "%{hovertext}<extra>%{fullData.name}</extra>",
+          marker: {
+            color: bars.map((p) => solid(p) ? p.color : p.style === "solid" ? tint(p.color, 0.4) : tint(p.color, p.style === "outline" ? 0.08 : 0.15)),
+            line: {
+              color: bars.map((p) => p.color),
+              width: bars.map((p) => p.style === "outline" || p.style === "hatched" ? 1.5 : 0)
+            }
+          }
+        });
+        const done = bars.filter((p) => p.progress !== null && p.progress > 0);
+        if (done.length) {
+          traces.push({
+            type: "bar",
+            orientation: "h",
+            name: `${name} \u2014 done`,
+            legendgroup: name,
+            showlegend: false,
+            width: 0.3,
+            y: done.map((p) => p.rowLabel),
+            base: done.map((p) => day(p.a)),
+            x: done.map((p) => Math.max(p.b - p.a, DAY) * p.progress),
+            customdata: done.map((p) => p.customdata),
+            hovertext: done.map((p) => `${p.hover}<br>${Math.round(p.progress * 100)}% done`),
+            hovertemplate: "%{hovertext}<extra>%{fullData.name}</extra>",
+            marker: { color: done.map((p) => p.color), line: { width: 0 } }
+          });
+        }
+        for (const p of bars.filter((q) => q.style === "dashed")) dashed.push(p);
+        for (const p of bars.filter((q) => q.style === "hatched")) hatched.push(p);
+      }
+      if (marks.length) {
+        traces.push({
+          type: "scatter",
+          mode: "markers",
+          name,
+          legendgroup: name,
+          showlegend: !bars.length,
+          x: marks.map((p) => day(p.a)),
+          y: marks.map((p) => p.rowLabel),
+          customdata: marks.map((p) => p.customdata),
+          hovertext: marks.map((p) => p.hover),
+          hovertemplate: "%{hovertext}<extra>%{fullData.name}</extra>",
+          marker: {
+            symbol: marks.map((p) => p.symbol),
+            size: 14,
+            color: marks.map((p) => p.color),
+            line: { color: "rgba(0,0,0,0.45)", width: 1 }
+          }
+        });
+      }
+    });
+    if (hatched.length) {
+      const lo = Math.min(...placed.map((p) => p.a)), hi = Math.max(...placed.map((p) => p.b));
+      const step = Math.max((hi - lo) / 90, DAY / 4);
+      const lines = /* @__PURE__ */ new Map();
+      for (const p of hatched) {
+        const y = rowIdx(p.rowLabel), end = p.a + Math.max(p.b - p.a, DAY);
+        const pts = lines.get(p.color) || { x: [], y: [] };
+        for (let x0 = p.a - step; x0 < end; x0 += step) {
+          const xa = Math.max(x0, p.a), xb = Math.min(x0 + step, end);
+          if (xb <= xa) continue;
+          const ya = y + 0.3 - (xa - x0) / step * 0.6, yb = y + 0.3 - (xb - x0) / step * 0.6;
+          pts.x.push(new Date(xa).toISOString(), new Date(xb).toISOString(), null);
+          pts.y.push(ya, yb, null);
+        }
+        lines.set(p.color, pts);
+      }
+      for (const [color, pts] of lines) {
+        traces.push({
+          type: "scatter",
+          mode: "lines",
+          x: pts.x,
+          y: pts.y,
+          yaxis: "y2",
+          showlegend: false,
+          hoverinfo: "skip",
+          line: { color, width: 1 },
+          connectgaps: false
+        });
+      }
+    }
+    const xaxis = { ...buildXAxisLayout({ title: this.config.x_title || "" }), type: "date" };
+    const yaxis = {
+      ...buildYAxisLayout({ axisId: "yaxis", title: this.config.y_title || "" }),
+      type: "category",
+      autorange: "reversed",
+      categoryorder: "array",
+      categoryarray: rows,
+      automargin: true
+    };
+    const labelled = Array.isArray(norm.bands) && norm.bands.some((b) => b?.label) || norm.markers.some((m) => m?.label) || Array.isArray(norm.annotations) && norm.annotations.some((n) => n && n.row == null);
+    const layout = {
+      margin: { ...TILE_MARGIN, l: 120, t: labelled ? 28 : TILE_MARGIN.t },
+      xaxis,
+      yaxis,
+      barmode: "overlay",
+      bargap: 0.3,
+      ...this._legend()
+    };
+    if (hatched.length) {
+      layout.yaxis2 = { overlaying: "y", range: [rows.length - 0.5, -0.5], visible: false, fixedrange: true };
+    }
+    if (new Set(traces.filter((t) => t.showlegend !== false).map((t) => t.legendgroup)).size < 2) layout.showlegend = false;
+    const shapes = [];
+    const annotations = [];
+    for (const p of dashed) {
+      const y = rowIdx(p.rowLabel);
+      shapes.push({
+        type: "rect",
+        xref: "x",
+        yref: "y",
+        x0: day(p.a),
+        x1: day(p.a + Math.max(p.b - p.a, DAY)),
+        y0: y - 0.3,
+        y1: y + 0.3,
+        line: { color: p.color, width: 1.5, dash: "dash" },
+        layer: "above"
+      });
+    }
+    for (const band of Array.isArray(norm.bands) ? norm.bands : []) {
+      const a = at(band?.start), b = at(band?.end);
+      if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
+      shapes.push({
+        type: "rect",
+        xref: "x",
+        yref: "paper",
+        x0: day(Math.min(a, b)),
+        x1: day(Math.max(a, b) + DAY),
+        y0: 0,
+        y1: 1,
+        fillcolor: band.color || "rgba(255, 200, 0, 0.10)",
+        line: { width: 0 },
+        layer: "below"
+      });
+      if (band.label) {
+        annotations.push({
+          x: day(Math.min(a, b)),
+          y: 1,
+          xref: "x",
+          yref: "paper",
+          text: String(band.label),
+          showarrow: false,
+          xanchor: "left",
+          yanchor: "bottom",
+          font: { size: 10 }
+        });
+      }
+    }
+    const overlay = buildOverlayShapes({ verticalLines: norm.markers, referenceLines: [] });
+    shapes.push(...overlay.shapes);
+    annotations.push(...overlay.annotations);
+    for (const p of placed) {
+      for (const key of p.after) {
+        const from = byKey.get(key);
+        if (!from || from === p) continue;
+        annotations.push({
+          x: day(p.a),
+          y: rowIdx(p.rowLabel),
+          xref: "x",
+          yref: "y",
+          ax: day(from.milestone ? from.a : Math.max(from.b, from.a + DAY)),
+          ay: rowIdx(from.rowLabel),
+          axref: "x",
+          ayref: "y",
+          text: "",
+          showarrow: true,
+          arrowhead: 2,
+          arrowsize: 1,
+          arrowwidth: 1.2,
+          arrowcolor: "rgba(180,180,180,0.8)",
+          standoff: 2
+        });
+      }
+    }
+    for (const n of Array.isArray(norm.annotations) ? norm.annotations : []) {
+      const x = at(n?.at);
+      if (!Number.isFinite(x) || !n.text) continue;
+      const target = n.row != null ? byKey.get(String(n.row)) : null;
+      annotations.push(target ? {
+        x: day(x),
+        y: rowIdx(target.rowLabel),
+        xref: "x",
+        yref: "y",
+        text: String(n.text),
+        showarrow: true,
+        arrowhead: 0,
+        ax: 24,
+        ay: -22,
+        font: { size: 10, color: n.color || void 0 },
+        bgcolor: "rgba(0,0,0,0.35)",
+        borderpad: 2
+      } : {
+        x: day(x),
+        y: 1,
+        xref: "x",
+        yref: "paper",
+        text: String(n.text),
+        showarrow: false,
+        xanchor: "left",
+        yanchor: "top",
+        font: { size: 10, color: n.color || void 0 }
+      });
+    }
+    if (shapes.length) layout.shapes = shapes;
+    if (annotations.length) layout.annotations = annotations;
+    return { traces, layout, skipped };
   }
   /** The value axis title: the configured one, else the single series' name,
    *  with the unit beside it. */
@@ -1799,7 +2123,7 @@ function formatValue(value, {
   return `${prefix || ""}${body}${suffix || ""}`;
 }
 
-// src/tiles/layout_persistence.js
+// ../../../../../../../../repos/FlexDesk/src/tiles/layout_persistence.js
 var LAYOUT_VERSION = 3;
 var DEFAULT_LAYOUTS_KEY = "twm.tiles.layouts";
 var DEFAULT_CONFIGS_KEY = "twm.tiles.configs";
@@ -2318,7 +2642,7 @@ function getLayoutPersistence() {
   return instance;
 }
 
-// src/tiles/list_tiles.js
+// ../../../../../../../../repos/FlexDesk/src/tiles/list_tiles.js
 init_tile_registry();
 var TONES = /* @__PURE__ */ new Set(["danger", "warning", "ok", "muted"]);
 function normalize(data, key) {
@@ -2644,7 +2968,7 @@ function applyTitle2(tile) {
   tile.setTitle(tile.config.title || tile.constructor.TITLE);
 }
 
-// src/tiles/scope_picker.js
+// ../../../../../../../../repos/FlexDesk/src/tiles/scope_picker.js
 function createScopePicker({ options = [], value, label = "Scope", onChange } = {}) {
   const opts = options.filter((o) => o && o.value != null).map((o) => ({ ...o, value: String(o.value) }));
   const known = (v) => opts.some((o) => o.value === String(v));
@@ -2711,7 +3035,7 @@ function createScopePicker({ options = [], value, label = "Scope", onChange } = 
   };
 }
 
-// src/tiles/tile_config_form.js
+// ../../../../../../../../repos/FlexDesk/src/tiles/tile_config_form.js
 var _seq = 0;
 var FOCUSABLE = 'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
 function el2(tag, className, text) {
@@ -3051,7 +3375,7 @@ function openTileConfig(eventBus, { mode = "modal", host = null, width, renderer
   };
 }
 
-// src/tiles/tile_grid.js
+// ../../../../../../../../repos/FlexDesk/src/tiles/tile_grid.js
 init_tile_registry();
 var TileGrid = class {
   /**
@@ -3200,7 +3524,7 @@ var TileGrid = class {
    * @private
    */
   _addWidgetFromDropdown(type) {
-    import("./tile_registry-6WZPTUZV.js").then(({ getWidget: getWidget2 }) => {
+    import("./tile_registry-XNWZD3L4.js").then(({ getWidget: getWidget2 }) => {
       const WidgetClass = getWidget2(type);
       if (WidgetClass) {
         const size = WidgetClass.DEFAULT_SIZE || { w: 4, h: 3 };
@@ -3881,7 +4205,7 @@ var TileGrid = class {
   }
 };
 
-// tiles.js
+// ../../../../../../../../repos/FlexDesk/tiles.js
 init_tile_registry();
 export {
   CHART_TILE_TYPES,

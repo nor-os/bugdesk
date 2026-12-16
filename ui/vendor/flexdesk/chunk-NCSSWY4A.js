@@ -1,4 +1,4 @@
-// src/ui/components/drag_reorder.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/drag_reorder.js
 var DragReorder = class {
   /**
    * @param {Object} opts
@@ -202,4 +202,4 @@ var DragReorder = class {
 export {
   DragReorder
 };
-//# sourceMappingURL=chunk-WVFGV5FT.js.map
+//# sourceMappingURL=chunk-NCSSWY4A.js.map

@@ -21,6 +21,8 @@
  *   selectToggle (passes through) → FlexDesk's select mode (STORY-0029): while
  *                                  it is on, a click or Enter ticks, nothing opens
  *   (always)                     → resetPageOnSort: a sort goes back to page 1
+ *   (always)                     → reorderable: a column is dragged by its
+ *                                  header into a new order, remembered per list
  *   (always)                     → showExportButton: "Download visible rows as
  *                                  CSV" in the strip, through `host` (pass the
  *                                  page's ctx.host) — the native Save dialog in
@@ -100,6 +102,9 @@ export function createTable(el, opts = {}) {
         // STORY-0026: every list exports what it shows (FlexDesk 0.14.1 draws the
         // button on a one-page list too). `host` and `exportFilename` pass through.
         showExportButton: true,
+        // Columns are dragged into a new order by their headers (FlexDesk's
+        // STORY-0086); with a persistKey the order is remembered per list.
+        reorderable: true,
         ...rest,
         ...(rowKey ? { getRowKey: (row) => String(rowKey(row)) } : {}),
         ...(onRowOpen ? {

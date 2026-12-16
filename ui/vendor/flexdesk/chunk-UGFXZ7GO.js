@@ -1,17 +1,17 @@
 import {
   revealInStrip,
   wheelStripSideways
-} from "./chunk-N7HC3ADV.js";
+} from "./chunk-TQSVWMFE.js";
 import {
   DragReorder
-} from "./chunk-WVFGV5FT.js";
+} from "./chunk-NCSSWY4A.js";
 import {
   focusMenuItem,
   moveMenuFocus,
   placeMenuInViewport
-} from "./chunk-QXAOTGCC.js";
+} from "./chunk-CIVRAT44.js";
 
-// src/editor/notebook_tab_bar.js
+// ../../../../../../../../repos/FlexDesk/src/editor/notebook_tab_bar.js
 var DEFAULT_TAB_DRAG_MIME = "application/x-flexdesk-tab";
 var _tabMime = DEFAULT_TAB_DRAG_MIME;
 function setTabDragMime(mime = DEFAULT_TAB_DRAG_MIME) {
@@ -476,4 +476,4 @@ export {
   getTabDragMime,
   NotebookTabBar
 };
-//# sourceMappingURL=chunk-LLBJ2SJH.js.map
+//# sourceMappingURL=chunk-UGFXZ7GO.js.map

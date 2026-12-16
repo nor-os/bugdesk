@@ -1,4 +1,4 @@
-// src/ui/base/component_base.js
+// ../../../../../../../../repos/FlexDesk/src/ui/base/component_base.js
 var ComponentBase = class _ComponentBase {
   constructor({ eventBus, logger } = {}) {
     if (new.target === _ComponentBase) {
@@ -18,7 +18,7 @@ var ComponentBase = class _ComponentBase {
   }
 };
 
-// src/ui/components/slide_out_panel.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/slide_out_panel.js
 var SlideOutPanel = class extends ComponentBase {
   /** @type {HTMLElement} */
   #container = null;
@@ -216,4 +216,4 @@ export {
   ComponentBase,
   SlideOutPanel
 };
-//# sourceMappingURL=chunk-UKP22RUG.js.map
+//# sourceMappingURL=chunk-KJSPYJC2.js.map

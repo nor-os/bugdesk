@@ -1,4 +1,4 @@
-// src/ui/utils/strip_scroll.js
+// ../../../../../../../../repos/FlexDesk/src/ui/utils/strip_scroll.js
 function revealInStrip(strip, tab) {
   if (!strip || !tab) return true;
   if (!strip.isConnected || strip.clientWidth === 0) return false;
@@ -27,4 +27,4 @@ export {
   revealInStrip,
   wheelStripSideways
 };
-//# sourceMappingURL=chunk-N7HC3ADV.js.map
+//# sourceMappingURL=chunk-TQSVWMFE.js.map

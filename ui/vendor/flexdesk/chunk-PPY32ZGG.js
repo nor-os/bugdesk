@@ -1,4 +1,4 @@
-// src/canvas/canvas_adapter.js
+// ../../../../../../../../repos/FlexDesk/src/canvas/canvas_adapter.js
 var MIN_SCALE = 0.15;
 var MAX_SCALE = 4;
 var COARSE_GRID_EVERY = 5;
@@ -366,7 +366,7 @@ function ignoreSubPixel(shift) {
   return Math.abs(shift) < SUB_PIXEL ? 0 : shift;
 }
 
-// src/canvas/edge_router.js
+// ../../../../../../../../repos/FlexDesk/src/canvas/edge_router.js
 var OBSTACLE_ROUTING_NODE_LIMIT = 60;
 var SVG = "http://www.w3.org/2000/svg";
 function routeEdge(from, to, { obstacles = [], simple = false } = {}) {
@@ -522,7 +522,7 @@ function arrange(nodes, edges, { columnGap = 340, rowGap = 40 } = {}) {
   return positions;
 }
 
-// src/canvas/layered_layout.js
+// ../../../../../../../../repos/FlexDesk/src/canvas/layered_layout.js
 var DEFAULT_SIZE = Object.freeze({ width: 160, height: 80 });
 var defaultSizeOf = (node) => ({
   width: Number(node?.width) || DEFAULT_SIZE.width,
@@ -726,7 +726,7 @@ function layeredLayout(nodes, edges, {
   return positions;
 }
 
-// src/canvas/graph/node_platform.js
+// ../../../../../../../../repos/FlexDesk/src/canvas/graph/node_platform.js
 var NodePlatform = class {
   /**
    * @param {object} [options]
@@ -812,7 +812,7 @@ var NodePlatform = class {
   }
 };
 
-// src/canvas/graph/connector_router.js
+// ../../../../../../../../repos/FlexDesk/src/canvas/graph/connector_router.js
 var CONNECTOR_STRINGS = Object.freeze({
   nodeGone: "That node is no longer on the canvas.",
   portGone: "That port is no longer on the canvas.",
@@ -979,4 +979,4 @@ export {
   CONNECTOR_STRINGS,
   ConnectorRouter
 };
-//# sourceMappingURL=chunk-GOQLR5WR.js.map
+//# sourceMappingURL=chunk-PPY32ZGG.js.map

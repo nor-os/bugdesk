@@ -31,7 +31,9 @@ const currentName = () => (window.__BUGDESK_CONFIG__ || {}).store?.name || '';
 /** Projects compare without regard to case, as the server's names do. */
 const idOf = (name) => String(name).toLowerCase();
 
-const FIELD_TOOLTIP = 'Project — click or Ctrl+P to switch, add or remove projects';
+/** The field's accessible name. It has no tooltip: the folder and the project's
+ *  name say what it is, and a tooltip over the status bar only got in the way. */
+const FIELD_LABEL = 'Project — click or Ctrl+P to switch, add or remove projects';
 
 /** Read fresh on every open: projects.toml is edited by hand, and a switcher
  *  showing the list as it was at page load would hide the edit. */
@@ -85,8 +87,8 @@ export function installProjectPicker(bar, { eventBus } = {}) {
         field: {
             layout: 'inline',
             icon: 'folder',
-            tooltip: FIELD_TOOLTIP,
-            keyHint: '',               // a status-bar chip has no room for it; the tooltip says Ctrl+P
+            ariaLabel: FIELD_LABEL,
+            keyHint: '',               // a status-bar chip has no room for it; its accessible name says Ctrl+P
             className: 'bd-project-field',
         },
         chord: 'Ctrl+P',
@@ -136,19 +138,13 @@ export function installProjectPicker(bar, { eventBus } = {}) {
     });
     picker.setCurrent({ name: currentName() });
 
-    // The field's tooltips default to hanging below it; in the bottom bar that
-    // is off screen. update() rewrites the attribute, so set it again after each.
-    const above = () => picker.el.setAttribute('data-tooltip-placement', 'top');
-    above();
-
     return {
         el: picker.el,
         showAbsent(absent) {
             picker.field.update(absent
                 ? { name: 'n/a', muted: true,
-                    tooltip: 'The tracker is global — it belongs to no project. Click or Ctrl+P to switch project.' }
-                : { name: currentName(), muted: false, tooltip: FIELD_TOOLTIP });
-            above();
+                    ariaLabel: 'The tracker is global — it belongs to no project. Click or Ctrl+P to switch project.' }
+                : { name: currentName(), muted: false, ariaLabel: FIELD_LABEL });
         },
     };
 }

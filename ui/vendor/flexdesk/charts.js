@@ -1,6 +1,6 @@
 import {
   createTabs
-} from "./chunk-HYJYYEPK.js";
+} from "./chunk-W2A2Z7F2.js";
 import {
   ALL_CHART_TYPES,
   CHART_TYPES_2D,
@@ -34,6 +34,7 @@ import {
   hasPlot,
   hexToRgba,
   is3DChart,
+  longestChartLine,
   lttb,
   makeDefaultSeries,
   makeDefaultSubplot,
@@ -54,29 +55,32 @@ import {
   strideDownsampleShared,
   strideIndices,
   uid,
-  updateChart
-} from "./chunk-4X4SY3CP.js";
+  updateChart,
+  wrapChartLabel
+} from "./chunk-LNEZ7CTM.js";
 import {
-  AutocompleteField,
+  AutocompleteField
+} from "./chunk-7LVLQAO3.js";
+import {
   createRafResizeObserver
-} from "./chunk-QRBOIUU3.js";
-import "./chunk-VLOAI3HS.js";
+} from "./chunk-XZLKJH3O.js";
+import "./chunk-B4RS76EO.js";
 import {
   ColorField,
   ManagedWindow,
   ToggleField,
   attachInputOptions
-} from "./chunk-HL3IIHU3.js";
+} from "./chunk-BLZHOZTV.js";
 import {
   selectBox
-} from "./chunk-Q7BALEPX.js";
-import "./chunk-HNU6MM2B.js";
-import "./chunk-N7HC3ADV.js";
-import "./chunk-WVFGV5FT.js";
-import "./chunk-QXAOTGCC.js";
+} from "./chunk-6S5I7LMA.js";
+import "./chunk-WYO5X22C.js";
+import "./chunk-TQSVWMFE.js";
+import "./chunk-NCSSWY4A.js";
+import "./chunk-CIVRAT44.js";
 import "./chunk-JYWURG5T.js";
 
-// src/charts/data_series_plot_window.js
+// ../../../../../../../../repos/FlexDesk/src/charts/data_series_plot_window.js
 var defaultClassifyHeader = (header) => {
   const lower = String(header ?? "").trim().toLowerCase();
   return lower === "t" || lower === "time" || lower === "step" || lower === "period" ? "time" : "indicator";
@@ -705,7 +709,7 @@ function closeDataSeriesPlotWindow(seriesId) {
   }
 }
 
-// src/charts/plot_config_editor.js
+// ../../../../../../../../repos/FlexDesk/src/charts/plot_config_editor.js
 var CHART_TYPE_OPTIONS = Object.freeze([
   { group: "2D", options: CHART_TYPES_2D },
   { group: "3D", options: CHART_TYPES_3D }
@@ -1533,6 +1537,7 @@ export {
   hasPlot,
   hexToRgba,
   is3DChart,
+  longestChartLine,
   lttb,
   makeDefaultSeries,
   makeDefaultSubplot,
@@ -1555,6 +1560,7 @@ export {
   strideDownsampleShared,
   strideIndices,
   uid,
-  updateChart
+  updateChart,
+  wrapChartLabel
 };
 //# sourceMappingURL=charts.js.map

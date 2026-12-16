@@ -1,14 +1,17 @@
 import {
+  createRafResizeObserver
+} from "./chunk-XZLKJH3O.js";
+import {
   isRowActivation,
   isRowControl
-} from "./chunk-VLOAI3HS.js";
+} from "./chunk-B4RS76EO.js";
 import {
   focusMenuItem,
   moveMenuFocus,
   placeMenuInViewport
-} from "./chunk-QXAOTGCC.js";
+} from "./chunk-CIVRAT44.js";
 
-// src/ui/components/autocomplete_field.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/autocomplete_field.js
 var AutocompleteField = class {
   constructor({
     fieldId,
@@ -614,7 +617,7 @@ var AutocompleteField = class {
   }
 };
 
-// src/ui/components/cell_editor_host.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/cell_editor_host.js
 function createTextEditor({ value, initialText = null }) {
   const input = document.createElement("input");
   input.type = "text";
@@ -861,7 +864,7 @@ var CellEditorHost = class {
   }
 };
 
-// src/ui/components/cell_editors.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/cell_editors.js
 var EDITOR_MESSAGES = Object.freeze({
   number: "Not a number",
   datetime: "Not a date",
@@ -1218,7 +1221,7 @@ var CELL_EDITORS = Object.freeze({
   datetime: Object.freeze({ create: createDateTimeEditor, parse: parseDateTime })
 });
 
-// src/ui/components/cell_selection.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/cell_selection.js
 var CellSelection = class {
   constructor() {
     this.anchor = null;
@@ -1398,22 +1401,7 @@ var CellSelection = class {
   }
 };
 
-// src/ui/utils/raf_resize_observer.js
-function createRafResizeObserver(callback) {
-  let scheduled = false;
-  let latestEntries = [];
-  return new ResizeObserver((entries) => {
-    latestEntries = entries;
-    if (scheduled) return;
-    scheduled = true;
-    requestAnimationFrame(() => {
-      scheduled = false;
-      callback(latestEntries);
-    });
-  });
-}
-
-// src/ui/components/table_values.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/table_values.js
 var MONTHS = [
   "January",
   "February",
@@ -1753,7 +1741,7 @@ function matchDurationFilter(ms, filterText, shown) {
   return String(shown ?? "").toLowerCase().includes(text.toLowerCase());
 }
 
-// src/ui/components/table_filter_chips.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/table_filter_chips.js
 var isAll = (v) => v === "" || v == null;
 function createChipsFilter(ctx = {}, spec = {}) {
   const options = Array.isArray(spec.options) ? spec.options : [];
@@ -1861,7 +1849,7 @@ function createChipsFilter(ctx = {}, spec = {}) {
   };
 }
 
-// src/ui/components/staged_history.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/staged_history.js
 var ACTIONS = Object.freeze(["cell:stage"]);
 var DEFAULT_HISTORY_LIMIT = 100;
 var StagedHistory = class {
@@ -1995,7 +1983,7 @@ var StagedHistory = class {
   }
 };
 
-// src/ui/components/series.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/series.js
 var ISO_DATE2 = /^\d{4}-\d{2}-\d{2}$/;
 var TRAILING_NUMBER = /^(.*?)(\d+)(\D*)$/;
 var NUMERIC_TEXT = /^[-+]?(\d+\.?\d*|\.\d+)$/;
@@ -2105,7 +2093,7 @@ function nearlyEqual(a, b) {
   return Math.abs(a - b) < 1e-9;
 }
 
-// src/ui/components/tsv.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/tsv.js
 function tsvCell(value) {
   const text = value === null || value === void 0 ? "" : String(value);
   if (/[\t\n\r"]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
@@ -2152,7 +2140,7 @@ function fromTSV(text) {
   return rows;
 }
 
-// src/ui/components/inline_renamer.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/inline_renamer.js
 function assertLabel(label) {
   if (!label || typeof label.appendChild !== "function") {
     throw new Error("[InlineRenamer] options.label must be an HTMLElement");
@@ -2250,7 +2238,7 @@ function attachInlineRenamer(options = {}) {
   return { start, cancel, commit, destroy };
 }
 
-// src/ui/components/staged_edits.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/staged_edits.js
 var key = (rowIdx, colIdx) => `${rowIdx}:${colIdx}`;
 var FROZEN_SELECTORS = [
   "th.sortable",
@@ -2562,7 +2550,7 @@ var StagedEdits = class {
   }
 };
 
-// src/ui/components/fill_handle.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/fill_handle.js
 var key2 = (rowIdx, colIdx) => `${rowIdx}:${colIdx}`;
 var FillHandle = class {
   /** @param {import('./cell_grid.js').CellGrid} grid */
@@ -2858,7 +2846,7 @@ var FillHandle = class {
   }
 };
 
-// src/ui/components/cell_paste.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/cell_paste.js
 var key3 = (rowIdx, colIdx) => `${rowIdx}:${colIdx}`;
 var CellPaste = class {
   /** @param {import('./cell_grid.js').CellGrid} grid */
@@ -3062,7 +3050,7 @@ var CellPaste = class {
   }
 };
 
-// src/ui/components/cell_grid.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/cell_grid.js
 function isFilledValue(value) {
   if (value == null) return false;
   if (typeof value === "string") return value !== "";
@@ -3726,7 +3714,7 @@ var CellGrid = class {
   }
 };
 
-// src/ui/components/column_order.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/column_order.js
 function isColumnOrder(order, n) {
   if (!Array.isArray(order) || order.length !== n) return false;
   const seen = /* @__PURE__ */ new Set();
@@ -3834,7 +3822,7 @@ var ColumnReorder = class {
   }
 };
 
-// src/ui/components/header_actions.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/header_actions.js
 function callOption(config, name, ...args) {
   const fn = config?.[name];
   if (typeof fn !== "function") return void 0;
@@ -3872,7 +3860,7 @@ function headerActionButton(className, { icon, label, title, disabled } = {}, on
   return b;
 }
 
-// src/ui/components/column_groups.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/column_groups.js
 function normalizeSpans(spec, n, { requireKey = false, defaultLabel = () => "" } = {}) {
   const taken = /* @__PURE__ */ new Set();
   const out = [];
@@ -4125,7 +4113,7 @@ var ColumnGroups = class {
   }
 };
 
-// src/ui/components/crosstab.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/crosstab.js
 var DEFAULT_EMPTY_LABEL = "(none)";
 function unzoom(el) {
   return 1 / (el?.currentCSSZoom || 1);
@@ -4351,7 +4339,7 @@ var Crosstab = class {
   }
 };
 
-// src/ui/components/table_structure.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/table_structure.js
 var STRUCTURE_OPTIONS = ["columnActions", "onColumnRename", "onColumnDelete", "onRowAdd", "onRowDelete"];
 var TableStructure = class {
   /** @param {import('./data_table.js').DataTable} table */
@@ -4502,7 +4490,7 @@ var TableStructure = class {
   }
 };
 
-// src/ui/components/data_table.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/data_table.js
 var DEFAULT_PAGE_SIZE = 100;
 var DIFF_STATUSES = /* @__PURE__ */ new Set(["added", "removed", "changed", "same", "gap"]);
 var PAGING_HARD_LIMIT = 1e5;
@@ -10719,7 +10707,6 @@ export {
   createChoiceEditor,
   CELL_EDITORS,
   CellSelection,
-  createRafResizeObserver,
   ISO_DATE,
   ISO_DATETIME,
   parseDateValue,
@@ -10744,4 +10731,4 @@ export {
   resolvePaging,
   DataTable
 };
-//# sourceMappingURL=chunk-QRBOIUU3.js.map
+//# sourceMappingURL=chunk-7LVLQAO3.js.map

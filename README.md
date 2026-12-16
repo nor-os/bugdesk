@@ -381,7 +381,7 @@ never adds anyone. The roster update never blocks or fails the record's own
 save.
 
 Edit the list directly (add, rename, change an agent name, remove) from
-**Settings › Team**, the hamburger menu's **BugDesk › Team…**, or the
+**Settings › Team** (the hamburger menu's **Team**), or the
 change-your-name dialog. A project whose `projects.toml` entry names a `config` folder reads
 `<config>/project.json` and nothing else. `GET /api/project` reports the
 resolved `path`, which is the quickest way to see which file the running UI has

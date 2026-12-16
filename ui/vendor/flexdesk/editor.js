@@ -3,13 +3,13 @@ import {
   NotebookTabBar,
   getTabDragMime,
   setTabDragMime
-} from "./chunk-LLBJ2SJH.js";
-import "./chunk-N7HC3ADV.js";
-import "./chunk-WVFGV5FT.js";
-import "./chunk-QXAOTGCC.js";
+} from "./chunk-UGFXZ7GO.js";
+import "./chunk-TQSVWMFE.js";
+import "./chunk-NCSSWY4A.js";
+import "./chunk-CIVRAT44.js";
 import "./chunk-JYWURG5T.js";
 
-// src/editor/editor_pane.js
+// ../../../../../../../../repos/FlexDesk/src/editor/editor_pane.js
 var EditorPane = class {
   /** @type {string} */
   #id;
@@ -228,7 +228,7 @@ var EditorPane = class {
   }
 };
 
-// src/editor/monaco_loader.js
+// ../../../../../../../../repos/FlexDesk/src/editor/monaco_loader.js
 var _resolveMonaco;
 var _attempt = null;
 var monacoReady = new Promise((resolve) => {
@@ -324,7 +324,7 @@ function initMonaco(basePath) {
   return attempt;
 }
 
-// src/editor/monaco_editor_factory.js
+// ../../../../../../../../repos/FlexDesk/src/editor/monaco_editor_factory.js
 var _defaultLanguage = "plaintext";
 function setDefaultLanguage(id) {
   if (typeof id === "string" && id) _defaultLanguage = id;
@@ -737,7 +737,7 @@ function getEditorFactory() {
   return _factoryPromise;
 }
 
-// src/editor/notebook_search.js
+// ../../../../../../../../repos/FlexDesk/src/editor/notebook_search.js
 var NotebookSearchBar = class {
   /** @type {HTMLElement} parent container (.notebook-editor-container) */
   #parent = null;
@@ -1124,7 +1124,7 @@ var NotebookSearchBar = class {
   }
 };
 
-// src/editor/notebook_undo_manager.js
+// ../../../../../../../../repos/FlexDesk/src/editor/notebook_undo_manager.js
 var NotebookUndoManager = class {
   /** @type {Array<{ description: string, undo: Function, redo: Function }>} */
   #undoStack = [];
@@ -1211,7 +1211,7 @@ var NotebookUndoManager = class {
   }
 };
 
-// src/editor/split_pane_container.js
+// ../../../../../../../../repos/FlexDesk/src/editor/split_pane_container.js
 var SplitPaneContainer = class {
   /** @type {HTMLElement} */
   #container = null;

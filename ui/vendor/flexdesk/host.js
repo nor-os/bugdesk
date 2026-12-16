@@ -1,6 +1,6 @@
 import "./chunk-JYWURG5T.js";
 
-// src/host/host.js
+// ../../../../../../../../repos/FlexDesk/src/host/host.js
 var HOST_CONTRACT = Object.freeze({
   window: Object.freeze({
     required: Object.freeze([
@@ -53,7 +53,7 @@ function createHost(caps = {}) {
 }
 var NULL_HOST = createHost({});
 
-// src/host/pywebview_host.js
+// ../../../../../../../../repos/FlexDesk/src/host/pywebview_host.js
 var FRAMELESS_BACKENDS = /* @__PURE__ */ new Set(["edgechromium", "mshtml"]);
 function usesCustomWindowChrome() {
   try {
@@ -144,7 +144,7 @@ function createPywebviewHost({ bridgeRef = null, resolvePath = (k) => `${k}.json
   });
 }
 
-// src/host/photino_host.js
+// ../../../../../../../../repos/FlexDesk/src/host/photino_host.js
 function isPhotinoWindow(ext = typeof window !== "undefined" ? window.external : void 0) {
   return !!ext && typeof ext.sendMessage === "function" && typeof ext.receiveMessage === "function";
 }
@@ -319,7 +319,7 @@ function createPhotinoHost(opts = {}) {
   return createHost(caps);
 }
 
-// src/host/external_links.js
+// ../../../../../../../../repos/FlexDesk/src/host/external_links.js
 var SCHEMES = /* @__PURE__ */ new Set(["http:", "https:", "mailto:"]);
 function outbound(href, base) {
   let url;
@@ -388,7 +388,7 @@ function routeExternalLinks({ host, root, win } = {}) {
   };
 }
 
-// src/host/file_picker.js
+// ../../../../../../../../repos/FlexDesk/src/host/file_picker.js
 var ENCODINGS = /* @__PURE__ */ new Set(["text", "base64"]);
 function acceptList(accept) {
   const parts = Array.isArray(accept) ? accept : accept ? String(accept).split(",") : [];

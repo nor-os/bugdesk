@@ -1,17 +1,18 @@
 import {
   openPopover
-} from "./chunk-DNJ3N4T4.js";
+} from "./chunk-RVZMAKK5.js";
 import {
   DataTable
-} from "./chunk-QRBOIUU3.js";
-import "./chunk-VLOAI3HS.js";
+} from "./chunk-7LVLQAO3.js";
+import "./chunk-XZLKJH3O.js";
+import "./chunk-B4RS76EO.js";
 import {
   choiceList,
   selectBox,
   shownValue,
   toggleChips
-} from "./chunk-Q7BALEPX.js";
-import "./chunk-QXAOTGCC.js";
+} from "./chunk-6S5I7LMA.js";
+import "./chunk-CIVRAT44.js";
 import {
   CONNECTOR_STRINGS,
   CanvasAdapter,
@@ -24,12 +25,12 @@ import {
   layeredLayout,
   returnEdge,
   routeEdge
-} from "./chunk-GOQLR5WR.js";
+} from "./chunk-PPY32ZGG.js";
 import {
   __export
 } from "./chunk-JYWURG5T.js";
 
-// src/flow/kit/strings.js
+// ../../../../../../../../repos/FlexDesk/src/flow/kit/strings.js
 var plural = (n, one, many) => n === 1 ? one : many.replace("{n}", String(n));
 var FLOW_STRINGS = Object.freeze({
   // ── the words every editor shares ──────────────────────────────────
@@ -64,6 +65,7 @@ var FLOW_STRINGS = Object.freeze({
   add: "Add",
   remove: "Remove",
   removeNamed: (what) => `Remove ${what}`,
+  recordNumber: (n) => `Item ${n}`,
   addAssignment: "Add assignment",
   name: "Name",
   value: "Value",
@@ -74,6 +76,22 @@ var FLOW_STRINGS = Object.freeze({
   columnNames: "Column name, then Enter",
   noColumnsChosen: "None chosen",
   fieldFinding: "Fix this before publishing",
+  // ── the secret widget (0.20.0) ─────────────────────────────────────
+  secretChecking: "Checking\u2026",
+  secretStored: "Stored",
+  secretNotStored: "Not stored",
+  secretUnknown: "Not known",
+  secretSet: "Set",
+  secretReplace: "Replace",
+  secretClear: "Clear",
+  secretSave: "Save",
+  secretCancel: "Cancel",
+  secretPlaceholder: "Type it, then Enter",
+  secretRefused: "It could not be saved.",
+  secretStatusFailed: (why) => `Whether one is stored is not known: ${why}`,
+  secretNoKeeper: "This setting is a secret, and this editor has nowhere to keep one. Nothing is written into the settings.",
+  secretInSettings: "A value is written into the settings themselves, where a secret does not belong.",
+  secretRemoveFromSettings: "Remove from the settings",
   // ── reference chips and Insert a value ─────────────────────────────
   insertValue: "Insert a value",
   insertValueGlyph: "{ }",
@@ -108,7 +126,7 @@ function say(strings, key, ...args) {
   return s === void 0 || s === null ? String(key) : String(s);
 }
 
-// src/flow/kit/dom.js
+// ../../../../../../../../repos/FlexDesk/src/flow/kit/dom.js
 var TONES = Object.freeze(["violet", "teal", "amber", "grey", "blue", "indigo"]);
 function el(tag, className, text) {
   const n = document.createElement(tag);
@@ -188,7 +206,7 @@ function nextOption(listbox, current, step) {
   return options[Math.max(0, Math.min(options.length - 1, at + step))];
 }
 
-// src/flow/kit/settings_schema.js
+// ../../../../../../../../repos/FlexDesk/src/flow/kit/settings_schema.js
 var SETTINGS_SCHEMA_ANNOTATIONS = Object.freeze(["title", "description", "default", "examples"]);
 var SETTINGS_SCHEMA_KEYWORDS = Object.freeze([
   "type",
@@ -323,7 +341,7 @@ function enumLabel(spec, v) {
   return isPlainObject(words3) && words3[v] !== void 0 ? String(words3[v]) : String(v);
 }
 
-// src/flow/kit/catalogue.js
+// ../../../../../../../../repos/FlexDesk/src/flow/kit/catalogue.js
 var isPlainObject2 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 function defaultIdBase(type) {
   return String(type?.type_id ?? type ?? "step");
@@ -501,7 +519,7 @@ function createStepCatalogue(types, { categories = [], idBase = defaultIdBase } 
   });
 }
 
-// src/flow/kit/references.js
+// ../../../../../../../../repos/FlexDesk/src/flow/kit/references.js
 var TEMPLATE_PATTERN = /\$\{([A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+|\[\d+\]|\["[^"\\]*"\])*)\}/g;
 var FORMULA_PATTERN = /\[([^[\]\n]+)\]/g;
 var PARAMETER_PATTERN = /\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}/g;
@@ -667,7 +685,7 @@ function resolveSyntaxes(names, references) {
   return [].concat(names ?? []).map((n) => map.get(n)).filter(Boolean);
 }
 
-// src/flow/kit/chip_input.js
+// ../../../../../../../../repos/FlexDesk/src/flow/kit/chip_input.js
 var MERGE_MS = 1e3;
 var TAIL = "data-twm-tail";
 function createChipInput({
@@ -1058,7 +1076,7 @@ function createChipInput({
   };
 }
 
-// src/flow/kit/widgets.js
+// ../../../../../../../../repos/FlexDesk/src/flow/kit/widgets.js
 function typedValue(text, stored) {
   if (text === shownValue(stored) && stored !== void 0) return stored;
   if (stored === void 0 || typeof stored === "string") return text;
@@ -1502,6 +1520,166 @@ function upstreamColumnsWidget(spec, value, ctx) {
     }).el
   };
 }
+function keeperAnswer(answer) {
+  if (answer === void 0 || answer === null || answer === true) return { ok: true, error: "" };
+  if (answer === false) return { ok: false, error: "" };
+  if (typeof answer === "object" && answer.ok === false) return { ok: false, error: String(answer.error ?? "") };
+  return { ok: true, error: "" };
+}
+function secretWidget(spec, value, ctx) {
+  const S = ctx.strings;
+  const keeper = ctx.secrets;
+  if (!keeper || typeof keeper.status !== "function" || typeof keeper.store !== "function" || typeof keeper.clear !== "function") {
+    return { el: el("p", "twm-flow-field__refusal", say(S, "secretNoKeeper")) };
+  }
+  const q = Object.freeze({ stepId: ctx.step?.id ?? null, step: ctx.step ?? null, key: ctx.key, path: ctx.path });
+  const root = el("div", "twm-flow-secret");
+  root.setAttribute("role", "group");
+  if (ctx.label) root.setAttribute("aria-label", ctx.label);
+  const line = el("div", "twm-flow-secret__line");
+  const status = el("span", "twm-flow-secret__status");
+  const actions = el("div", "twm-flow-secret__actions");
+  const editor = el("div", "twm-flow-secret__editor");
+  const box = textBox("", { type: "password", label: ctx.label, placeholder: spec["x-ui-placeholder"] ?? say(S, "secretPlaceholder") });
+  box.autocomplete = "new-password";
+  box.spellcheck = false;
+  const message = el("p", "twm-flow-secret__message");
+  message.setAttribute("role", "status");
+  message.hidden = true;
+  line.append(status, actions);
+  root.append(line, editor, message);
+  let state = "checking";
+  let editing = false;
+  let busy = false;
+  let destroyed = false;
+  let inSettings = value !== void 0 && value !== null && value !== "";
+  const tell = (text) => {
+    message.textContent = text || "";
+    message.hidden = !text;
+  };
+  const act = (label, onClick, opts = {}) => {
+    const b = button({ label, onClick, className: "twm-flow-secret__action", primary: Boolean(opts.primary) });
+    b.dataset.action = opts.id ?? "";
+    b.disabled = Boolean(ctx.readOnly || busy || opts.disabled);
+    return b;
+  };
+  async function run(work, after) {
+    busy = true;
+    paint();
+    let answer;
+    try {
+      answer = keeperAnswer(await work());
+    } catch (err) {
+      answer = { ok: false, error: String(err?.message || err) };
+    }
+    if (destroyed) return;
+    busy = false;
+    if (answer.ok) {
+      tell("");
+      after();
+    } else tell(answer.error || say(S, "secretRefused"));
+    paint();
+    if (editing) box.focus({ preventScroll: true });
+  }
+  function save() {
+    const text = box.value;
+    if (!text || busy || ctx.readOnly) return;
+    run(() => keeper.store(q, text), () => {
+      state = "stored";
+      editing = false;
+      box.value = "";
+    });
+  }
+  function cancel() {
+    if (busy) return;
+    editing = false;
+    box.value = "";
+    tell("");
+    paint();
+  }
+  const saveButton = act(say(S, "secretSave"), save, { id: "save", primary: true });
+  const cancelButton = act(say(S, "secretCancel"), cancel, { id: "cancel" });
+  editor.append(box, saveButton, cancelButton);
+  function paint() {
+    status.textContent = say(S, {
+      checking: "secretChecking",
+      stored: "secretStored",
+      empty: "secretNotStored",
+      unknown: "secretUnknown"
+    }[state]);
+    status.classList.toggle("twm-flow-secret__status--stored", state === "stored");
+    editor.hidden = !editing;
+    box.readOnly = Boolean(ctx.readOnly || busy);
+    saveButton.disabled = cancelButton.disabled = Boolean(ctx.readOnly || busy);
+    actions.replaceChildren();
+    if (!editing) {
+      actions.appendChild(act(say(S, state === "stored" ? "secretReplace" : "secretSet"), () => {
+        editing = true;
+        tell("");
+        paint();
+        box.focus({ preventScroll: true });
+      }, { id: "set", disabled: state === "checking" }));
+      if (state === "stored" || state === "unknown") {
+        actions.appendChild(act(
+          say(S, "secretClear"),
+          () => run(() => keeper.clear(q), () => {
+            state = "empty";
+          }),
+          { id: "clear" }
+        ));
+      }
+    }
+    if (inSettings) {
+      const note = el("p", "twm-flow-field__refusal twm-flow-secret__in-settings", say(S, "secretInSettings"));
+      note.appendChild(act(say(S, "secretRemoveFromSettings"), () => {
+        inSettings = false;
+        ctx.set(void 0);
+        paint();
+      }, { id: "remove-from-settings" }));
+      actions.appendChild(note);
+    }
+  }
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      save();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      cancel();
+    }
+  });
+  paint();
+  Promise.resolve().then(() => keeper.status(q)).then(
+    (known) => {
+      if (!destroyed) {
+        state = known ? "stored" : "empty";
+        paint();
+      }
+    },
+    (err) => {
+      if (!destroyed) {
+        state = "unknown";
+        tell(say(S, "secretStatusFailed", String(err?.message || err)));
+        paint();
+      }
+    }
+  );
+  return {
+    el: root,
+    focus: () => {
+      const target = editing ? box : actions.querySelector("button:not(:disabled)");
+      if (!target) return false;
+      target.focus({ preventScroll: true });
+      return true;
+    },
+    destroy: () => {
+      destroyed = true;
+      box.value = "";
+    }
+  };
+}
 var GENERIC_WIDGETS = Object.freeze({
   template: templateWidget,
   expression: expressionWidget,
@@ -1512,7 +1690,8 @@ var GENERIC_WIDGETS = Object.freeze({
   "enum-chips": enumChipsWidget,
   "choice-cards": choiceCardsWidget,
   "upstream-column": upstreamColumnWidget,
-  "upstream-columns": upstreamColumnsWidget
+  "upstream-columns": upstreamColumnsWidget,
+  secret: secretWidget
 });
 var DEFAULT_WIDGET_REFERENCES = Object.freeze({
   template: ["template"],
@@ -1603,6 +1782,74 @@ function foldSummary(spec, value, S) {
   }
   return parts.length ? parts.join(" \xB7 ") : say(S, "foldDefaults");
 }
+var isRecord = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+var isRecordList = (spec) => primaryType(spec) === "array" && isRecord(spec.items) && primaryType(spec.items) === "object" && isRecord(spec.items.properties);
+function recordListControl(spec, value, ctx, key, path, children) {
+  const S = ctx.strings;
+  const fields = fieldsFromSchema(spec.items);
+  const watched = whenKeys(fields);
+  const list = (Array.isArray(value) ? value : []).map((r) => isRecord(r) ? { ...r } : r);
+  const root = el("div", "twm-flow-field__records");
+  root.setAttribute("role", "group");
+  const emit = (opts) => ctx.set(key, list.length ? list.map((r) => isRecord(r) ? { ...r } : r) : void 0, opts);
+  const paint = () => {
+    children.splice(0).forEach((c) => c.destroy());
+    root.replaceChildren();
+    list.forEach((record, idx) => {
+      const card = el("div", "twm-flow-field__record");
+      card.setAttribute("role", "group");
+      card.setAttribute("aria-label", say(S, "recordNumber", idx + 1));
+      const body = el("div", "twm-flow-field__record-fields");
+      if (!isRecord(record)) {
+        body.appendChild(el("p", "twm-flow-field__refusal", say(S, "noControl")));
+      } else {
+        for (const f of visibleFields(fields, record)) {
+          const child = renderField(f, record[f.key], {
+            ...ctx,
+            path: `${path}.${idx}`,
+            set: (k, v, opts) => {
+              if (v === void 0) delete record[k];
+              else record[k] = v;
+              emit({ ...opts, reshape: opts?.reshape || watched.has(k) });
+            }
+          });
+          children.push(child);
+          body.appendChild(child.el);
+        }
+      }
+      card.appendChild(body);
+      if (!ctx.readOnly) {
+        card.appendChild(button({
+          label: say(S, "removeNamed", say(S, "recordNumber", idx + 1).toLowerCase()),
+          icon: "close",
+          iconOnly: true,
+          className: "twm-flow-field__remove",
+          onClick: () => {
+            list.splice(idx, 1);
+            emit();
+            paint();
+          }
+        }));
+      }
+      root.appendChild(card);
+    });
+    if (!ctx.readOnly) {
+      root.appendChild(button({
+        label: spec["x-ui-add-label"] ?? say(S, "add"),
+        icon: "add",
+        className: "twm-flow-field__add",
+        onClick: () => {
+          list.push({});
+          emit();
+          paint();
+          focusable(root.querySelector(".twm-flow-field__record:last-of-type"))?.focus({ preventScroll: true });
+        }
+      }));
+    }
+  };
+  paint();
+  return { el: root, destroy: () => children.splice(0).forEach((c) => c.destroy()) };
+}
 var focusable = (root) => root?.querySelector?.('select, input, textarea, button, [contenteditable="true"]') || null;
 function renderField({ key, spec = {}, required = false }, value, ctx) {
   const S = ctx.strings || createStrings();
@@ -1641,6 +1888,7 @@ function renderField({ key, spec = {}, required = false }, value, ctx) {
     referenceMap: ctx.referenceMap,
     openValuePicker: ctx.openValuePicker ? ({ anchor, insert }) => ctx.openValuePicker({ anchor, insert, path, key }) : null,
     columns: ctx.columns || (() => null),
+    secrets: ctx.secrets ?? null,
     services: ctx.services,
     strings: S,
     describeContext: { ...ctx.describeContext || {}, field: path },
@@ -1688,6 +1936,9 @@ function renderField({ key, spec = {}, required = false }, value, ctx) {
       group.appendChild(child.el);
     }
     control = { el: group };
+    root.classList.add("twm-flow-field--group");
+  } else if (isRecordList(spec)) {
+    control = recordListControl(spec, value, { ...ctx, strings: S }, key, path, children);
     root.classList.add("twm-flow-field--group");
   } else {
     control = plainControl(spec, value, sub) || { el: el("p", "twm-flow-field__refusal", say(S, "noControl")) };
@@ -1769,7 +2020,7 @@ function renderField({ key, spec = {}, required = false }, value, ctx) {
   };
 }
 
-// src/flow/kit/findings.js
+// ../../../../../../../../repos/FlexDesk/src/flow/kit/findings.js
 function findingsList(input) {
   if (Array.isArray(input)) return input.filter((f) => f && typeof f === "object");
   if (input && typeof input === "object") {
@@ -1860,7 +2111,7 @@ function createFindingsStrip({ onGoTo = null, nameOf: nameOf2 = null, strings = 
   };
 }
 
-// src/flow/kit/value_picker.js
+// ../../../../../../../../repos/FlexDesk/src/flow/kit/value_picker.js
 var words = (s) => String(s ?? "").toLowerCase();
 function openValuePicker({
   anchor,
@@ -2074,7 +2325,7 @@ function openValuePicker({
   return done;
 }
 
-// src/flow/kit/keys.js
+// ../../../../../../../../repos/FlexDesk/src/flow/kit/keys.js
 var TEXT_INPUTS = /* @__PURE__ */ new Set(["", "text", "search", "url", "tel", "email", "password", "number"]);
 var EDITABLE = '[contenteditable]:not([contenteditable="false"])';
 function ownsUndo(target) {
@@ -2183,7 +2434,7 @@ function bindFlowKeys(root, handlers = {}) {
   return () => root.removeEventListener("keydown", onKey);
 }
 
-// src/flow/kit/settings_panel.js
+// ../../../../../../../../repos/FlexDesk/src/flow/kit/settings_panel.js
 var TITLE = "data-twm-flow-title";
 function createSettingsPanel({
   widgets,
@@ -2197,11 +2448,17 @@ function createSettingsPanel({
   values = null,
   valuesNote = null,
   columns = null,
-  host = null
+  secrets = null,
+  host = null,
+  variant = "card"
 } = {}) {
   if (!widgets?.get) throw new Error("createSettingsPanel needs a widget registry (createWidgetRegistry()).");
+  if (variant !== "card" && variant !== "sheet") {
+    throw new Error(`createSettingsPanel's variant is 'card' or 'sheet', not ${JSON.stringify(variant)}.`);
+  }
+  const sheet = variant === "sheet";
   const S = createStrings(strings);
-  const root = el("section", "twm-flow-panel");
+  const root = el("section", sheet ? "twm-flow-panel twm-flow-panel--sheet" : "twm-flow-panel");
   root.setAttribute("role", "region");
   root.setAttribute("aria-label", say(S, "settings"));
   if (host) host.appendChild(root);
@@ -2246,6 +2503,7 @@ function createSettingsPanel({
       path: "",
       openValuePicker: pickerFor(),
       columns: columns ? () => columns(spec?.step ?? null) : () => null,
+      secrets,
       describeContext: { step: spec?.step ?? null, type: spec?.type ?? null, services },
       set: setValue
     };
@@ -2316,15 +2574,22 @@ function createSettingsPanel({
     root.replaceChildren();
     if (!spec) return;
     if (isReadOnly() && readOnlyReason()) root.appendChild(el("p", "twm-flow-panel__readonly", readOnlyReason()));
-    root.appendChild(paintHeader());
-    if (spec.description) root.appendChild(el("p", "twm-flow-panel__description", spec.description));
-    if (spec.idLine) root.appendChild(el("div", "twm-flow-panel__id", spec.idLine));
+    const margin = sheet ? el("div", "twm-flow-panel__margin") : root;
+    const body = sheet ? el("div", "twm-flow-panel__body") : root;
+    if (sheet) {
+      const grid = el("div", "twm-flow-panel__sheet");
+      grid.append(margin, body);
+      root.appendChild(grid);
+    }
+    margin.appendChild(paintHeader());
+    if (spec.description) margin.appendChild(el("p", "twm-flow-panel__description", spec.description));
+    if (spec.idLine) body.appendChild(el("div", "twm-flow-panel__id", spec.idLine));
     findingsBox = el("ul", "twm-flow-panel__findings");
     findingsBox.hidden = true;
-    root.appendChild(findingsBox);
+    body.appendChild(findingsBox);
     slotBefore = el("div", "twm-flow-panel__slot");
     slotBefore.dataset.slot = "before";
-    root.appendChild(slotBefore);
+    body.appendChild(slotBefore);
     const list = el("div", "twm-flow-panel__fields");
     allFields = Array.isArray(spec.fields) ? spec.fields : fieldsFromSchema(spec.type?.config_schema);
     const drawn = visibleFields(allFields, current);
@@ -2361,10 +2626,10 @@ function createSettingsPanel({
       const anchor = placed(e);
       if (anchor === null || !keys.has(anchor)) drawExtra(e);
     }
-    root.appendChild(list);
+    body.appendChild(list);
     slotAfter = el("div", "twm-flow-panel__slot");
     slotAfter.dataset.slot = "after";
-    root.appendChild(slotAfter);
+    body.appendChild(slotAfter);
     paintSlots();
     applyFindings();
   }
@@ -2513,7 +2778,7 @@ function createSettingsPanel({
   };
 }
 
-// src/flow/kit/step_picker.js
+// ../../../../../../../../repos/FlexDesk/src/flow/kit/step_picker.js
 var words2 = (s) => String(s ?? "").toLowerCase();
 function openStepPicker({
   anchor,
@@ -2685,7 +2950,7 @@ function openStepPicker({
   return done;
 }
 
-// src/flow/kit/always_before.js
+// ../../../../../../../../repos/FlexDesk/src/flow/kit/always_before.js
 var DEFAULT_LOOP_PORTS = Object.freeze({ entry: "in", next: "next", body: "body", done: "done" });
 var defaultWaitsForAll = (node) => (node?.config?.join ?? "all") !== "any";
 function isFlowPort(catalogue, typeId, name, direction) {
@@ -2906,7 +3171,7 @@ function enclosingArms(graph, catalogue, stepId, {
   return out.sort((a, b) => b.depth - a.depth).map(({ head, port }) => ({ head, port }));
 }
 
-// src/flow/kit/history.js
+// ../../../../../../../../repos/FlexDesk/src/flow/kit/history.js
 var FlowHistory = class {
   /**
    * @param {object} options
@@ -3037,7 +3302,7 @@ var FlowHistory = class {
   }
 };
 
-// src/flow/kit/logic_graph.js
+// ../../../../../../../../repos/FlexDesk/src/flow/kit/logic_graph.js
 var ID_OK = /^[A-Za-z0-9_-]{1,64}$/;
 var LOGIC_GRAPH_STRINGS = Object.freeze({
   connectSelf: "A step cannot connect to itself.",
@@ -3250,7 +3515,7 @@ function inputNamesOf(graph, syntax, scope) {
   return [...names];
 }
 
-// src/flow/canvas_editor/strings.js
+// ../../../../../../../../repos/FlexDesk/src/flow/canvas_editor/strings.js
 var counted = (steps, notes) => [[steps, "step"], [notes, "note"]].filter(([n]) => n > 0).map(([n, w]) => `${n} ${w}${n === 1 ? "" : "s"}`).join(" and ");
 var CANVAS_STRINGS = Object.freeze({
   palette: "Steps",
@@ -3354,7 +3619,7 @@ var CANVAS_STRINGS = Object.freeze({
   routingFallback: (n) => `More than ${n} steps: the lines are drawn as plain curves, not routed round the steps.`
 });
 
-// src/flow/canvas_editor/connections.js
+// ../../../../../../../../repos/FlexDesk/src/flow/canvas_editor/connections.js
 var portId = (direction, name) => `${direction}:${name}`;
 var typeList = (v) => Array.isArray(v) && v.length ? v.map(String) : null;
 function connectionRules({ catalogue, policy = null, dataPorts = false, strings }) {
@@ -3412,7 +3677,7 @@ function connectionRules({ catalogue, policy = null, dataPorts = false, strings 
   };
 }
 
-// src/flow/canvas_editor/layout.js
+// ../../../../../../../../repos/FlexDesk/src/flow/canvas_editor/layout.js
 var CANVAS_NODE = Object.freeze({ width: 208, header: 34, row: 22 });
 var FOOT = 12;
 var inputsOf = (catalogue, node) => catalogue?.inputs ? catalogue.inputs(node?.type) : [];
@@ -3556,7 +3821,7 @@ function pathMidpoint(d) {
   };
 }
 
-// src/flow/canvas_editor/editor.js
+// ../../../../../../../../repos/FlexDesk/src/flow/canvas_editor/editor.js
 var CANVAS_ACTIONS = Object.freeze([
   "flow:node:add",
   "flow:node:remove",
@@ -3649,6 +3914,7 @@ function createCanvasEditor(host, options = {}) {
     references = DEFAULT_REFERENCES,
     values = null,
     valuesNote = null,
+    secrets = null,
     summarise = null,
     summariseReads = null,
     flowSettings = null,
@@ -5723,6 +5989,7 @@ function createCanvasEditor(host, options = {}) {
       parameters: null
     }) : null,
     valuesNote,
+    secrets,
     host: aside
   });
   aside.appendChild(connectionBox);
@@ -6565,7 +6832,7 @@ function viewportOf(v) {
   return { scale, tx, ty };
 }
 
-// src/flow/outline/strings.js
+// ../../../../../../../../repos/FlexDesk/src/flow/outline/strings.js
 var plural2 = (n, one, many) => n === 1 ? one : many.replace("{n}", String(n));
 var OUTLINE_STRINGS = Object.freeze({
   // ── why a flow cannot be drawn as an outline (36 §6.3) ──────────────
@@ -6682,7 +6949,7 @@ var OUTLINE_STRINGS = Object.freeze({
   })[state] ?? String(state ?? "")
 });
 
-// src/flow/outline/mapping.js
+// ../../../../../../../../repos/FlexDesk/src/flow/outline/mapping.js
 var isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 var DEFAULTS = Object.freeze({
   start: { role: "start", label: null },
@@ -6907,7 +7174,7 @@ function displayName(node, catalogue) {
   return node.label || catalogue?.get?.(node.type)?.label || node.id;
 }
 
-// src/flow/outline/recognise.js
+// ../../../../../../../../repos/FlexDesk/src/flow/outline/recognise.js
 var Refusal = class extends Error {
   constructor(code, message, nodeId) {
     super(message);
@@ -7540,7 +7807,7 @@ function describeOutline(tree) {
   return lines;
 }
 
-// src/flow/outline/operations.js
+// ../../../../../../../../repos/FlexDesk/src/flow/outline/operations.js
 var portOf2 = (c, side) => String((side === "source" ? c.sourcePort : c.targetPort) || (side === "source" ? "out" : "in"));
 var sameRef = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 var clone = (v) => structuredClone(v);
@@ -8164,7 +8431,7 @@ function createOutlineOperations({ catalogue, blocks = {}, strings = null, refer
   return ops;
 }
 
-// src/flow/outline/menu.js
+// ../../../../../../../../repos/FlexDesk/src/flow/outline/menu.js
 function openStepMenu({ anchor, label, items, strings = null, onClose = null }) {
   const S = createStrings(OUTLINE_STRINGS, strings);
   const root = el("div", "twm-flow-outline__menu-list");
@@ -8320,7 +8587,7 @@ function openStepMenu({ anchor, label, items, strings = null, onClose = null }) 
   return { el: handle.el ? root : null, close: () => handle.close("closed"), toggled: handle.toggled };
 }
 
-// src/flow/outline/editor.js
+// ../../../../../../../../repos/FlexDesk/src/flow/outline/editor.js
 var OUTLINE_ACTIONS = Object.freeze([
   "flow:step:add",
   "flow:step:remove",
@@ -8346,6 +8613,7 @@ function createOutlineEditor(host, options = {}) {
     blocks = {},
     values = null,
     valuesNote = null,
+    secrets = null,
     summarise = null,
     summariseReads = null,
     flowSettings = null,
@@ -8500,7 +8768,8 @@ function createOutlineEditor(host, options = {}) {
     onRename: (stepId, label) => onRename(stepId, label),
     onFocusLost: () => focusSelected(),
     values: values ? (q) => valuesFor(q) : null,
-    columns: null
+    columns: null,
+    secrets
   });
   function valuesFor({ stepId, field, key }) {
     const g = structuredClone(graph);
@@ -9869,7 +10138,7 @@ function createOutlineEditor(host, options = {}) {
   return api;
 }
 
-// src/flow/lanes/layout.js
+// ../../../../../../../../repos/FlexDesk/src/flow/lanes/layout.js
 var LANE_GEOMETRY = Object.freeze({
   /** The lane editor. `x = left + column·(width + gap)`, `laneTop = lane·(height + 2·lanePad + laneGap)`. */
   regular: Object.freeze({
@@ -10318,7 +10587,7 @@ function placeLanes(layout, geometry = "regular") {
   return { geometry: g, width, height, bands, cards, wires };
 }
 
-// src/flow/lanes/pipeline.js
+// ../../../../../../../../repos/FlexDesk/src/flow/lanes/pipeline.js
 var pipeline_exports = {};
 __export(pipeline_exports, {
   LANE_ACTIONS: () => LANE_ACTIONS,
@@ -10618,7 +10887,7 @@ function removeParameter(pipeline, name) {
   return true;
 }
 
-// src/flow/lanes/preview.js
+// ../../../../../../../../repos/FlexDesk/src/flow/lanes/preview.js
 function createPreviewRunner({
   preview = null,
   describe = null,
@@ -10726,7 +10995,7 @@ function createPreviewRunner({
   };
 }
 
-// src/flow/lanes/strings.js
+// ../../../../../../../../repos/FlexDesk/src/flow/lanes/strings.js
 var count = (n) => Number.isFinite(Number(n)) ? Number(n).toLocaleString("en-US") : String(n);
 var plural3 = (n, one, many) => Number(n) === 1 ? one : many.replace("{n}", count(n));
 var LANE_STRINGS = Object.freeze({
@@ -10813,7 +11082,7 @@ var LANE_STRINGS = Object.freeze({
   pending: "\u2026"
 });
 
-// src/flow/lanes/editor.js
+// ../../../../../../../../repos/FlexDesk/src/flow/lanes/editor.js
 var SVG2 = "http://www.w3.org/2000/svg";
 var ROLES = ["source", "transform", "operation", "sink"];
 var LINE_TONES = ["ok", "warning", "error", "muted", "info"];
@@ -11053,6 +11322,7 @@ function createLaneEditor(host, options = {}) {
       }) : null,
       valuesNote: options.valuesNote ?? null,
       columns: (step) => step ? inputColumns(step.id) : null,
+      secrets: options.secrets ?? null,
       host: settingsCol
     });
   }

@@ -1,4 +1,4 @@
-// src/core/state_machine.js
+// ../../../../../../../../repos/FlexDesk/src/core/state_machine.js
 var BUS_EVENTS = Object.freeze({
   ATTEMPT: "fsm:transition:attempt",
   BLOCKED: "fsm:transition:blocked",
@@ -219,4 +219,4 @@ var StateMachine = class {
 export {
   StateMachine
 };
-//# sourceMappingURL=chunk-3PHCPZHT.js.map
+//# sourceMappingURL=chunk-5TPWEARM.js.map

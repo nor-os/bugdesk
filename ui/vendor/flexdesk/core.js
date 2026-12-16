@@ -1,6 +1,6 @@
 import {
   StateMachine
-} from "./chunk-3PHCPZHT.js";
+} from "./chunk-5TPWEARM.js";
 import {
   DEFAULT_SETTINGS_STORAGE_KEY,
   configureSettings,
@@ -19,10 +19,10 @@ import {
   resetCategory,
   resetSetting,
   setSetting
-} from "./chunk-HNU6MM2B.js";
+} from "./chunk-WYO5X22C.js";
 import "./chunk-JYWURG5T.js";
 
-// src/core/event_bus.js
+// ../../../../../../../../repos/FlexDesk/src/core/event_bus.js
 var PATTERN_TOKEN_RE = /[.*+?^${}()|[\]\\]/g;
 var HAS_WILDCARD_RE = /[\*\?]/;
 var EventBus = class {
@@ -210,7 +210,7 @@ var EventBus = class {
   }
 };
 
-// src/core/logging.js
+// ../../../../../../../../repos/FlexDesk/src/core/logging.js
 var LEVELS = ["trace", "debug", "info", "warn", "error", "fatal"];
 var LEVEL_INDEX = new Map(LEVELS.map((level, idx) => [level, idx]));
 var DEFAULT_NAMESPACE = "app";
@@ -449,7 +449,7 @@ var LoggingService = class {
   }
 };
 
-// src/core/state_guard_config.js
+// ../../../../../../../../repos/FlexDesk/src/core/state_guard_config.js
 var DEFAULT_ALLOWED_ATTRIBUTES = Object.freeze([
   "data-testid",
   "data-field",
@@ -734,7 +734,7 @@ function patternToRegExp(pattern) {
   return new RegExp(source);
 }
 
-// src/core/state_guard.js
+// ../../../../../../../../repos/FlexDesk/src/core/state_guard.js
 var HOOK_REGISTRY = {
   installed: false,
   service: null,

@@ -1,4 +1,4 @@
-// src/help/help_registry.js
+// ../../../../../../../../repos/FlexDesk/src/help/help_registry.js
 var EMPTY_PROVIDER = Object.freeze({
   getCategories: () => [],
   getTopicsByCategory: () => [],
@@ -27,7 +27,7 @@ function helpCopy() {
   return _copy;
 }
 
-// src/ui/utils/markdown.js
+// ../../../../../../../../repos/FlexDesk/src/ui/utils/markdown.js
 var NEVER_ALLOWED = /* @__PURE__ */ new Set([
   "script",
   "style",
@@ -694,7 +694,7 @@ function renderMarkdown(source, options = {}) {
   return renderBlocks(text.split("\n"), ctx);
 }
 
-// src/ui/components/document_outline.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/document_outline.js
 var DocumentOutline = class {
   /**
    * @param {HTMLElement|null} host  appended to, if given
@@ -975,7 +975,7 @@ function numberEntries(entries, maxDepth) {
   });
 }
 
-// src/help/help_modal.js
+// ../../../../../../../../repos/FlexDesk/src/help/help_modal.js
 var TOC_HEADINGS = "h1, h2, h3, h4, h5, h6";
 var TOC_MIN_HEADINGS = 2;
 var _activeModal = null;
@@ -1385,7 +1385,7 @@ function installHelpShortcut({ target = document } = {}) {
   return () => target.removeEventListener("keydown", onKeyDown);
 }
 
-// src/ui/components/menu_bar.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/menu_bar.js
 var SEL_TITLE = ".twm-menubar__title";
 var SEL_ITEM = ".twm-menubar__item";
 var SEL_MENU = ".twm-menubar__menu";
@@ -1404,8 +1404,9 @@ var MenuBar = class {
    * @param {string}  [opts.emptyLabel] the disabled row an empty submenu shows ('Empty')
    * @param {string}  [opts.style]      'bar' (a title per menu, the default) or 'hamburger' (one button)
    * @param {string}  [opts.icon]       the hamburger's Material Symbols icon ('menu')
+   * @param {boolean} [opts.tooltip]    the hamburger button's tooltip, its `label` (true)
    */
-  constructor(el, { menus, onAction = null, label = "Menu", emptyLabel = "Empty", style = "bar", icon = "menu" } = {}) {
+  constructor(el, { menus, onAction = null, label = "Menu", emptyLabel = "Empty", style = "bar", icon = "menu", tooltip = true } = {}) {
     if (!el || typeof el.appendChild !== "function") {
       throw new TypeError("createMenuBar: `el` must be an element");
     }
@@ -1417,6 +1418,7 @@ var MenuBar = class {
     this._emptyLabel = emptyLabel;
     this._label = label;
     this._icon = icon;
+    this._tooltip = tooltip !== false;
     this._style = style;
     this._doc = el.ownerDocument;
     this._disabled = /* @__PURE__ */ new Map();
@@ -1474,6 +1476,11 @@ var MenuBar = class {
     this._enter();
     if (this._style !== "hamburger") {
       this._open(i, focusItem ? "first" : null);
+      return;
+    }
+    const menu = this.menus[i];
+    if (menu.inline) {
+      this._open(0, focusItem ? "first" : null);
       return;
     }
     this._open(0, null);
@@ -1641,11 +1648,7 @@ var MenuBar = class {
     const burger = this._style === "hamburger";
     this.el.innerHTML = "";
     this.el.classList.toggle("twm-menubar--hamburger", burger);
-    this._top = burger ? [{ id: HAMBURGER, label: this._label, items: this.menus.map((m) => ({
-      id: `${HAMBURGER}:${m.id}`,
-      label: m.label,
-      submenu: m.items
-    })) }] : this.menus;
+    this._top = burger ? [{ id: HAMBURGER, label: this._label, items: this._hamburgerItems() }] : this.menus;
     this._titles = this._top.map((m, i) => {
       const entry = d.createElement("div");
       entry.className = "twm-menubar__entry";
@@ -1658,10 +1661,13 @@ var MenuBar = class {
       btn.setAttribute("aria-expanded", "false");
       btn.tabIndex = i === 0 ? 0 : -1;
       if (burger) {
-        btn.classList.add("twm-menubar__title--icon", "twm-has-tooltip");
+        btn.classList.add("twm-menubar__title--icon");
         btn.setAttribute("aria-label", m.label);
-        btn.dataset.tooltip = m.label;
-        btn.dataset.tooltipPlacement = "bottom";
+        if (this._tooltip) {
+          btn.classList.add("twm-has-tooltip");
+          btn.dataset.tooltip = m.label;
+          btn.dataset.tooltipPlacement = "bottom";
+        }
         const icon = d.createElement("span");
         icon.className = "material-symbols-outlined";
         icon.setAttribute("aria-hidden", "true");
@@ -1674,6 +1680,24 @@ var MenuBar = class {
       this.el.appendChild(entry);
       return btn;
     });
+  }
+  /** The hamburger's one menu: a row per menu, flying out its items, or an
+   *  `inline` menu's items themselves, set apart by separators. */
+  _hamburgerItems() {
+    const out = [];
+    this.menus.forEach((m, i) => {
+      if (!m.inline) {
+        out.push({ id: `${HAMBURGER}:${m.id}`, label: m.label, submenu: m.items });
+        return;
+      }
+      const items = _resolve(m.items);
+      if (!items.length) return;
+      if (out.length && !out.at(-1).separator) out.push({ separator: true });
+      out.push(...items);
+      if (i < this.menus.length - 1) out.push({ separator: true });
+    });
+    while (out.length && out.at(-1).separator) out.pop();
+    return out;
   }
   // ── open / close ──────────────────────────────────────────────────
   _setRoving(i) {
@@ -2103,4 +2127,4 @@ export {
   createMenuBar,
   MenuBar
 };
-//# sourceMappingURL=chunk-HKPB6OFA.js.map
+//# sourceMappingURL=chunk-DACUKFPH.js.map

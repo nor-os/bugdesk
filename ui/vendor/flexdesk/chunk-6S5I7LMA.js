@@ -1,4 +1,4 @@
-// src/ui/utils/modal_host.js
+// ../../../../../../../../repos/FlexDesk/src/ui/utils/modal_host.js
 var host = null;
 function setModalHost(el2) {
   host = el2 || null;
@@ -7,7 +7,7 @@ function modalHost() {
   return host;
 }
 
-// src/ui/components/anchored_layer.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/anchored_layer.js
 var EDGE_MARGIN = 8;
 var GAP = 8;
 var NO_BOX = { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
@@ -162,7 +162,7 @@ function openAnchoredLayer({
   return layer;
 }
 
-// src/ui/components/choice_controls.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/choice_controls.js
 var shownValue = (v) => v === void 0 ? "" : typeof v === "string" ? v : JSON.stringify(v);
 function el(tag, className, text) {
   const n = document.createElement(tag);
@@ -489,7 +489,7 @@ function choiceList({
   return api;
 }
 
-// src/ui/utils/focusable.js
+// ../../../../../../../../repos/FlexDesk/src/ui/utils/focusable.js
 function collectFocusable(root) {
   if (!root) return [];
   const sel = [
@@ -524,4 +524,4 @@ export {
   toggleChips,
   choiceList
 };
-//# sourceMappingURL=chunk-Q7BALEPX.js.map
+//# sourceMappingURL=chunk-6S5I7LMA.js.map

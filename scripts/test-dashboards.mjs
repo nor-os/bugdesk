@@ -452,6 +452,27 @@ ta('created and finished per week over a date range, finished from History', asy
     }
 });
 
+ta('a timeline is a Gantt: a bar per record from created to finished, its target date or today', async () => {
+    const rows = ROWS.map((r) => ({ ...r }));
+    rows[0].due = '2026-12-01';    // #1 open, target ahead → On track
+    rows[1].due = '2026-09-30';    // #2 open, target passed → Late, to today
+    const src = fakeSource(rows, { history: { 3: [{ date: '2026-09-09', from: 'draft', to: 'done' }] } });
+    const r = await resolve.resolveTile(src, { source: 'backlog', plot: 'timeline' }, { today: '2026-10-10' });
+    const by = Object.fromEntries(r.data.series.map((s) => [s.name, s.tasks.map((t) => [t.customdata, t.start, t.end])]));
+    assert.deepEqual(by.Finished, [['3', '2026-09-08', '2026-09-09'], ['5', '2026-09-16', '2026-10-05']]);
+    assert.deepEqual(by['On track'], [['1', '2026-09-01', '2026-12-01']]);
+    assert.deepEqual(by.Late, [['2', '2026-09-02', '2026-10-10']]);
+    assert.deepEqual(by['No target date'], [['4', '2026-09-15', '2026-10-10']]);
+    const missed = r.data.series.find((x) => x.name === 'Missed target').tasks;
+    assert.deepEqual(missed.map((m) => [m.milestone, m.start, m.row]), [[true, '2026-09-30', '2']], 'a late record\'s missed target, on its row');
+    assert.deepEqual(r.data.markers, [{ x: '2026-10-10', label: 'Today' }]);
+    assert.ok(resolve.PLOTS.timeline, 'offered as a plot');
+    const many = Array.from({ length: resolve.TIMELINE_MAX + 5 }, (_, i) => ({ ...ROWS[0], id: 100 + i }));
+    const capped = await resolve.resolveTile(fakeSource(many), { source: 'backlog', plot: 'timeline' }, { today: '2026-10-10' });
+    assert.equal(capped.data.series.reduce((n, s) => n + s.tasks.length, 0), resolve.TIMELINE_MAX);
+    assert.match(capped.data.note, new RegExp(`${resolve.TIMELINE_MAX} most recently created of ${resolve.TIMELINE_MAX + 5}`));
+});
+
 ta('a tile over a removed field explains itself, naming the field', async () => {
     const src = fakeSource(ROWS, { custom: ['team'] });
     const a = await resolve.resolveTile(src, { source: 'backlog', plot: 'avg', field: 'type', valueField: 'cf.risk' });

@@ -6,7 +6,7 @@ import {
   fireEvent,
   isHexColor,
   normalizeHex
-} from "./chunk-HL3IIHU3.js";
+} from "./chunk-BLZHOZTV.js";
 import {
   choiceList,
   findChoice,
@@ -14,17 +14,17 @@ import {
   modalHost,
   selectBox,
   toggleChips
-} from "./chunk-Q7BALEPX.js";
+} from "./chunk-6S5I7LMA.js";
 import {
   DragReorder
-} from "./chunk-WVFGV5FT.js";
+} from "./chunk-NCSSWY4A.js";
 import {
   focusMenuItem,
   moveMenuFocus,
   placeMenuInViewport
-} from "./chunk-QXAOTGCC.js";
+} from "./chunk-CIVRAT44.js";
 
-// src/ui/components/sortable_list.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/sortable_list.js
 var ROW_CLASS = "twm-sortable-list__row";
 var ROW_SELECTOR = `.${ROW_CLASS}`;
 var HANDLE_CLASS = "twm-sortable-list__handle";
@@ -275,7 +275,7 @@ var SortableList = class {
   }
 };
 
-// src/ui/components/color_list_field.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/color_list_field.js
 var _seq = 0;
 var hexOf = (text) => {
   const t = String(text ?? "").trim();
@@ -445,7 +445,7 @@ var ColorListField = class {
   }
 };
 
-// src/ui/components/modal.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/modal.js
 var _modalSeq = 1;
 function openForm({ title, fields = [], defaults = {}, submitLabel = "OK", onFieldChange = null } = {}) {
   return new Promise((resolve) => {
@@ -1297,7 +1297,7 @@ function _esc(s) {
   return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-// src/ui/components/context_menu.js
+// ../../../../../../../../repos/FlexDesk/src/ui/components/context_menu.js
 var _activeMenu = null;
 var _returnFocusTo = null;
 var _armTimer = null;
@@ -1402,4 +1402,4 @@ export {
   showContextMenu,
   hideContextMenu
 };
-//# sourceMappingURL=chunk-NFZJ6P42.js.map
+//# sourceMappingURL=chunk-3Y24LMD4.js.map

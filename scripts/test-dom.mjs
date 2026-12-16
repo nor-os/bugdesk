@@ -212,7 +212,7 @@ await t('every This project page says it applies to everyone, and no row opens a
     }
 });
 
-await t('Record types and Workflow fill the window under their header; the other pages stay forms, and the search leaves the fill (STORY-0075)', async () => {
+await t('Record types fills the window under its header; Workflow and the other pages scroll as a whole, and the search leaves the fill (STORY-0075)', async () => {
     const schema = settings.getSchema();
     const project = ['bugdesk.recordTypes', 'bugdesk.workflow', 'bugdesk.collaborators', 'bugdesk.alerts', 'bugdesk.git'];
     const original = Object.fromEntries(project.map((p) => [p, schema[p].mount]));
@@ -225,8 +225,8 @@ await t('Record types and Workflow fill the window under their header; the other
         // `panels`: a page made only of editors runs the full width, with its
         // Save / Discard at the right edge on each; a page of rows is capped.
         const panels = () => content().classList.contains('settings-page__content--panels');
-        for (const [cat, fill, wide] of [['recordTypes', true, true], ['workflow', true, true], ['team', false, true], ['alerts', false, true],
-            ['git', false, true], ['behaviour', false, false], ['workflow', true, true], ['profile', false, false]]) {
+        for (const [cat, fill, wide] of [['recordTypes', true, true], ['workflow', false, true], ['team', false, true], ['alerts', false, true],
+            ['git', false, true], ['behaviour', false, false], ['recordTypes', true, true], ['profile', false, false]]) {
             page._switchCategory(cat);
             await tick();
             assert.equal(filled(), fill, `${cat} ${fill ? 'does not fill' : 'fills'} the window`);
@@ -7104,16 +7104,17 @@ console.log('\nThe top bar');
             ['dock_to_right', 'dock_to_bottom', 'dock_to_left']);
     });
 
-    await t('the menu is FlexDesk\'s hamburger: BugDesk (Settings, Team, your name) and Help fly out of it', async () => {
+    await t('the menu is FlexDesk\'s hamburger: every Settings page at its top level, your name, then Help flies out', async () => {
         assert.ok(bar0 instanceof MenuBar);
         assert.equal(bar0.style, 'hamburger');
         const buttons = el.querySelectorAll('.twm-menubar__title');
         assert.equal(buttons.length, 1);
+        assert.ok(!buttons[0].classList.contains('twm-has-tooltip') && !buttons[0].dataset.tooltip, 'the hamburger has no tooltip');
         buttons[0].click();
         const list = el.querySelector('.twm-menubar__menu');
-        assert.deepEqual(rows(list), ['BugDesk', 'Help']);
-        bar0.open('app');
-        assert.deepEqual(rows(el.querySelectorAll('.twm-menubar__menu')[1]), ['Settings', 'Team…', 'Change your name…']);
+        assert.deepEqual(rows(list), ['Profile', 'Behaviour', 'Record types', 'Workflow', 'Team', 'Alerts', 'Automations', 'Git',
+            'Change your name…', 'Help']);
+        assert.ok(!rows(list).includes('Settings'), 'no Settings entry: its pages are the entries');
         bar0.open('help');
         assert.deepEqual(rows(el.querySelectorAll('.twm-menubar__menu')[1]),
             ['Help Topics', 'Keyboard shortcuts', 'About BugDesk']);

@@ -429,7 +429,8 @@ function mountDashboards(host, props, ctx, eventBus, kind = 'dashboards', home =
     const subs = ['bugs:changed', 'backlog:changed', 'tracker/backlog:changed'].map((name) => eventBus?.on?.(name, storeChanged));
 
     /** A click on a bar or a slice opens the records behind it in the list
-     *  view; a list or people tile's rows are row_actions.js's. */
+     *  view, a Gantt's bar the record itself; a list or people tile's rows are
+     *  row_actions.js's. */
     function wireTile(tile) {
         const kind = TILE_KIND[tile.constructor.TYPE];
         if (kind === 'list' || kind === 'people') {
@@ -443,6 +444,12 @@ function mountDashboards(host, props, ctx, eventBus, kind = 'dashboards', home =
         tile.onPointClick = ({ customdata }) => {
             const binding = tile.config?.binding;
             const src = binding?.source ? libs?.sources.getSource(binding.source) : null;
+            if (src && binding.plot === 'timeline') {
+                // A Gantt's bar is one record: open it, as a list tile's row does.
+                const r = src.rows().find((row) => String(src.idOf(row)) === String(customdata));
+                if (r) ctx.wm?.navigate?.(src.itemKind, src.itemPropsOf(r), { ctx, dest: 'origin', newTab: true });
+                return;
+            }
             const drill = src && drillExpr(src, binding, customdata, tile.config?.title, scope);
             if (!drill) return;
             ctx.wm?.openInPrimary?.(src.listKind, src.listProps(drill.expr, drill.label));
