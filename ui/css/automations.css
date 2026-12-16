@@ -1,6 +1,11 @@
 /* Settings › Automations (ui/js/ticketdesk/automations_page.js, STORY-0078). */
 
 .bd-auto__body { display: flex; flex-direction: column; gap: 8px; }
+/* Scoped to the page's box: an API call's <pre> body has the same class. */
+.bd-auto__body.bd-surface { padding: 12px 18px 14px; }
+.bd-auto__body.bd-surface > .bd-schema__shead:first-child { margin-top: 0; }
+/* The section's buttons sit together on the right. */
+.bd-auto__body .bd-schema__shead .ea-btn ~ .ea-btn { margin-left: 0; }
 
 .bd-auto__banner,
 .bd-auto__note { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 4px; font-size: 12px; }

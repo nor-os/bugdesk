@@ -30,7 +30,6 @@
 import { CONFIG, apiUrl, busEvent, ev, storeLabelOf, IS_TRACKER_COPY } from './instance.js';
 import { createAlertLog, mountAlertsPane } from '@flexdesk/widgets';
 import { esc } from './data.js';
-import { appName } from '../core/app_identity.js';
 import { pageBar, projectFoot } from './page_bar.js';
 
 const LEVEL = {
@@ -427,12 +426,7 @@ async function alertsRulesEditor({ eventBus = null, onChange = () => {}, page = 
                     <span class="${c}" data-rule="${i}"><input type="checkbox" data-k="sticky" ${r.sticky ? 'checked' : ''} ${r.toast ? '' : 'disabled'} aria-label="Sticky toast"></span>
                     <span class="${c}"><button type="button" class="bd-schema__rm" data-rm="${i}" title="Remove this rule" aria-label="Remove this rule">${sym('close')}</button></span>`;
                     }).join('')}
-                </div>` : '<div class="td-dim bd-schema__empty">No rules yet. Add one: an alert fires when a record starts matching its condition.</div>'}
-                <div class="bd-alerts-edit__how">
-                    <div><b>Fires once</b>A rule raises an alert when a record starts matching, and not again while it keeps matching.</div>
-                    <div><b>Where alerts go</b>The bottom panel's Alerts tab, and a toast if the rule asks for one.</div>
-                    <div><b>Only while open</b>Changes made while ${esc(appName())} was closed are not reported when it opens.</div>
-                </div>
+                </div>` : '<div class="td-dim bd-schema__empty">No rules yet.</div>'}
             </div>
             ${page ? '' : `
             <div class="ea-modal__actions bd-schema__actions">

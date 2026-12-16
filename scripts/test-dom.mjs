@@ -5910,10 +5910,10 @@ console.log('\nAutomations');
             assert.equal(chat.querySelector('.bd-auto__body').textContent, '{"text": "${record.ref}", "k": "${env.BUGDESK_SECRET_KEY}"}');
             assert.match(chat.querySelector('.bd-auto__secrets').textContent,
                 /BUGDESK_SECRET_TOKEN in the header Authorization, BUGDESK_SECRET_KEY in the body, from this machine/);
-            assert.match(chat.textContent, /send this machine's secrets somewhere else/);
+            assert.match(chat.textContent, /Sends secrets/);
             assert.equal(router.querySelector('.bd-auto__secrets'), null);
-            assert.match(router.textContent, /calls this machine or the local network/);
-            assert.doesNotMatch(router.textContent, /secrets somewhere else/);
+            assert.match(router.textContent, /Calls the local network/);
+            assert.doesNotMatch(router.textContent, /Sends secrets/);
             assert.match(draft.textContent, /Save first/, 'not saved: only the bridge can say whether it needs allowing');
             assert.doesNotMatch(draft.textContent, /needs no allowing/);
             const rows = [...host.querySelectorAll('.bd-auto__runs tbody tr')].map((r) => r.textContent.replace(/\s+/g, ' '));

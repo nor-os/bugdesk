@@ -209,8 +209,8 @@ export const BUGDESK_SETTINGS_SLICE = {
           description: 'Rules that raise an alert when a record starts matching a condition.' },
         // The list is shared; whether a script may run is each machine's (STORY-0078).
         { id: 'automations', label: 'Automations', icon: 'bolt', section: 'This project', order: 24.5,
-          shared: 'The automations apply to everyone who pulls this repo. Whether a script may run is decided on each machine.',
-          description: 'Scripts and API calls a flow can run, which scripts this machine may start, and how the recent runs went.' },
+          shared: 'Shared with the repo. Allowed per machine.',
+          description: 'Scripts and API calls for flows and triggers.' },
         { id: 'git', label: 'Git', icon: 'commit', section: 'This project', order: 25, shared: true,
           description: 'Whether each save commits the record it wrote, and whether that commit is pushed.' },
     ],

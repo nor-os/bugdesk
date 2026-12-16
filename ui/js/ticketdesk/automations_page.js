@@ -300,8 +300,8 @@ async function editTrigger(t, automations, list) {
 /** A script's allowance on this machine, in words. */
 const STATE = {
     allowed: ['Allowed on this machine', 'ok', 'check_circle'],
-    'not-allowed': ['Not allowed on this machine. It will not run here until you allow it.', 'warn', 'block'],
-    changed: ['Changed since it was allowed. It will not run here until you allow it again.', 'warn', 'published_with_changes'],
+    'not-allowed': ['Not allowed on this machine', 'warn', 'block'],
+    changed: ['Changed since it was allowed', 'warn', 'published_with_changes'],
 };
 
 /**
@@ -519,23 +519,23 @@ export async function mountAutomationsPage(el, { eventBus = null, actions = null
 
     function allowState(a) {
         const s = savedState(a.id);
-        if (!s || dirty()) return `<div class="bd-auto__state bd-auto__state--muted">${icon('save')} Save first: whether it may run here is decided on what is saved.</div>`;
+        if (!s || dirty()) return `<div class="bd-auto__state bd-auto__state--muted">${icon('save')} Save first to allow it.</div>`;
         const [words, tone, sym] = STATE[s.state] || STATE['not-allowed'];
         const host = info?.hostManaged;
         const buttons = host ? '' : s.state === 'allowed'
             ? `<button type="button" class="ea-btn" data-disallow="${esc(a.id)}">${icon('block')} Disallow</button>`
             : `<button type="button" class="ea-btn ea-btn--primary" data-allow="${esc(a.id)}">${icon('verified_user')} Allow on this machine</button>`;
         const hostLine = host && s.state !== 'allowed'
-            ? `<div class="bd-auto__hostline">Several people use BugDesk through this host, so it is allowed on the host itself: add this line under <code>${esc(info.table)}</code> in <code>${esc(info.projectsFile)}</code> there.<pre>${esc(s.line || '')}</pre></div>` : '';
+            ? `<div class="bd-auto__hostline">Allow it on the host: add under <code>${esc(info.table)}</code> in <code>${esc(info.projectsFile)}</code>.<pre>${esc(s.line || '')}</pre></div>` : '';
         // What the allowance covers, said plainly: the files it names are
         // pinned, but not what those files load in turn.
         const covers = a.kind === 'http'
             ? (secretsSent(a).length
-                ? 'Allowing covers its address, headers and body: change any of them and it must be allowed again, so a commit cannot send this machine\'s secrets somewhere else.'
-                : 'It calls this machine or the local network, which only this machine can reach. Allowing covers its address, headers and body: change any of them and it must be allowed again, so a commit cannot read what is there and send it on.')
+                ? 'Sends secrets. Allowing covers address, headers and body.'
+                : 'Calls the local network. Allowing covers address, headers and body.')
             : s.files?.length
-                ? `Allowing covers this command and the contents of ${s.files.map((f) => `<code>${esc(f)}</code>`).join(', ')}: change either and it must be allowed again. Files those load in turn are not covered: a pull can change them without asking.`
-                : 'Allowing covers this command line only: the program it starts, and a project file it reads what to run from (package.json scripts for npm run, a Makefile for make), are not checked, and can change without asking.';
+                ? `Allowing covers the command and ${s.files.map((f) => `<code>${esc(f)}</code>`).join(', ')}, not files they load.`
+                : 'Allowing covers the command line only, not the files it runs.';
         return `<div class="bd-auto__state bd-auto__state--${tone}">${icon(sym)} <span>${esc(words)}</span>${buttons}</div>
             <div class="bd-auto__covers td-dim">${covers}</div>${hostLine}`;
     }
@@ -584,7 +584,7 @@ export async function mountAutomationsPage(el, { eventBus = null, actions = null
                 </div>
                 ${what}
                 <div class="bd-auto__what"><span class="bd-auto__k">Timeout</span><span>${esc(String(a.timeout || 30))} s</span></div>
-                ${needsAllowing(a) ? allowState(a) : '<div class="bd-auto__state bd-auto__state--muted">' + icon('info') + ' It sends no secret and calls an address on the internet, so it needs no allowing. One that inserts a BUGDESK_SECRET_… variable, or calls this machine or the local network, must be allowed on each machine.</div>'}
+                ${needsAllowing(a) ? allowState(a) : '<div class="bd-auto__state bd-auto__state--muted">' + icon('info') + ' No secrets, public address: needs no allowing.</div>'}
                 ${test}
             </div>`;
     }
@@ -650,19 +650,10 @@ export async function mountAutomationsPage(el, { eventBus = null, actions = null
             <div class="bd-schema__shead"><h4>Automations</h4><span class="bd-schema__cnt">${list.length || ''}</span>
                 <button type="button" class="ea-btn" data-add="script">${icon('terminal')} Add a script</button>
                 <button type="button" class="ea-btn" data-add="http">${icon('cloud_upload')} Add an API call</button></div>
-            ${list.length ? list.map(card).join('') : '<div class="td-dim bd-schema__empty">No automations yet. Add a script to start a program, or an API call to tell another system. A flow\'s Run an automation step (Settings › Workflow) runs them.</div>'}
-            <div class="bd-alerts-edit__how">
-                <div><b>Allowed per machine</b>The list is shared through git; whether this machine may start a script, send a secret or call this machine or the local network is kept here, in projects.toml. Change its command, or a script file of the project it names, and it must be allowed again. Files that script loads in turn are not checked.</div>
-                <div><b>No shell</b>A script is started directly and each argument is passed on its own, so a record's text stays text. An inserted value is refused where it could become a command: with a .cmd or .bat file, cmd, a program that starts another one (env, wsl, ssh, npm …), PowerShell before <code>-File</code>, and an interpreter (node, python, bash …) before its script file, as in <code>-c</code>, <code>-e</code> or <code>-p</code> code. A run whose inserted value starts with <code>-</code> is not started, as the program could read it as an option, unless an argument <code>--</code> comes before it. A shell or an interpreter with no script file is refused: it would read its code from its input, which holds the record. On Windows a <code>bash</code> in the Windows folder or in WindowsApps is WSL's and counts as <code>wsl</code>: give the full path to Git's bash instead. A batch file run with <code>cmd /c</code> must not expand <code>%BUGDESK_…%</code> variables that hold record text (params, event, status, type): cmd runs what they say. This check knows the common programs only, so look at the command before you allow it.</div>
-                <div><b>Secrets stay here</b>An API call can insert <code>\${env.BUGDESK_SECRET_…}</code> from this machine's environment, and nothing else from it. Neither the secret nor the call's answer is written to the run log. No inserted value can choose the host an API call goes to. API calls go straight to their address, never through a proxy.</div>
-            </div>
+            ${list.length ? list.map(card).join('') : '<div class="td-dim bd-schema__empty">No automations yet.</div>'}
             <div class="bd-schema__shead"><h4>Triggers</h4><span class="bd-schema__cnt">${triggers.length || ''}</span>
                 <button type="button" class="ea-btn" data-tadd="1" ${list.length ? '' : 'disabled title="Add an automation first"'}>${icon('bolt')} Add a trigger</button></div>
-            ${triggers.length ? triggers.map(triggerCard).join('') : '<div class="td-dim bd-schema__empty">No triggers yet. A trigger runs an automation by itself when a record is created, its status or assignee changes, or somebody comments.</div>'}
-            <div class="bd-alerts-edit__how">
-                <div><b>When they fire</b>After a change made through BugDesk has been saved: the page, an agent using the API, a flow, a mass action, a convert. A change to a record file made outside BugDesk (an agent editing it, a git pull) fires only the triggers marked for it. Opening the project fires nothing.</div>
-                <div><b>No loops</b>A change an automation's own run makes through the API (with its secret <code>BUGDESK_RUN_TOKEN</code> in <code>X-BugDesk-Automation-Run</code>) fires no triggers. At most ${esc(String(info?.triggersPerMinute || 30))} trigger runs a minute start in this project; the rest are logged as skipped.</div>
-            </div>
+            ${triggers.length ? triggers.map(triggerCard).join('') : '<div class="td-dim bd-schema__empty">No triggers yet.</div>'}
             <div class="bd-schema__shead"><h4>Recent runs</h4><span class="bd-schema__cnt">${runs.length || ''}</span>
                 <button type="button" class="ea-btn" data-act="refresh">${icon('refresh')} Refresh</button></div>
             ${runsTable()}`;
@@ -734,7 +725,7 @@ export async function mountAutomationsPage(el, { eventBus = null, actions = null
     catch (err) { problems = [err.message]; }
     wrap.append(body);
     render();
-    wrap.insertAdjacentHTML('beforeend', projectFoot('This machine\'s allowances are kept in projects.toml, which is not shared.'));
+    wrap.insertAdjacentHTML('beforeend', projectFoot());
     el.replaceChildren(wrap);
     return () => {
         if (typeof sub === 'function') sub(); else sub?.dispose?.();
