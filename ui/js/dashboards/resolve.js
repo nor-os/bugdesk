@@ -11,6 +11,11 @@
  *     plot: 'count' | 'sum' | 'avg' | 'histogram' | 'perWeek' | 'burndown' | 'timeline',
  *                                       (timeline: a Gantt, one bar per record from
  *                                       created to finished, its target date or today)
+ *     colorBy?, milestones?, arrows?, phaseBands?, bands?, notes?
+ *                                       timeline only: what colours the bars, which
+ *                                       target dates are milestones, dependency arrows,
+ *                                       phase bands, and the plan's own bands and notes
+ *                                       (see timelineTile)
  *     field?: string,                   what to group by (count / sum / avg on a chart)
  *     split?: string,                   count only: one series per value of this field
  *                                       (STORY-0038: due state per assignee)
@@ -222,7 +227,7 @@ export async function resolveTile(src, binding, { kind = 'chart', today = todayI
         return { data: { series: [{ values, name: valueField.label }], note } };
     }
     if (plot === 'burndown') return burndownTile(src, binding, rows, today);
-    if (plot === 'timeline') return timelineTile(src, rows, today);
+    if (plot === 'timeline') return timelineTile(src, rows, today, binding);
     if (plot === 'perWeek') {
         const to = binding.to || today;
         const bad = [binding.from, binding.to].find((d) => d && !isDay(d));
@@ -420,64 +425,226 @@ export const TIMELINE_MAX = 60;
 
 const clip = (text, n = 48) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
 
+/** A timeline's milestone choices (`binding.milestones`). */
+export const TIMELINE_MILESTONES = Object.freeze({
+    missed: 'Missed target dates',
+    targets: 'Every target date',
+    none: 'None',
+});
+
+/** The colours a timeline coloured by a field gives its values, in turn. */
+const VALUE_COLORS = ['#58a6ff', '#3fb950', '#d29922', '#bc8cff', '#f778ba', '#39c5cf', '#ff7b72', '#8b949e', '#a5d6ff', '#7ee787'];
+
+/** A band's fill: its colour see-through, so the bars stay readable over it. */
+function tint(hex, alpha = 0.14) {
+    const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ''));
+    return m ? `rgba(${parseInt(m[1], 16)}, ${parseInt(m[2], 16)}, ${parseInt(m[3], 16)}, ${alpha})` : undefined;
+}
+
+/**
+ * A timeline's shaded date bands, as written in its settings: one per line,
+ * `2026-12-01 .. 2026-12-14 Sprint 12` (the `..` may be `–`, `→`, `to` or
+ * plain space; the label and a `#rrggbb` colour are optional).
+ * → `{bands: [{start, end, label?, color?}], errors: string[]}`.
+ */
+export function parseBands(text) {
+    const bands = [], errors = [];
+    for (const [i, raw] of String(text || '').split(/\r?\n/).entries()) {
+        const line = raw.trim();
+        if (!line) continue;
+        const m = /^(\d{4}-\d{2}-\d{2})\s*(?:\.\.|–|—|-|→|to)?\s*(\d{4}-\d{2}-\d{2})\s*(.*)$/i.exec(line);
+        if (!m || !isDay(m[1]) || !isDay(m[2])) { errors.push(`Line ${i + 1}: a band is "YYYY-MM-DD .. YYYY-MM-DD label".`); continue; }
+        let rest = m[3].trim();
+        const c = /(?:^|\s)(#[0-9a-f]{6})$/i.exec(rest);
+        if (c) rest = rest.slice(0, c.index).trim();
+        const [start, end] = m[1] <= m[2] ? [m[1], m[2]] : [m[2], m[1]];
+        bands.push({ start, end, ...(rest ? { label: rest } : {}), ...(c ? { color: c[1] } : {}) });
+    }
+    return { bands, errors };
+}
+
+/**
+ * A timeline's notes, as written in its settings: one per line,
+ * `2026-12-20 Release freeze` on the plan, or `2026-12-20 STORY-0007 Waits
+ * for the API` pinned to that record's row (a reference as the records print
+ * it, `#47` or a bare number also do).
+ * → `{notes: [{at, text, ref?}], errors: string[]}`.
+ */
+export function parseNotes(text) {
+    const notes = [], errors = [];
+    for (const [i, raw] of String(text || '').split(/\r?\n/).entries()) {
+        const line = raw.trim();
+        if (!line) continue;
+        const m = /^(\d{4}-\d{2}-\d{2})\s+(?:((?:#|[A-Za-z]+-)?\d+)\s+)?(.+)$/.exec(line);
+        if (!m || !isDay(m[1])) { errors.push(`Line ${i + 1}: a note is "YYYY-MM-DD text", or "YYYY-MM-DD REF text" to pin it to a record.`); continue; }
+        notes.push({ at: m[1], text: m[3].trim(), ...(m[2] ? { ref: m[2] } : {}) });
+    }
+    return { notes, errors };
+}
+
+/** Bands and notes back as the lines their settings box shows. */
+export const bandsText = (bands) => (Array.isArray(bands) ? bands : [])
+    .map((b) => [`${b.start} .. ${b.end}`, b.label, b.color].filter(Boolean).join(' ')).join('\n');
+export const notesText = (notes) => (Array.isArray(notes) ? notes : [])
+    .map((n) => [n.at, n.ref, n.text].filter(Boolean).join(' ')).join('\n');
+
+/** Does `ref` as written in a note name record `r`? `STORY-0007`, `#47`, `47`. */
+function refNames(src, r, ref) {
+    const want = String(ref).trim().toUpperCase().replace(/^#/, '');
+    const own = String(src.refOf?.(r) ?? '').toUpperCase().replace(/^#/, '');
+    if (own && own === want) return true;
+    const num = /^(?:[A-Z]+-)?0*(\d+)$/.exec(want);
+    if (!num) return false;
+    const ownPrefix = /^([A-Z]+)-/.exec(own)?.[1];
+    const wantPrefix = /^([A-Z]+)-/.exec(want)?.[1];
+    return Number(src.idOf(r)) === Number(num[1]) && (!wantPrefix || !ownPrefix || wantPrefix === ownPrefix);
+}
+
 /**
  * A timeline tile's data: a Gantt, one bar per record from the day it was
  * created to the day it was finished (History), or, while it is open, to its
- * target date — and to today when it has none or is past it. The bars are
- * coloured by where the record stands: Finished, On track, Late, No target
- * date. A late record also gets a ◆ milestone on its row at the target it
- * missed; a bar's inner progress bar is its acceptance criteria met, and a
- * record waiting on someone is drawn as an outline. A click on a bar or a
- * milestone opens the record (its customdata is the record's id).
+ * target date — and to today when it has none or is past it.
+ *
+ * By default the bars are coloured by where the record stands: Finished, On
+ * track, Late, No target date. `binding.colorBy` names a field to colour by
+ * instead, one colour per value. A bar's inner progress bar is its acceptance
+ * criteria met, and a record waiting on someone is drawn as an outline.
+ *
+ * Also, from the records: MILESTONES (`binding.milestones`: a ◆ at each missed
+ * target, the default; ◆ at every open record's target; or none), DEPENDENCY
+ * ARROWS from `blocks` / `blocked-by` links between records on the plan (on
+ * unless `arrows: false`), and with `phaseBands` a shaded band per phase over
+ * the records in it. From the settings: `bands` (`[{start, end, label?,
+ * color?}]`) and `notes` (`[{at, text, ref?}]`, pinned to the record `ref`
+ * names when it is on the plan). A click on a bar or a milestone opens the
+ * record (its customdata is the record's id).
  */
-async function timelineTile(src, rows, today) {
+async function timelineTile(src, rows, today, binding = {}) {
     if (!rows.length) return { empty: 'No records match this tile\'s filter.' };
+    const colorField = binding.colorBy ? src.fieldByKey?.(binding.colorBy) : null;
+    if (binding.colorBy && !colorField) return removed(binding.colorBy);
+    const milestones = src.dueOf ? (TIMELINE_MILESTONES[binding.milestones] ? binding.milestones : 'missed') : 'none';
     const hist = await src.history();
-    const groups = { finished: [], track: [], late: [], undated: [], missed: [] };
+    const groups = { finished: [], track: [], late: [], undated: [], missed: [], targets: [] };
+    const byValue = new Map();
     let undatedStart = 0;
     const sorted = [...rows].sort((a, b) => String(src.createdOf(a) || '').localeCompare(String(src.createdOf(b) || ''))
         || (Number(src.idOf(a)) || 0) - (Number(src.idOf(b)) || 0));
     const shown = sorted.slice(-TIMELINE_MAX);
+    const placed = [];   // [record, task] of every bar, for the arrows, phases and notes
     for (const r of shown) {
         const start = String(src.createdOf(r) || '').slice(0, 10);
         if (!isDay(start)) { undatedStart++; continue; }
+        const id = String(src.idOf(r));
         const label = clip(String(src.itemPropsOf?.(r)?.label || src.refOf?.(r) || src.idOf(r)));
         const due = src.dueOf ? String(src.dueOf(r) || '') : '';
         const total = Number(r.criteriaTotal) || 0;
         const task = (end, why) => ({
-            id: String(src.idOf(r)), label, start, end, customdata: String(src.idOf(r)),
+            id, label, start, end, customdata: id,
             hover: `${label}<br>${start} → ${end}${why ? ` (${why})` : ''}${total ? `<br>${Number(r.criteriaDone) || 0} of ${total} criteria met` : ''}`,
             // Acceptance criteria met, as the bar's progress; waiting on someone, an outline.
             ...(total ? { progress: (Number(r.criteriaDone) || 0) / total } : {}),
             ...(src.categoryOf?.(r) === 'waiting' ? { style: 'outline' } : {}),
         });
+        let t, state;
         if (src.isFinishedNow(r)) {
-            const done = finishedDay(hist[String(src.idOf(r))], (s) => src.isFinished(r, s), src.updatedOf(r));
-            groups.finished.push(task(isDay(done) ? done : today, 'finished'));
-        } else if (isDay(due) && due >= today) groups.track.push(task(due, 'target date'));
-        else if (isDay(due)) {
-            groups.late.push(task(today, `target date was ${due}`));
-            // The target it missed, on its own row: how far it has slipped.
-            groups.missed.push({ label: `${label} target`, row: String(src.idOf(r)), milestone: true, start: due,
-                customdata: String(src.idOf(r)), hover: `${label}<br>target date ${due}, missed` });
+            const done = finishedDay(hist[id], (s) => src.isFinished(r, s), src.updatedOf(r));
+            t = task(isDay(done) ? done : today, 'finished'); state = 'finished';
+        } else if (isDay(due) && due >= today) { t = task(due, 'target date'); state = 'track'; }
+        else if (isDay(due)) { t = task(today, `target date was ${due}`); state = 'late'; }
+        else { t = task(today, 'open, no target date'); state = 'undated'; }
+        if (colorField) {
+            const v = src.read(colorField, r);
+            const key = Array.isArray(v) ? v.join(', ') : v ?? '';
+            if (!byValue.has(key)) byValue.set(key, []);
+            byValue.get(key).push(t);
+        } else groups[state].push(t);
+        placed.push([r, t]);
+        // The target it missed, on its own row: how far it has slipped. With
+        // every target date, an open record's coming one too.
+        if (state === 'late' && milestones !== 'none') {
+            groups.missed.push({ label: `${label} target`, row: id, milestone: true, start: due,
+                customdata: id, hover: `${label}<br>target date ${due}, missed` });
+        } else if (state === 'track' && milestones === 'targets') {
+            groups.targets.push({ label: `${label} target`, row: id, milestone: true, start: due,
+                customdata: id, hover: `${label}<br>target date ${due}` });
         }
-        else groups.undated.push(task(today, 'open, no target date'));
     }
-    const series = [
-        { name: 'Finished', color: '#6e7681', tasks: groups.finished },
-        { name: 'On track', color: '#3fb950', tasks: groups.track },
-        { name: 'Late', color: '#f85149', tasks: groups.late },
-        { name: src.dueOf ? 'No target date' : 'Open', color: '#58a6ff', tasks: groups.undated },
+    if (!placed.length) return { empty: 'None of these records has a creation date to start a bar from.' };
+
+    // Dependencies: `A blocks B` (or `B blocked-by A`) between two records on the plan is A → B.
+    let arrows = 0;
+    if (binding.arrows !== false && src.linksOf) {
+        const onPlan = new Map(placed.map(([r, t]) => [src.keyOf(r), t]));
+        const seen = new Set();
+        for (const [r, t] of placed) {
+            for (const l of src.linksOf(r)) {
+                const other = onPlan.get(l.key);
+                if (!other || other === t) continue;
+                const [from, to] = l.type === 'blocks' ? [t, other] : l.type === 'blocked-by' ? [other, t] : [];
+                if (!from || seen.has(`${from.id}>${to.id}`)) continue;
+                seen.add(`${from.id}>${to.id}`);
+                to.after = [...(to.after || []), from.id];
+                arrows++;
+            }
+        }
+    }
+
+    const series = colorField
+        ? [...byValue.entries()].sort(([a], [b]) => String(a).localeCompare(String(b)))
+            .map(([key, tasks], i) => ({ name: key === '' ? `No ${colorField.label.toLowerCase()}` : keyLabel(colorField, key), color: VALUE_COLORS[i % VALUE_COLORS.length], tasks }))
+        : [
+            { name: 'Finished', color: '#6e7681', tasks: groups.finished },
+            { name: 'On track', color: '#3fb950', tasks: groups.track },
+            { name: 'Late', color: '#f85149', tasks: groups.late },
+            { name: src.dueOf ? 'No target date' : 'Open', color: '#58a6ff', tasks: groups.undated },
+        ];
+    series.push(
         { name: 'Missed target', color: '#f85149', symbol: 'diamond', tasks: groups.missed },
-    ].filter((s) => s.tasks.length);
-    if (!series.length) return { empty: 'None of these records has a creation date to start a bar from.' };
+        { name: 'Target date', color: '#3fb950', symbol: 'diamond', tasks: groups.targets },
+    );
+
+    // Bands: each phase over its records, then the ones the settings give.
+    const bands = [];
+    if (binding.phaseBands && src.phaseOf) {
+        const span = new Map();
+        for (const [r, t] of placed) {
+            const p = src.phaseOf(r);
+            if (!p) continue;
+            const s = span.get(p) || { start: t.start, end: t.end };
+            span.set(p, { start: t.start < s.start ? t.start : s.start, end: t.end > s.end ? t.end : s.end });
+        }
+        [...span.entries()].sort(([, a], [, b]) => a.start.localeCompare(b.start))
+            .forEach(([label, s], i) => bands.push({ ...s, label, color: tint(VALUE_COLORS[i % VALUE_COLORS.length], 0.08) }));
+    }
+    for (const b of Array.isArray(binding.bands) ? binding.bands : []) {
+        if (!isDay(b?.start) || !isDay(b?.end)) continue;
+        const color = tint(b.color);
+        bands.push({ start: b.start, end: b.end, ...(b.label ? { label: b.label } : {}), ...(color ? { color } : {}) });
+    }
+
+    // Notes: pinned to a record's row when it is on the plan, else on the plan.
+    const annotations = [];
+    for (const n of Array.isArray(binding.notes) ? binding.notes : []) {
+        if (!isDay(n?.at) || !n.text) continue;
+        const hit = n.ref ? placed.find(([r]) => refNames(src, r, n.ref)) : null;
+        annotations.push(hit ? { at: n.at, text: n.text, row: hit[1].id }
+            : { at: n.at, text: n.ref ? `${n.ref}: ${n.text}` : n.text });
+    }
+
     const notes = [];
     if (sorted.length > shown.length) notes.push(`The ${shown.length} most recently created of ${sorted.length} records.`);
     if (undatedStart) notes.push(`${undatedStart} without a creation date ${undatedStart === 1 ? 'is' : 'are'} not shown.`);
     notes.push(src.dueOf
-        ? 'A bar runs from created to finished, else to the target date, else to today; ◆ a missed target date, the inner bar the criteria met, an outline a record waiting on someone.'
-        : 'A bar runs from created to finished, else to today.');
-    return { data: { series, markers: [{ x: today, label: 'Today' }], note: notes.join(' ') } };
+        ? `A bar runs from created to finished, else to the target date, else to today; ${milestones === 'none' ? '' : '◆ a target date, '}the inner bar the criteria met, an outline a record waiting on someone${arrows ? ', an arrow one record blocking another' : ''}.`
+        : `A bar runs from created to finished, else to today${arrows ? '; an arrow is one record blocking another' : ''}.`);
+    return { data: {
+        series: series.filter((s) => s.tasks.length),
+        markers: [{ x: today, label: 'Today' }],
+        ...(bands.length ? { bands } : {}),
+        ...(annotations.length ? { annotations } : {}),
+        note: notes.join(' '),
+    } };
 }
 
 /**

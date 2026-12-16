@@ -16,7 +16,9 @@
  */
 
 import { openForm } from '@flexdesk/widgets';
-import { KPI_PLOTS, LIST_SORTS, NUMERIC_PLOTS, PLOTS, check } from './resolve.js';
+import {
+    KPI_PLOTS, LIST_SORTS, NUMERIC_PLOTS, PLOTS, TIMELINE_MILESTONES, bandsText, check, notesText, parseBands, parseNotes,
+} from './resolve.js';
 
 /** A list or people tile (STORY-0047): records, types and a filter, no plot. */
 const isRows = (kind) => kind === 'list' || kind === 'people';
@@ -161,6 +163,12 @@ export function dataFields(sources, binding, kind, preferred = null) {
         defaults[`bd_split_${src.id}`] = mine?.split && src.fieldByKey(mine.split) ? mine.split : '';
 
         const numeric = src.fields.filter((f) => f.type === 'number');
+        fields.push({ name: `bd_tlcolor_${src.id}`, label: 'Colour bars by', type: 'select',
+            options: [{ value: '', label: src.dueOf ? 'Where each record stands (finished, on track, late)' : 'Where each record stands (finished, open)' },
+                ...src.fields.map(fieldOption)],
+            hint: 'One colour per value of the field, e.g. Assignee or Type.' });
+        defaults[`bd_tlcolor_${src.id}`] = mine?.plot === 'timeline' && mine.colorBy && src.fieldByKey(mine.colorBy) ? mine.colorBy : '';
+
         fields.push({ name: `bd_value_${src.id}`, label: 'Number field', type: 'select',
             options: numeric.map(fieldOption),
             hint: 'Sum, average and histogram work on number fields only.',
@@ -221,8 +229,40 @@ export function dataFields(sources, binding, kind, preferred = null) {
         defaults.bd_from = binding?.from || '';
         defaults.bd_to = binding?.to || '';
     }
+    if (kind !== 'kpi') timelineFields(binding?.plot === 'timeline' ? binding : null, fields, defaults);
     fields.push({ section: 'Display', name: 'bd_display' });
     return { fields, defaults };
+}
+
+/** A box's lines as a validator: the first line it cannot read, or null. */
+const linesCheck = (parse) => (v) => parse(v).errors[0] || null;
+
+/**
+ * A timeline's own settings: its milestones, dependency arrows and phase
+ * bands (from the records), and the bands and notes drawn on the plan. The
+ * colour picker is per store, beside the other field pickers.
+ */
+function timelineFields(tl, fields, defaults) {
+    fields.push({ name: 'bd_tl_milestones', label: 'Milestones', type: 'select',
+        options: Object.entries(TIMELINE_MILESTONES).map(([value, label]) => ({ value, label })),
+        hint: 'A ◆ on a record\'s row at its target date.' });
+    defaults.bd_tl_milestones = TIMELINE_MILESTONES[tl?.milestones] ? tl.milestones : 'missed';
+    fields.push({ name: 'bd_tl_arrows', label: 'Dependency arrows', type: 'checkbox',
+        hint: 'An arrow from a record to the one it blocks (its "blocks" and "blocked by" links), when both are on the plan.' });
+    defaults.bd_tl_arrows = tl?.arrows !== false;
+    fields.push({ name: 'bd_tl_phases', label: 'Shade each phase', type: 'checkbox',
+        hint: 'A band per phase, from its first record\'s start to its last one\'s end.' });
+    defaults.bd_tl_phases = !!tl?.phaseBands;
+    fields.push({ name: 'bd_tl_bands', label: 'Date bands', type: 'textarea', rows: 3,
+        placeholder: '2026-12-01 .. 2026-12-14 Sprint 12\n2026-12-22 .. 2027-01-02 Freeze #f85149',
+        hint: 'One per line: from, to, a label and, if you like, a colour. Shaded across every row.',
+        validator: linesCheck(parseBands) });
+    defaults.bd_tl_bands = bandsText(tl?.bands);
+    fields.push({ name: 'bd_tl_notes', label: 'Notes on the plan', type: 'textarea', rows: 3,
+        placeholder: '2026-12-20 Release freeze\n2027-01-10 STORY-0007 Waits for the API',
+        hint: 'One per line: a date and the text. A reference after the date pins the note to that record\'s row.',
+        validator: linesCheck(parseNotes) });
+    defaults.bd_tl_notes = notesText(tl?.notes);
 }
 
 /** The orders a list over `src` can take: by target date only where the store has them. */
@@ -282,6 +322,16 @@ export function syncVisibility(api, sources, kind, binding = null) {
         api.setVisible(`bd_field_${src.id}`, on && kind !== 'kpi' && ['count', 'sum', 'avg'].includes(plot));
         api.setVisible(`bd_split_${src.id}`, on && kind !== 'kpi' && plot === 'count');
         api.setVisible(`bd_value_${src.id}`, on && NUMERIC_PLOTS.has(plot));
+        api.setVisible(`bd_tlcolor_${src.id}`, on && kind !== 'kpi' && plot === 'timeline');
+    }
+    if (kind !== 'kpi') {
+        const src = sources.find((s) => s.id === source);
+        const tl = plot === 'timeline';
+        api.setVisible('bd_tl_milestones', tl && !!src?.dueOf);
+        api.setVisible('bd_tl_arrows', tl);
+        api.setVisible('bd_tl_phases', tl && !!src?.phaseOf);
+        api.setVisible('bd_tl_bands', tl);
+        api.setVisible('bd_tl_notes', tl);
     }
     const dated = plot === 'perWeek' || plot === 'burndown';
     api.setVisible('bd_from', dated);
@@ -345,6 +395,17 @@ export function bindingFrom(result, sources, kind, previous) {
             const k = result.bd_scope && result.bd_scope !== 'all' ? scopeKinds(sources.filter((s) => s.scopes), previous).get(result.bd_scope) : null;
             binding.scope = k ? { kind: result.bd_scope, id: Number(result[scopeField(result.bd_scope, src, k.seed)]) } : { kind: 'all' };
         }
+    }
+    if (plot === 'timeline' && kind !== 'kpi') {
+        const color = result[`bd_tlcolor_${src.id}`];
+        if (color) binding.colorBy = color;
+        if (src.dueOf && TIMELINE_MILESTONES[result.bd_tl_milestones] && result.bd_tl_milestones !== 'missed') binding.milestones = result.bd_tl_milestones;
+        if (result.bd_tl_arrows === false) binding.arrows = false;
+        if (src.phaseOf && result.bd_tl_phases === true) binding.phaseBands = true;
+        const { bands } = parseBands(result.bd_tl_bands);
+        if (bands.length) binding.bands = bands;
+        const { notes } = parseNotes(result.bd_tl_notes);
+        if (notes.length) binding.notes = notes;
     }
     if (plot === 'perWeek' || plot === 'burndown') {
         if (String(result.bd_from || '').trim()) binding.from = String(result.bd_from).trim();

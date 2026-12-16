@@ -473,6 +473,61 @@ ta('a timeline is a Gantt: a bar per record from created to finished, its target
     assert.match(capped.data.note, new RegExp(`${resolve.TIMELINE_MAX} most recently created of ${resolve.TIMELINE_MAX + 5}`));
 });
 
+ta('a timeline colours by a field, draws arrows from links, every target, phases, bands and notes', async () => {
+    const rows = ROWS.map((r) => ({ ...r, links: [] }));
+    rows[0].due = '2026-12-01'; rows[0].phase = 'Alpha';
+    rows[1].due = '2026-09-30'; rows[1].phase = 'Alpha';
+    rows[1].links = ['blocks 1', 'relates-to 4', 'blocks 99'];   // 99 is not on the plan
+    rows[3].links = ['blocked-by 2'];
+    rows[3].phase = 'Beta';
+    const src = fakeSource(rows);
+    src.refOf = (r) => `STORY-${String(r.id).padStart(4, '0')}`;
+    src.keyOf = (r) => `backlog:${r.id}`;
+    src.linksOf = (r) => r.links.map((l) => { const [type, id] = l.split(' '); return { type, key: `backlog:${id}` }; });
+    const tile = (extra) => resolve.resolveTile(src, { source: 'backlog', plot: 'timeline', ...extra }, { today: '2026-10-10' });
+
+    const r = await tile({ colorBy: 'assignee', milestones: 'targets', phaseBands: true,
+        bands: [{ start: '2026-09-21', end: '2026-10-02', label: 'Sprint 3', color: '#f85149' }],
+        notes: [{ at: '2026-10-01', text: 'Freeze' }, { at: '2026-09-20', ref: 'STORY-0004', text: 'Waits' }, { at: '2026-09-20', ref: '#77', text: 'Gone' }] });
+    const names = r.data.series.map((s) => s.name);
+    assert.deepEqual(names, ['ann', 'bob', 'none', 'Missed target', 'Target date'], 'a series per assignee, then the milestones');
+    assert.notEqual(r.data.series[0].color, r.data.series[1].color);
+    const all = r.data.series.flatMap((s) => s.tasks);
+    assert.deepEqual(all.find((t) => t.id === '1').after, ['2'], '#2 blocks #1');
+    assert.deepEqual(all.find((t) => t.id === '4').after, ['2'], '#4 blocked by #2; relates-to draws nothing; not twice');
+    assert.deepEqual(r.data.series.find((s) => s.name === 'Target date').tasks.map((m) => [m.row, m.start]), [['1', '2026-12-01']]);
+    assert.deepEqual(r.data.bands.map((b) => [b.label, b.start, b.end]), [
+        ['Alpha', '2026-09-01', '2026-12-01'], ['Beta', '2026-09-15', '2026-10-10'], ['Sprint 3', '2026-09-21', '2026-10-02']]);
+    assert.equal(r.data.bands[2].color, 'rgba(248, 81, 73, 0.14)', 'a band\'s colour is see-through, so the bars stay readable');
+    assert.match(r.data.bands[0].color, /^rgba\(.*0\.08\)$/);
+    assert.deepEqual(r.data.annotations, [
+        { at: '2026-10-01', text: 'Freeze' }, { at: '2026-09-20', text: 'Waits', row: '4' }, { at: '2026-09-20', text: '#77: Gone' }]);
+    assert.match(r.data.note, /an arrow one record blocking another/);
+
+    const plain = await tile({ milestones: 'none', arrows: false });
+    assert.deepEqual(plain.data.series.map((s) => s.name), ['Finished', 'On track', 'Late', 'No target date']);
+    assert.ok(plain.data.series.every((s) => s.tasks.every((t) => !t.after)), 'arrows off');
+    assert.equal(plain.data.bands, undefined);
+    assert.match((await tile({ colorBy: 'cf.gone' })).empty, /'gone' is no longer/);
+});
+
+t('a timeline\'s bands and notes read from their settings lines, and back', () => {
+    const b = resolve.parseBands('2026-12-14 .. 2026-12-01 Sprint 12\n\n2026-12-22 → 2027-01-02 Freeze #f85149\n2026-12-01 2026-12-02\nsoon');
+    assert.deepEqual(b.bands, [
+        { start: '2026-12-01', end: '2026-12-14', label: 'Sprint 12' },
+        { start: '2026-12-22', end: '2027-01-02', label: 'Freeze', color: '#f85149' },
+        { start: '2026-12-01', end: '2026-12-02' }]);
+    assert.deepEqual(b.errors, ['Line 5: a band is "YYYY-MM-DD .. YYYY-MM-DD label".']);
+    assert.deepEqual(resolve.parseBands(resolve.bandsText(b.bands)).bands, b.bands, 'round trip');
+    const n = resolve.parseNotes('2026-12-20 Release freeze\n2027-01-10 STORY-0007 Waits for the API\n2027-01-11 #47 Fix\n2026-13-01 bad');
+    assert.deepEqual(n.notes, [
+        { at: '2026-12-20', text: 'Release freeze' },
+        { at: '2027-01-10', text: 'Waits for the API', ref: 'STORY-0007' },
+        { at: '2027-01-11', text: 'Fix', ref: '#47' }]);
+    assert.equal(n.errors.length, 1);
+    assert.deepEqual(resolve.parseNotes(resolve.notesText(n.notes)).notes, n.notes, 'round trip');
+});
+
 ta('a tile over a removed field explains itself, naming the field', async () => {
     const src = fakeSource(ROWS, { custom: ['team'] });
     const a = await resolve.resolveTile(src, { source: 'backlog', plot: 'avg', field: 'type', valueField: 'cf.risk' });

@@ -201,6 +201,33 @@ await t('the tile settings offer the tracker, and its projects for a burndown sc
     assert.deepEqual(b, { source: 'tracker', plot: 'burndown', unit: 'items', scope: { kind: 'project', id: 1 } });
 });
 
+await t('a timeline\'s settings: colour, milestones, arrows, phases, bands and notes, saved and opened again', async () => {
+    const all = sources.availableSources().map((s) => sources.getSource(s.id));
+    const saved = { source: 'tracker', plot: 'timeline', colorBy: 'assignee', milestones: 'targets', arrows: false, phaseBands: true,
+        bands: [{ start: '2026-12-01', end: '2026-12-14', label: 'Sprint 12' }],
+        notes: [{ at: '2026-12-20', text: 'Freeze' }, { at: '2027-01-10', ref: 'TASK-0005', text: 'Waits' }] };
+    const { fields, defaults } = editor.dataFields(all, saved, 'chart');
+    const names = fields.map((x) => x.name);
+    for (const n of ['bd_tlcolor_tracker', 'bd_tlcolor_bugs', 'bd_tl_milestones', 'bd_tl_arrows', 'bd_tl_phases', 'bd_tl_bands', 'bd_tl_notes']) assert.ok(names.includes(n), n);
+    assert.equal(defaults.bd_tl_bands, '2026-12-01 .. 2026-12-14 Sprint 12');
+    assert.equal(defaults.bd_tl_notes, '2026-12-20 Freeze\n2027-01-10 TASK-0005 Waits');
+    assert.equal(fields.find((x) => x.name === 'bd_tl_bands').validator('2026-12-01 soon'), 'Line 1: a band is "YYYY-MM-DD .. YYYY-MM-DD label".');
+    const result = { bd_source: 'tracker', bd_plot: 'timeline', bd_tlcolor_tracker: defaults.bd_tlcolor_tracker,
+        bd_tl_milestones: defaults.bd_tl_milestones, bd_tl_arrows: defaults.bd_tl_arrows, bd_tl_phases: defaults.bd_tl_phases,
+        bd_tl_bands: defaults.bd_tl_bands, bd_tl_notes: defaults.bd_tl_notes };
+    assert.deepEqual(editor.bindingFrom(result, all, 'chart'), saved, 'opened and saved unchanged');
+    // The defaults store nothing; a bugs timeline has no target dates or phases to offer.
+    assert.deepEqual(editor.bindingFrom({ bd_source: 'tracker', bd_plot: 'timeline', bd_tl_milestones: 'missed', bd_tl_arrows: true, bd_tl_bands: '', bd_tl_notes: '' }, all, 'chart'),
+        { source: 'tracker', plot: 'timeline' });
+    assert.deepEqual(editor.bindingFrom({ bd_source: 'bugs', bd_plot: 'timeline', bd_tl_milestones: 'none', bd_tl_phases: true }, all, 'chart'),
+        { source: 'bugs', plot: 'timeline' });
+    // A real source reads its records' links as the arrows' keys.
+    const trk = sources.getSource('tracker');
+    const r = { id: 3, links: ['blocks 4', 'blocked-by TASK-0005', 'nonsense'] };
+    assert.equal(trk.keyOf(r), 'backlog:3');
+    assert.deepEqual(trk.linksOf(r), [{ type: 'blocks', key: 'backlog:4' }, { type: 'blocked-by', key: 'backlog:5' }]);
+});
+
 /* ── the Tracker home (STORY-0047) ─────────────────────────────────
  *
  * The page's own dashboards page, opened as the `tracker` kind with a home:

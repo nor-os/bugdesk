@@ -21,6 +21,8 @@
 
 import { CONFIG, KIND, apiUrl, has, trackerModule } from '../ticketdesk/instance.js';
 import { createFilterModel } from '../ticketdesk/filter_engine.js';
+import { outgoingLinks } from '../ticketdesk/links.js';
+import { refKey } from '../ticketdesk/refs.js';
 import * as schema from '../ticketdesk/schema.js';
 import * as data from '../ticketdesk/data.js';
 import * as backlogData from '../ticketdesk/backlog_data.js';
@@ -318,6 +320,10 @@ export function getSource(id) {
         savedFilters: () => filters.listFilters(),
         isFinished,
         isFinishedNow: (r) => isFinished(r, spec.statusOf(r)),
+        /** The record's identity, `'bugs:52'`, as its links name it (refs.js `refKey`). */
+        keyOf: (r) => `${spec.store}:${Number(spec.idOf(r))}`,
+        /** The record's own links, `[{type, key}]` (a timeline's dependency arrows). */
+        linksOf: (r) => outgoingLinks(r, spec.store).map((l) => ({ type: l.type, key: refKey(l.target) })),
         /** 'active' | 'waiting' | 'finished': the record's status category (a timeline's bar style). */
         categoryOf: (r) => spec.statusCategory(spec.store, spec.typeOf(r), spec.statusOf(r)),
         /** Does `status` put this record DOWN — its type's `dropped` role
