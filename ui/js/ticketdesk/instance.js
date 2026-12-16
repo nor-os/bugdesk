@@ -59,7 +59,7 @@ export const CONFIG = (typeof window === 'undefined' ? null
  */
 export const KIND = IS_TRACKER_COPY
     ? { list: 'tracker-tickets', item: 'tracker-item', newItem: 'tracker-new', dashboard: 'tracker' }
-    : { list: 'backlog', item: 'item', newItem: 'new-item', dashboard: 'tracker' };
+    : { list: 'backlog', item: 'item', newItem: 'new-item', dashboard: 'tracker', capacity: 'capacity' };
 
 /** An event name on the SHARED bus, scoped to this PROJECT: what the host's
  *  kind prefix makes of it (see core/page_config.js), so two projects mounted in

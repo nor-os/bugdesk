@@ -261,7 +261,7 @@ the caret in the search field at the top: full-text search across both
 stores (and the tracker). **Ctrl/⌘ + F** finds text in the open item.
 
 The menu at the top left (☰) lists every Settings page — Profile,
-Behaviour, Record types, Workflow, Team, Alerts, Automations, Git — each
+Behaviour, Record types, Workflow, Team, Planning, Alerts, Automations, Git — each
 opening Settings on it, then "Change your name…" and Help, with "About".
 
 ## Rails and panels
@@ -869,6 +869,46 @@ status keeps its name and what it counts as. A status that records
 still hold cannot be removed: Settings says how many hold it. The
 moves follow the roles, so a type with no review has nothing to hand
 to testing, and a type that removes nothing reads as it always did.
+
+## Calculated fields
+
+A custom field of type **Calculated** has a formula instead of a value.
+Its parts:
+
+- fields in brackets: \`[Points] * 2\`
+- a value through a link: \`[Assignee].[Day rate]\`
+- a total over the records under it or its effort rows:
+  \`SUM([Children].[Effort])\`, \`SUM([Rows].[Amount])\`
+- \`IF\`, \`ROUND\`, \`COALESCE\` and \`DAYS\`
+
+The field is worked out each time the record is read, never written,
+and totals roll up the whole tree. Settings checks a formula as you
+type it. On a record's page the value is read-only, with its formula
+on hover.
+
+**Takes under it** on a type lists the types that may sit under it.
+A type of the project's own can also have **no lifecycle**: one status
+and no moves. It is part of the record it sits under, like an
+allocation, and not work of its own in any list.
+
+## Planning
+
+**Settings › Planning** sets the currency and whether effort is counted
+in days or hours. **Turn planning on** adds:
+
+- the **Allocation** type: who works on an epic, story or task, and how
+  much per day, month or year;
+- the **Booking** type: what was actually spent;
+- **Effort**, **Cost**, **Actual** and **Remaining** on the work types;
+- a dated **Day rate** and **Capacity** in **Settings › Team**.
+
+A record's **Allocations** section lists them. Unfold one to type its
+periods into a grid. **Add allocation** asks who, by what, and the
+first period. **Log effort** books time without opening anything.
+**CSV** exports every period. An allocation can name a **role** or
+**team** from Settings › Team until somebody is picked; it costs at
+that role's rate. **Capacity** in the Backlog rail shows each person's
+planned days per month against their capacity.
 
 ## For the agent
 

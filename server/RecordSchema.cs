@@ -107,7 +107,7 @@ using System.Text.RegularExpressions;
 /// </summary>
 static class RecordSchema
 {
-    public static readonly string[] FieldTypes = { "text", "number", "date", "bool", "choice" };
+    public static readonly string[] FieldTypes = { "text", "number", "date", "bool", "choice", "calculated" };
     public static readonly string[] Categories = { "active", "waiting", "finished" };
 
     /// <summary>The built-in types of each store, in order — the record-type
@@ -186,7 +186,17 @@ static class RecordSchema
 
     static readonly Regex NameRx = new("^[a-z][a-z0-9_-]{0,39}$");
 
-    public record Field(string Name, string Label, string Type, bool Required, List<string> Values);
+    public record Field(string Name, string Label, string Type, bool Required, List<string> Values)
+    {
+        /// <summary>A calculated field's formula (STORY-0081, Formula.cs); '' on any other.</summary>
+        public string Formula { get; init; } = "";
+
+        /// <summary>A TEAM field whose value changes over time (STORY-0084): a list
+        /// of <c>{ value, from, to }</c>, read as of a date. Never set on a record field.</summary>
+        public bool Dated { get; init; }
+
+        public bool Calculated => Type == "calculated";
+    }
     /// <summary>A custom status. <c>Resolutions</c> null is the whole catalogue
     /// (the key is absent); <c>Resolution</c> null names no default of its own.
     /// Both are only ever set on a finished status.</summary>
@@ -232,7 +242,16 @@ static class RecordSchema
     /// </summary>
     public record TypeLook(string? Label, string? Plural, string? Icon, string? Color, List<string>? Parents, bool Retired)
     {
-        public bool IsEmpty => Label is null && Plural is null && Icon is null && Color is null && Parents is null && !Retired;
+        /// <summary>The types a record of this type may hold (STORY-0082): null
+        /// for the built-in rule (any), [] for none.</summary>
+        public List<string>? Children { get; init; }
+
+        /// <summary>False: the type has no lifecycle of its own (STORY-0083).
+        /// Null where the entry does not say, which is the seed's own (true).</summary>
+        public bool? Lifecycle { get; init; }
+
+        public bool IsEmpty => Label is null && Plural is null && Icon is null && Color is null && Parents is null && !Retired
+            && Children is null && Lifecycle is null;
     }
 
     public record TypeSpec(List<Field> Fields, List<string> Hidden, List<Status> Statuses,
@@ -276,7 +295,18 @@ static class RecordSchema
     /// level. A guide for pickers, never enforced.
     /// </summary>
     public record TypeMeta(string Label, string Plural, string Icon, string Color, string From,
-                           List<string> Parents, bool Retired);
+                           List<string> Parents, bool Retired)
+    {
+        /// <summary>The types a record of this type may hold (STORY-0082): null
+        /// when the entry does not say (any), [] for none. Unlike
+        /// <see cref="Parents"/>, which only guides the pickers, this is a rule:
+        /// New child, a move and a retype offer and accept only these.</summary>
+        public List<string>? Children { get; init; }
+
+        /// <summary>False: a type with no lifecycle of its own (STORY-0083) — one
+        /// status, no moves, and its records follow the record they sit under.</summary>
+        public bool Lifecycle { get; init; } = true;
+    }
 
     /// <summary>The default example field: a record whose date is still ahead is
     /// left out of the open views until that day (TASK-0004).</summary>
@@ -336,6 +366,8 @@ static class RecordSchema
                         if (m.Color.Length > 0) to["color"] = m.Color;
                         if (m.From.Length > 0) to["from"] = m.From;
                         to["parents"] = new JsonArray(m.Parents.Select(p => (JsonNode)JsonValue.Create(p)!).ToArray());
+                        if (m.Children is not null) to["children"] = Names(m.Children);
+                        if (!m.Lifecycle) to["lifecycle"] = false;
                         to["retired"] = m.Retired;
                     }
                     else if (spec.Look is { IsEmpty: false } look)
@@ -348,13 +380,11 @@ static class RecordSchema
                         if (look.Color is not null) to["color"] = look.Color;
                         if (look.Parents is not null)
                             to["parents"] = new JsonArray(look.Parents.Select(p => (JsonNode)JsonValue.Create(p)!).ToArray());
+                        if (look.Children is not null) to["children"] = Names(look.Children);
+                        if (look.Lifecycle is false) to["lifecycle"] = false;
                         if (look.Retired) to["retired"] = true;
                     }
-                    to["fields"] = new JsonArray(spec.Fields.Select(f => (JsonNode)new JsonObject
-                        {
-                            ["name"] = f.Name, ["label"] = f.Label, ["type"] = f.Type, ["required"] = f.Required,
-                            ["values"] = new JsonArray(f.Values.Select(v => (JsonNode)JsonValue.Create(v)!).ToArray()),
-                        }).ToArray());
+                    to["fields"] = FieldsJson(spec.Fields);
                     to["hidden"] = new JsonArray(spec.Hidden.Select(h => (JsonNode)JsonValue.Create(h)!).ToArray());
                     to["statuses"] = new JsonArray(spec.Statuses.Select(s =>
                         {
@@ -391,6 +421,24 @@ static class RecordSchema
             }
             return root;
         }
+
+        static JsonArray Names(IEnumerable<string> xs) => new(xs.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray());
+
+        /// <summary>Fields as project.json holds them. A formula and the dated flag
+        /// only where a field has them, so a schema written before either existed
+        /// saves back exactly as it was.</summary>
+        public static JsonArray FieldsJson(IEnumerable<Field> fields) =>
+            new(fields.Select(f =>
+            {
+                var o = new JsonObject
+                {
+                    ["name"] = f.Name, ["label"] = f.Label, ["type"] = f.Type, ["required"] = f.Required,
+                    ["values"] = new JsonArray(f.Values.Select(v => (JsonNode)JsonValue.Create(v)!).ToArray()),
+                };
+                if (f.Calculated) o["formula"] = f.Formula;
+                if (f.Dated) o["dated"] = true;
+                return (JsonNode)o;
+            }).ToArray());
 
         /// <summary>A status's <c>resolutions</c> and <c>resolution</c>, only when
         /// it says them, so a schema written before STORY-0064 saves back as it was.</summary>
@@ -524,6 +572,11 @@ static class RecordSchema
                     }
                     if (keep.Count != ps.Count) types[t] = spec with { Look = spec.Look with { Parents = keep } };
                 }
+                if (types.GetValueOrDefault(t)?.Look?.Children is { } cs)
+                {
+                    var keep = KnownChildren(store, t, cs, types, schema.Warnings);
+                    if (keep.Count != cs.Count) types[t] = types[t] with { Look = types[t].Look! with { Children = keep } };
+                }
             }
             foreach (var (name, spec) in types.ToList())
             {
@@ -540,11 +593,30 @@ static class RecordSchema
                     else if (!parents.Contains(p)) parents.Add(p);
                 }
                 if (parents.Count != meta.Parents.Count) types[name] = spec with { Meta = meta with { Parents = parents } };
+                if (types[name].Meta!.Children is { } cs)
+                {
+                    var keep = KnownChildren(store, name, cs, types, schema.Warnings);
+                    if (keep.Count != cs.Count) types[name] = types[name] with { Meta = types[name].Meta! with { Children = keep } };
+                }
             }
         }
     }
 
     static string Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim() : "";
+
+    /// <summary>The children a type names that are types of its store; each other
+    /// one is a warning and left out.</summary>
+    static List<string> KnownChildren(string store, string type, List<string> children,
+                                      Dictionary<string, TypeSpec> types, List<string> warnings)
+    {
+        var keep = new List<string>();
+        foreach (var c in children)
+        {
+            if (!types.ContainsKey(c)) warnings.Add($"schema.{store}.{type}: the child type '{c}' is not a {store} type; left out.");
+            else keep.Add(c);
+        }
+        return keep;
+    }
 
     /// <summary>
     /// One type's entry. <paramref name="custom"/> says it is a type of the
@@ -558,59 +630,8 @@ static class RecordSchema
     /// </summary>
     static TypeSpec ParseType(string store, string type, JsonObject spec, string where, List<string> problems, bool custom = false)
     {
-        var fields = new List<Field>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (spec["fields"] is JsonArray fa)
-        {
-            foreach (var fn in fa)
-            {
-                if (fn is not JsonObject)
-                {
-                    problems.Add($"{where}: a field must be an object ({{\"name\": ..., \"type\": ...}}); '{fn?.ToJsonString()}' is skipped.");
-                    continue;
-                }
-                var name = Str(fn?["name"]).ToLowerInvariant();
-                if (!NameRx.IsMatch(name))
-                {
-                    problems.Add($"{where}: field name '{name}' must start with a letter and use only a-z, 0-9, - and _.");
-                    continue;
-                }
-                if (Reserved.Contains(name))
-                {
-                    problems.Add($"{where}: '{name}' is a built-in field; a custom field cannot take its name.");
-                    continue;
-                }
-                if (!seen.Add(name))
-                {
-                    problems.Add($"{where}: there is already a field called '{name}' on this type.");
-                    continue;
-                }
-                var ftype = Str(fn?["type"]).ToLowerInvariant();
-                if (ftype.Length == 0) ftype = "text";
-                if (!FieldTypes.Contains(ftype))
-                {
-                    problems.Add($"{where}.{name}: type '{ftype}' is not one of {string.Join(", ", FieldTypes)}.");
-                    continue;
-                }
-                var values = fn?["values"] is JsonArray va
-                    ? va.Select(Str).Where(s => s.Length > 0).Distinct().ToList()
-                    : new List<string>();
-                if (ftype == "choice" && values.Count == 0)
-                {
-                    problems.Add($"{where}.{name}: a choice field needs at least one value.");
-                    continue;
-                }
-                if (values.Any(v => v.Contains('\n') || v.Contains(',')))
-                {
-                    problems.Add($"{where}.{name}: a choice value cannot contain a comma or a line break.");
-                    continue;
-                }
-                var label = Str(fn?["label"]);
-                var required = fn?["required"] is JsonValue rv && rv.TryGetValue<bool>(out var r) && r;
-                fields.Add(new Field(name, label.Length > 0 ? label : name, ftype, required,
-                    ftype == "choice" ? values : new()));
-            }
-        }
+        var fields = ParseFields(spec["fields"], where, problems);
+        CheckFormulaCycles(fields, where, problems);
 
         var hidden = new List<string>();
         if (spec["hidden"] is JsonArray ha)
@@ -735,6 +756,145 @@ static class RecordSchema
     }
 
     /// <summary>
+    /// A list of field definitions: a record type's own (<c>schema.&lt;store&gt;.&lt;type&gt;.fields</c>)
+    /// or, with <paramref name="team"/>, the team's (<c>team.fields</c>, STORY-0084).
+    /// A record field may not take a built-in key's name; a team field may not be
+    /// calculated (there is nothing below a person to roll up) but may be
+    /// <c>dated</c>. A calculated field needs a formula that reads (Formula.cs);
+    /// one that does not is a problem, and the field is skipped.
+    /// </summary>
+    public static List<Field> ParseFields(JsonNode? node, string where, List<string> problems, bool team = false)
+    {
+        var fields = new List<Field>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (node is null) return fields;
+        if (node is not JsonArray fa)
+        {
+            problems.Add($"{where}.fields is not a list; no fields are in effect.");
+            return fields;
+        }
+        foreach (var fn in fa)
+        {
+            if (fn is not JsonObject)
+            {
+                problems.Add($"{where}: a field must be an object ({{\"name\": ..., \"type\": ...}}); '{fn?.ToJsonString()}' is skipped.");
+                continue;
+            }
+            var name = Str(fn?["name"]).ToLowerInvariant();
+            if (!NameRx.IsMatch(name))
+            {
+                problems.Add($"{where}: field name '{name}' must start with a letter and use only a-z, 0-9, - and _.");
+                continue;
+            }
+            if (!team && Reserved.Contains(name))
+            {
+                problems.Add($"{where}: '{name}' is a built-in field; a custom field cannot take its name.");
+                continue;
+            }
+            if (team && name is "name" or "label" or "agent" or "added" or "roles" or "teams" or "fields")
+            {
+                problems.Add($"{where}: '{name}' is part of every team entry; a team field cannot take its name.");
+                continue;
+            }
+            if (!seen.Add(name))
+            {
+                problems.Add($"{where}: there is already a field called '{name}'{(team ? " on the team" : " on this type")}.");
+                continue;
+            }
+            var ftype = Str(fn?["type"]).ToLowerInvariant();
+            if (ftype.Length == 0) ftype = "text";
+            if (!FieldTypes.Contains(ftype))
+            {
+                problems.Add($"{where}.{name}: type '{ftype}' is not one of {string.Join(", ", FieldTypes)}.");
+                continue;
+            }
+            if (team && ftype == "calculated")
+            {
+                problems.Add($"{where}.{name}: a team field cannot be calculated; it is skipped.");
+                continue;
+            }
+            var values = fn?["values"] is JsonArray va
+                ? va.Select(Str).Where(s => s.Length > 0).Distinct().ToList()
+                : new List<string>();
+            if (ftype == "choice" && values.Count == 0)
+            {
+                problems.Add($"{where}.{name}: a choice field needs at least one value.");
+                continue;
+            }
+            if (values.Any(v => v.Contains('\n') || v.Contains(',')))
+            {
+                problems.Add($"{where}.{name}: a choice value cannot contain a comma or a line break.");
+                continue;
+            }
+            var formula = Str(fn?["formula"]);
+            if (ftype == "calculated")
+            {
+                if (formula.Length == 0)
+                {
+                    problems.Add($"{where}.{name}: a calculated field needs a formula.");
+                    continue;
+                }
+                if (global::Formula.Problem(formula) is { } bad)
+                {
+                    problems.Add($"{where}.{name}: the formula does not read: {bad.Message} (at character {bad.Pos + 1}).");
+                    continue;
+                }
+            }
+            var label = Str(fn?["label"]);
+            // Nothing types a calculated value, so it is never required.
+            var required = ftype != "calculated" && fn?["required"] is JsonValue rv && rv.TryGetValue<bool>(out var r) && r;
+            var dated = team && fn?["dated"] is JsonValue dv && dv.TryGetValue<bool>(out var d) && d;
+            fields.Add(new Field(name, label.Length > 0 ? label : name, ftype, required,
+                ftype == "choice" ? values : new())
+            {
+                Formula = ftype == "calculated" ? formula : "",
+                Dated = dated,
+            });
+        }
+        return fields;
+    }
+
+    /// <summary>
+    /// A type's calculated fields may read each other, but never round in a
+    /// circle: one that does is a problem naming the path ("Effort → Cost →
+    /// Effort"), so a save is refused. Only the type's own fields are followed;
+    /// a loop through other records (a hand-edited cycle in the tree) is caught
+    /// when it is evaluated, and shows on the record instead.
+    /// </summary>
+    static void CheckFormulaCycles(List<Field> fields, string where, List<string> problems)
+    {
+        var calc = fields.Where(f => f.Calculated).ToList();
+        if (calc.Count == 0) return;
+        Field? Find(string reference)
+        {
+            var n = global::Formula.Norm(reference);
+            return calc.FirstOrDefault(f => global::Formula.Norm(f.Name) == n || global::Formula.Norm(f.Label) == n);
+        }
+        var reads = calc.ToDictionary(f => f.Name, f =>
+            global::Formula.PlainRefs(global::Formula.Parse(f.Formula)).Select(Find).OfType<Field>().Distinct().ToList());
+        var reported = new HashSet<string>();
+        foreach (var start in calc)
+        {
+            var path = new List<Field>();
+            bool Walk(Field f)
+            {
+                if (path.Contains(f))
+                {
+                    var loop = path.SkipWhile(x => x != f).Append(f).Select(x => x.Label).ToList();
+                    if (reported.Add(string.Join("|", loop.Order())))
+                        problems.Add($"{where}: the calculated fields read each other in a circle: {string.Join(" → ", loop)}.");
+                    return true;
+                }
+                path.Add(f);
+                foreach (var next in reads[f.Name]) if (Walk(next)) return true;
+                path.RemoveAt(path.Count - 1);
+                return false;
+            }
+            Walk(start);
+        }
+    }
+
+    /// <summary>
     /// A type of the project's own (STORY-0067): what <see cref="ParseType"/>
     /// reads for any type, plus what the type says about itself. <c>label</c> is
     /// required — it is how every list, picker and message names the type — and
@@ -772,7 +932,11 @@ static class RecordSchema
         var retired = spec["retired"] is JsonValue rv && rv.TryGetValue<bool>(out var r) && r;
         return parsed with
         {
-            Meta = new TypeMeta(label, plural.Length > 0 ? plural : label + "s", icon, color.ToLowerInvariant(), from, parents, retired),
+            Meta = new TypeMeta(label, plural.Length > 0 ? plural : label + "s", icon, color.ToLowerInvariant(), from, parents, retired)
+            {
+                Children = ParseChildren(spec, where, problems),
+                Lifecycle = ParseLifecycle(spec, where, problems) ?? true,
+            },
         };
     }
 
@@ -809,7 +973,32 @@ static class RecordSchema
             parents = pa.Select(Str).Select(x => x.ToLowerInvariant()).Where(x => x.Length > 0).Distinct().ToList();
         else if (spec["parents"] is not null) problems.Add($"{where}.parents is not a list of type names; the built-in parents stand.");
         var retired = spec["retired"] is JsonValue rv && rv.TryGetValue<bool>(out var r) && r;
-        return new TypeLook(Opt("label"), Opt("plural"), icon, color?.ToLowerInvariant(), parents, retired);
+        return new TypeLook(Opt("label"), Opt("plural"), icon, color?.ToLowerInvariant(), parents, retired)
+        {
+            Children = ParseChildren(spec, where, problems),
+            Lifecycle = ParseLifecycle(spec, where, problems),
+        };
+    }
+
+    /// <summary>A type's <c>children</c> (STORY-0082): null when absent, else the
+    /// lower-cased names; whether each is a type of the store is checked once
+    /// every type is read (<see cref="CheckCustomTypes"/>).</summary>
+    static List<string>? ParseChildren(JsonObject spec, string where, List<string> problems)
+    {
+        if (spec["children"] is null) return null;
+        if (spec["children"] is JsonArray ca)
+            return ca.Select(Str).Select(x => x.ToLowerInvariant()).Where(x => x.Length > 0).Distinct().ToList();
+        problems.Add($"{where}.children is not a list of type names; any type may sit under it.");
+        return null;
+    }
+
+    /// <summary>A type's <c>lifecycle</c> (STORY-0083): null when absent.</summary>
+    static bool? ParseLifecycle(JsonObject spec, string where, List<string> problems)
+    {
+        if (spec["lifecycle"] is null) return null;
+        if (spec["lifecycle"] is JsonValue lv && lv.TryGetValue<bool>(out var l)) return l;
+        problems.Add($"{where}.lifecycle must be true or false; the type keeps its lifecycle.");
+        return null;
     }
 
     /// <summary><c>"resolutions": "*"</c> — any resolution in the catalogue.</summary>
@@ -893,6 +1082,8 @@ static class RecordSchema
         if (value.Length == 0) return null;
         switch (f.Type)
         {
+            case "calculated":
+                return $"{f.Label} is calculated from its formula; nothing can set it.";
             case "number":
                 if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
                     return $"{f.Label} must be a number (got '{value}').";

@@ -28,6 +28,7 @@
 import { AGENTS_ASSIGNABLE, HUMAN_AUTHOR, TEAM, applyRoster, esc, initials } from './data.js';
 import { apiUrl, ev } from './instance.js';
 import { pageBar, projectFoot } from './page_bar.js';
+import { teamFieldsEditor } from './team_fields.js';
 
 const icon = (name) => `<span class="material-symbols-outlined">${name}</span>`;
 
@@ -300,26 +301,34 @@ export function mountTeam(el, { eventBus = null, actions = null } = {}) {
     const ed = rosterEditor({ onChange: () => sync() });
     ed.body.classList.add('bd-surface');
     wrap.append(ed.body);
+    // What a member is (STORY-0084/0085): team fields, roles, teams and each
+    // person's values, under the roster, saved with it.
+    const tf = teamFieldsEditor({ onChange: () => sync() });
+    tf.body.classList.add('bd-surface');
+    wrap.append(tf.body);
     wrap.insertAdjacentHTML('beforeend', projectFoot());
     const bar = pageBar(actions, wrap, async (act) => {
-        if (act === 'discard') { problem = ''; ed.load(); return; }
+        if (act === 'discard') { problem = ''; ed.load(); tf.load(); return; }
         saving = true; problem = ''; sync();
         try {
-            await ed.save();
+            // The roster first: a person added there gets values here.
+            if (ed.dirty()) await ed.save();
+            await tf.save();
             savedToast(eventBus);
-            await ed.load();
+            await Promise.all([ed.load(), tf.load()]);
         } catch (err) {
             problem = `Not saved: ${err?.message || err}`;
         }
         saving = false;
         sync();
     });
-    const sync = () => bar.sync({ dirty: ed.dirty(), busy: saving, note: problem });
+    const sync = () => bar.sync({ dirty: ed.dirty() || tf.dirty(), busy: saving, note: problem });
     // While a save is in flight its own announcement comes back; the save
     // reloads the list itself once it lands.
-    const unfollow = followTeam(eventBus, (p) => { if (!saving) ed.refresh(p); });
+    const unfollow = followTeam(eventBus, (p) => { if (!saving) { ed.refresh(p); if (!tf.dirty()) tf.load(); } });
     sync();
     ed.load();
+    tf.load();
     el.replaceChildren(wrap);
     return () => { unfollow(); bar.remove(); };
 }

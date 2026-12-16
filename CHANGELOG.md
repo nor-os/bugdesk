@@ -5,6 +5,41 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- **Planning: allocations, effort and cost (EPIC-0080).** Settings › Planning
+  sets a currency and an effort unit. **Turn planning on** adds:
+  - the **Allocation** type (who works on an epic, story or task, and how much,
+    by day, month or year);
+  - the **Booking** type (effort actually spent);
+  - calculated **Effort**, **Cost**, **Actual**, **Actual cost** and
+    **Remaining** on projects, epics, stories and tasks, rolled up from children
+    to parents;
+  - a dated **Day rate** and **Capacity** on the team.
+
+  A record's page has an **Allocations** section: each allocation's periods as a
+  grid, **Add allocation** (assignee, grain and first period), **Log effort**
+  (adds to that person's booking, filing one the first time) and **CSV**. A
+  **Capacity** page in the Backlog rail shows each person's planned days per
+  month against their capacity, with over-capacity in red. See
+  [docs/planning.md](docs/planning.md).
+- **Calculated fields.** A custom field can be a formula, as in Tables:
+  - fields: `[Points]`;
+  - lookups: `[Assignee].[Day rate]`;
+  - nested roll-ups: `SUM([Children].[Effort])`, `SUM([Rows].[Amount])`;
+  - `IF`, `ROUND`, `DAYS` and more.
+
+  It is worked out when read and never written. Settings › Record types checks a
+  formula as you type it, and refuses fields that read each other in a circle.
+- **Children rules and types without a lifecycle.** A record type can name the
+  types that may sit under it. A type of the project's own can have no lifecycle
+  (one status, no moves): it follows its parent and is left out of lists, boards
+  and counts.
+- **Team fields, roles and teams.** Settings › Team edits fields every person
+  can have, each optionally valid from one date to another, and roles and teams
+  that can be assigned (`role:developer`) while nobody is picked yet. A person
+  without a value takes their role's, then their team's.
+
 ### Changed
 
 - **"My filters" are personal views, and dashboards copy instead of moving.** The

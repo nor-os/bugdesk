@@ -292,6 +292,19 @@ sealed class RecordTypes
         IReadOnlyList<string> Parents, string Prefix, bool Custom, bool Retired, string From, int Order,
         IReadOnlyList<StatusEntry> Statuses, IReadOnlyList<string> Ladder)
     {
+        /// <summary>The types a record of this type may hold (STORY-0082): null
+        /// for any — the built-in rule, which only stops cycles — and empty for none.</summary>
+        public IReadOnlyList<string>? Children { get; init; }
+
+        /// <summary>Does a record of this type walk a lifecycle of its own
+        /// (STORY-0083)? False for a type like Allocation: one status, no moves,
+        /// and its records follow the record they sit under — they never hold
+        /// it open, and they are not work of their own on a board.</summary>
+        public bool Lifecycle { get; init; } = true;
+
+        /// <summary>May a record of <paramref name="child"/> sit under one of this type?</summary>
+        public bool Takes(string? child) => Children is null || Children.Contains(child ?? "");
+
         /// <summary>The status entry, or null when this type does not have it.</summary>
         public StatusEntry? Status(string? name) => Statuses.FirstOrDefault(s => s.Name == name);
 
@@ -487,7 +500,7 @@ sealed class RecordTypes
             return new StatusEntry(s.Name, sl, s.Category, o?.Role ?? s.Role, list, def, false, "");
         }).ToList();
         Place(store, label, statuses, spec.Statuses, catalogue, problems);
-        CheckRoles(label, statuses, problems);
+        CheckRoles(label, statuses, problems, look?.Lifecycle ?? true);
         var gone = builtin.Where(s => removed.Contains(s.Name)).Select(s =>
         {
             var o = spec.Overrides.GetValueOrDefault(s.Name);
@@ -502,6 +515,8 @@ sealed class RecordTypes
         {
             Removed = removed,
             RemovedStatuses = gone,
+            Children = look?.Children,
+            Lifecycle = look?.Lifecycle ?? true,
         };
     }
 
@@ -524,10 +539,14 @@ sealed class RecordTypes
                 : (null, "");
             return new StatusEntry(c.Name, c.Label, c.Category, c.Role, list, def, false, "");
         }).ToList();
-        CheckRoles(meta.Label, statuses, problems);
+        CheckRoles(meta.Label, statuses, problems, meta.Lifecycle);
         var ladder = statuses.Where(s => s.Role != "dropped").Select(s => s.Name).ToList();
         return new TypeEntry(store, name, meta.Label, meta.Plural, meta.Icon.Length > 0 ? meta.Icon : "label", meta.Color,
-            meta.Parents, PrefixOf(numbering, store, name), true, meta.Retired, meta.From, order, statuses, ladder);
+            meta.Parents, PrefixOf(numbering, store, name), true, meta.Retired, meta.From, order, statuses, ladder)
+        {
+            Children = meta.Children,
+            Lifecycle = meta.Lifecycle,
+        };
     }
 
     /// <summary>
@@ -539,8 +558,16 @@ sealed class RecordTypes
     /// <paramref name="label"/>. Shared by the built-in types and the custom ones
     /// (STORY-0067).
     /// </summary>
-    static void CheckRoles(string label, List<StatusEntry> statuses, List<string> problems)
+    static void CheckRoles(string label, List<StatusEntry> statuses, List<string> problems, bool lifecycle = true)
     {
+        // A type with no lifecycle of its own (STORY-0083) has exactly one
+        // status, which plays no part: nothing starts, moves or ends there.
+        if (!lifecycle)
+        {
+            if (statuses.Count != 1)
+                problems.Add($"{label} has no lifecycle of its own, so it has exactly one status (it has {statuses.Count}).");
+            return;
+        }
         var held = new Dictionary<string, StatusEntry>();
         foreach (var i in Enumerable.Range(0, statuses.Count).OrderBy(i => statuses[i].Custom ? 1 : 0).ThenBy(i => i))
         {
@@ -785,6 +812,22 @@ sealed class RecordTypes
         ? $"{t.Label} is retired, so no new {t.Plural.ToLowerInvariant()} can be made. Its records still read and edit; restore it in Settings › Record types to make one."
         : null;
 
+    /// <summary>
+    /// Why a record of <paramref name="child"/> may not sit under a record of
+    /// <paramref name="parent"/> (STORY-0082), or null when it may. Only a type
+    /// that names its children says no; one that names none takes any, as every
+    /// type did before.
+    /// </summary>
+    public string? ChildProblem(string store, string? parent, string? child)
+    {
+        var p = For(store, parent);
+        if (p.Takes(child)) return null;
+        var c = For(store, child);
+        return p.Children!.Count == 0
+            ? $"{Article(p.Word)} {p.Word} takes no records under it, so {Article(c.Word).ToLowerInvariant()} {c.Word} cannot sit there."
+            : $"{Article(p.Word)} {p.Word} takes only {string.Join(", ", p.Children.Select(x => For(store, x).Plural.ToLowerInvariant()))} under it, so {Article(c.Word).ToLowerInvariant()} {c.Word} cannot sit there.";
+    }
+
     /// <summary>Sort weight within the store: the table's order. An unknown type
     /// sorts with the last one, as it always did (after projects, epics, stories).</summary>
     public int OrderOf(string store, string? type) => For(store, type).Order;
@@ -848,6 +891,8 @@ sealed class RecordTypes
         // Only where the project took a status off a built-in type (STORY-0073),
         // so an unconfigured project's table is exactly what it was.
         if (t.Removed.Count > 0) o["removed"] = Strings(t.Removed);
+        // Only where the type says which children it takes (STORY-0082).
+        if (t.Children is not null) o["children"] = Strings(t.Children);
         return o;
     }
 
@@ -856,6 +901,7 @@ sealed class RecordTypes
         ["name"] = t.Name, ["label"] = t.Label, ["plural"] = t.Plural, ["icon"] = t.Icon, ["color"] = t.Color,
         ["prefix"] = t.Prefix, ["parents"] = Strings(t.Parents),
         ["custom"] = t.Custom, ["retired"] = t.Retired, ["from"] = t.From, ["order"] = t.Order,
+        ["lifecycle"] = t.Lifecycle,
         ["statuses"] = new JsonArray(t.Statuses.Select(s =>
         {
             var o = new JsonObject

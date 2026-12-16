@@ -37,7 +37,7 @@ import { BACKLOG_PREFIXES, BUG_PREFIX } from './refs.js';
 const EMPTY = { types: {}, warnings: [], hideable: {}, builtinStatuses: {}, fieldTypes: [], categories: [] };
 
 /** What a field type is called in the UI. */
-export const FIELD_TYPE_LABEL = { text: 'Text', number: 'Number', date: 'Date', bool: 'Yes/no', choice: 'Choice' };
+export const FIELD_TYPE_LABEL = { text: 'Text', number: 'Number', date: 'Date', bool: 'Yes/no', choice: 'Choice', calculated: 'Calculated' };
 export const CATEGORY_LABEL = { active: 'Active', waiting: 'Waiting', finished: 'Finished' };
 
 /* ── the seed ──────────────────────────────────────────────────────────
@@ -255,6 +255,8 @@ function customEntry(store, name, spec, order, catalogue) {
         prefix: customPrefix(store, name), parents: Array.isArray(spec.parents) ? [...spec.parents] : [],
         custom: true, retired: !!spec.retired, from: spec.from || '', order,
         statuses, ladder: statuses.filter((x) => x.role !== 'dropped').map((x) => x.name),
+        lifecycle: spec.lifecycle !== false,
+        ...(Array.isArray(spec.children) ? { children: [...spec.children] } : {}),
     };
 }
 
@@ -305,6 +307,8 @@ function seedEntry(store, seed, name, order, spec, catalogue) {
         custom: false, retired: spec?.retired === true, from: '', order,
         statuses: checkRoles(placeCustom(store, statuses, spec?.statuses, catalogue)),
         ladder: seed.ladder.filter((n) => !removed.includes(n)), removed,
+        lifecycle: spec?.lifecycle !== false,
+        ...(Array.isArray(spec?.children) ? { children: [...spec.children] } : {}),
     };
 }
 
@@ -420,6 +424,10 @@ function finishEntry(store, t, i, list = null) {
         plural: t.plural || `${label}s`,
         icon: t.icon || seed?.icon || 'label',
         parents: Array.isArray(t.parents) ? t.parents : [],
+        // STORY-0082: the children it takes (absent: any); STORY-0083: whether
+        // it walks a lifecycle of its own.
+        children: Array.isArray(t.children) ? t.children : null,
+        lifecycle: t.lifecycle !== false,
         order: Number.isInteger(t.order) ? t.order : i,
         statuses,
         ladder: Array.isArray(t.ladder) ? t.ladder : statuses.filter((x) => x.role !== 'dropped' && !x.custom).map((x) => x.name),
@@ -624,10 +632,29 @@ export const parentTypes = (store, type) => [...(typeInfo(store, type)?.parents 
 export function childTypes(store, type) {
     const top = typeInfo(store, type) && parentTypes(store, type).length === 0;
     // A retired type makes no new records (STORY-0067), so it is never the
-    // child Add child offers, nor the first one it picks.
-    return recordTypes(store).filter((t) => !t.retired && (t.parents[0] === type || (top && t.parents.includes(type))))
+    // child Add child offers, nor the first one it picks. A type with no
+    // lifecycle of its own (STORY-0083) is added from its own section of the
+    // parent's page (an allocation from Allocations), never as a child to work.
+    // A type that names the children it takes (STORY-0082) offers only those.
+    const rule = typeInfo(store, type)?.children;
+    return recordTypes(store).filter((t) => !t.retired && t.lifecycle !== false
+        && (Array.isArray(rule) ? rule.includes(t.name) : (t.parents[0] === type || (top && t.parents.includes(type)))))
         .map((t) => t.name);
 }
+
+/** May a record of `child` sit under one of `parent` (STORY-0082)? A type that
+ *  names no children takes any, as every type always did. */
+export function takesChild(store, parent, child) {
+    const rule = typeInfo(store, parent)?.children;
+    return !Array.isArray(rule) || rule.includes(child);
+}
+
+/** Does `type` walk a lifecycle of its own (STORY-0083)? An Allocation does
+ *  not: one status, no moves, and it follows the record it sits under. */
+export const hasLifecycle = (store, type) => typeInfo(store, type)?.lifecycle !== false;
+
+/** The types with no lifecycle of their own, by name. */
+export const detailTypes = (store) => recordTypes(store).filter((t) => t.lifecycle === false).map((t) => t.name);
 
 /**
  * The containers a store has always had, whatever its table says: in the
@@ -1043,6 +1070,7 @@ export function withCustomStatuses(store, type, base) {
 export function displayValue(field, raw) {
     const v = raw == null ? '' : String(raw);
     if (!v) return '';
+    if (field?.type === 'calculated' && /^-?\d+(\.\d+)?$/.test(v)) return formatNumber(Number(v));
     if (field?.type === 'bool') return /^(true|yes|1)$/i.test(v) ? 'Yes' : 'No';
     return v;
 }
@@ -1052,8 +1080,15 @@ export function sortValue(field, raw) {
     const v = raw == null ? '' : String(raw).trim();
     if (!v) return null;
     if (field?.type === 'number') { const n = Number(v); return Number.isFinite(n) ? n : null; }
+    if (field?.type === 'calculated') { const n = Number(v); return Number.isFinite(n) ? n : v.toLowerCase(); }
     if (field?.type === 'bool') return /^(true|yes|1)$/i.test(v) ? 1 : 0;
     return v.toLowerCase();
+}
+
+/** A number as a page shows it: grouped, at most two decimals. */
+export function formatNumber(n) {
+    if (!Number.isFinite(n)) return '';
+    return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
 /* ── saving ───────────────────────────────────────────────────────── */
@@ -1114,6 +1149,7 @@ export function customFilterFields(store) {
         const base = { key: CF_PREFIX + f.name, label: f.label || f.name, custom: true };
         switch (f.type) {
             case 'number':
+            case 'calculated':
                 return { ...base, type: 'number', get: (r) => { const n = Number(raw(r)); return raw(r) === undefined || raw(r) === '' || !Number.isFinite(n) ? null : n; } };
             case 'date':
                 return { ...base, type: 'date', get: (r) => String(raw(r) ?? '') };

@@ -250,7 +250,7 @@ await t('content kinds are namespaced for the host; BugDesk\'s own kind names ar
         assert.equal(embed.kind(embed.kind('panel:left')), `panel:${ns}left`, 'nsKind is not idempotent');
     }
     // Inside a copy the kinds are what BugDesk's saved layouts call them.
-    assert.deepEqual(alphaInst.KIND, { list: 'backlog', item: 'item', newItem: 'new-item', dashboard: 'tracker' });
+    assert.deepEqual(alphaInst.KIND, { list: 'backlog', item: 'item', newItem: 'new-item', dashboard: 'tracker', capacity: 'capacity' });
 });
 
 await t('the kinds are valid entries for a stock FlexDesk taxonomy, both projects in one', () => {

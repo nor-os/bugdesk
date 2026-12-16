@@ -1325,3 +1325,80 @@ tr[draggable="true"]:active { cursor: grabbing; }
 .bd-schema__endpick label { display: inline-flex; align-items: center; gap: 4px; }
 .bd-schema__shead--sub { margin-top: 10px; }
 .bd-schema .bd-schema__rrow { display: grid; grid-template-columns: 1fr 1.2fr 26px; align-items: center; gap: 6px; margin: 0 0 4px; }
+
+/* ── Allocations, bookings and effort on a record's page (EPIC-0080) ── */
+.bd-plan__tots { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-bottom: 8px; font-size: 12.5px; }
+.bd-plan__tot b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.bd-plan__rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; margin-bottom: 8px; }
+.bd-plan__row {
+    display: grid;
+    grid-template-columns: 22px 20px minmax(70px, 1fr) 70px 64px 56px 64px 80px 22px;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 0;
+    border-top: 1px solid var(--border-subtle, #2a2a2a);
+    font-size: 12.5px;
+}
+.bd-plan__row--booking .bd-plan__kind { color: var(--twm-flow-teal-fg, #72d8c8); }
+.bd-plan__kind .material-symbols-outlined, .bd-plan__fold .material-symbols-outlined { font-size: 16px; }
+.bd-plan__fold { display: inline-flex; padding: 0; border: 0; background: none; color: var(--text-muted, #888); cursor: pointer; }
+.bd-plan__who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bd-plan__num { text-align: right; font-variant-numeric: tabular-nums; }
+.bd-plan__unfold { min-width: 0; padding: 4px 0 10px 28px; }
+.bd-plan__unfoldact { margin-top: 6px; }
+.bd-plan__gridwrap { max-width: 100%; overflow-x: auto; }
+.bd-plan__periods {
+    display: grid;
+    grid-template-columns: 24px repeat(calc(var(--cols) - 2), 76px) minmax(24px, auto);
+    grid-auto-rows: auto;
+    align-items: center;
+    gap: 3px 4px;
+    min-width: max-content;
+}
+.bd-plan__ph { font-size: 10.5px; color: var(--text-dim, #777); text-align: center; white-space: nowrap; }
+.bd-plan__cell { width: 100%; box-sizing: border-box; text-align: right; font-variant-numeric: tabular-nums; }
+.bd-plan__total { font-size: 11.5px; font-weight: 600; white-space: nowrap; padding-left: 4px; }
+.bd-plan__shift { display: inline-flex; justify-content: center; padding: 0; border: 0; background: none; color: var(--text-muted, #888); cursor: pointer; }
+.bd-plan__shift .material-symbols-outlined { font-size: 16px; }
+.bd-plan__acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.bd-plan__acts a.ea-btn { text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
+.bd-plan__form {
+    display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px;
+    margin: 6px 0 10px; padding: 8px 10px;
+    border: 1px solid var(--border-subtle, #2a2a2a); border-radius: 6px;
+}
+.bd-plan__form label { display: grid; gap: 2px; font-size: 11px; color: var(--text-dim, #777); }
+.bd-plan__form label > :last-child { color: var(--text-primary, #ddd); }
+.bd-plan__formact { display: flex; gap: 6px; }
+.bd-plan__formhint { flex-basis: 100%; font-size: 11px; }
+.bd-plan__own { display: grid; gap: 6px; }
+.bd-plan__ownhead { display: flex; align-items: center; gap: 8px; }
+.bd-plan__ownact { margin-left: auto; }
+.bd-calc { font-variant-numeric: tabular-nums; }
+.bd-calc--error { border-color: var(--twm-flow-red-fg, #ef8b8b) !important; }
+.bd-calc__mark { font-size: 13px !important; vertical-align: -2px; color: var(--text-dim, #777); }
+.bd-schema__formula { grid-template-columns: auto 1fr; }
+.bd-schema__fcheck { grid-column: 2; font-size: 11px; }
+.bd-schema__fcheck--bad { color: var(--twm-flow-red-fg, #ef8b8b); }
+
+/* ── Capacity (STORY-0089) ── */
+.bd-cap { padding: 12px 16px; }
+.bd-cap__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.bd-cap__h { display: flex; align-items: center; gap: 6px; margin: 0 12px 0 0; font-size: 15px; font-weight: 600; }
+.bd-cap__tent { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-size: 12px; }
+.bd-cap__hint { margin: 0 0 10px; font-size: 11.5px; max-width: 90ch; }
+.bd-cap__grid { display: grid; grid-template-columns: minmax(160px, 220px) repeat(var(--months), minmax(64px, 1fr)); gap: 3px; align-items: stretch; overflow-x: auto; }
+.bd-cap__mh { font-size: 10.5px; color: var(--text-dim, #777); text-align: center; padding-bottom: 2px; }
+.bd-cap__who { display: flex; align-items: center; gap: 6px; font-size: 12.5px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bd-cap__who .material-symbols-outlined { font-size: 15px; color: var(--text-dim, #777); }
+.bd-cap__cell {
+    position: relative; padding: 4px 6px; min-height: 28px; text-align: right; font: inherit; font-size: 12px; font-variant-numeric: tabular-nums;
+    color: inherit; cursor: pointer; border: 1px solid var(--border-subtle, #2a2a2a); border-radius: 4px;
+    background: linear-gradient(to right, var(--twm-flow-teal-bg, rgba(45, 180, 165, .17)) calc(var(--fill) * 100%), transparent 0);
+}
+.bd-cap__cell.is-empty { color: var(--text-dim, #777); }
+.bd-cap__cell.is-over { border-color: var(--twm-flow-red-fg, #ef8b8b); background: var(--twm-flow-red-bg, rgba(220, 80, 80, .18)); }
+.bd-cap__cell.is-on { outline: 2px solid var(--accent, #6aa9ff); outline-offset: -1px; }
+.bd-cap__none { grid-column: 1 / -1; padding: 8px 0; }
+.bd-cap__detail { margin-top: 14px; max-width: 760px; }
+.bd-cap__drow { display: grid; grid-template-columns: 110px 1fr 90px 70px; gap: 8px; align-items: center; padding: 3px 0; border-top: 1px solid var(--border-subtle, #2a2a2a); font-size: 12.5px; }

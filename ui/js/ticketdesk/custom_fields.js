@@ -11,6 +11,9 @@
  * app's own dropdown for a choice, and Yes / No for a yes/no field (with an
  * empty choice, because "not answered" is different from "no").
  *
+ * A CALCULATED field (STORY-0081) is shown read-only, with its formula on
+ * hover and, when it could not be worked out, why; it is never sent.
+ *
  * WHAT IS SENT is only what CHANGED. A record written before a field existed
  * opens with the field empty and saves without gaining a key nobody typed — the
  * same rule the Reporter field follows. A value whose field the schema no longer
@@ -34,8 +37,9 @@ let _seq = 1;
  * @returns {{ setType(type: string): void, set(values: object): void, rebase(values: object): void,
  *            collect(): object, validate(): string|null, destroy(): void }}
  */
-export function mountCustomFields(slot, { store, type, values = {}, creating = false, onChange = null } = {}) {
+export function mountCustomFields(slot, { store, type, values = {}, errors = {}, creating = false, onChange = null } = {}) {
     let curType = type;
+    let calcErrors = { ...(errors || {}) };
     let initial = { ...(values || {}) };
     let current = { ...initial };
     let selects = [];
@@ -45,6 +49,14 @@ export function mountCustomFields(slot, { store, type, values = {}, creating = f
         const id = `${uid}-${f.name}`;
         const val = v == null ? '' : String(v);
         switch (f.type) {
+            case 'calculated': {
+                const why = calcErrors[f.name];
+                const title = `Calculated: ${f.formula || ''}${why ? `\n\nCould not be worked out: ${why}` : ''}`;
+                return `<input class="ea-tin bd-calc${why ? ' bd-calc--error' : ''}" id="${id}" data-calc="${esc(f.name)}"
+                               value="${esc(creating ? '' : displayValue(f, val))}" readonly tabindex="-1"
+                               placeholder="${creating ? 'worked out once saved' : (why ? 'could not be worked out' : '')}"
+                               title="${esc(title)}">`;
+            }
             case 'number':
                 return `<input class="ea-tin" id="${id}" data-cf="${esc(f.name)}" type="number" step="any" value="${esc(val)}">`;
             case 'date':
@@ -70,7 +82,7 @@ export function mountCustomFields(slot, { store, type, values = {}, creating = f
             <div class="td-group__body td-grid2">
                 ${fields.map((f) => `
                 <div class="td-field" data-cfrow="${esc(f.name)}">
-                    <label for="${uid}-${esc(f.name)}" class="${f.required ? 'td-req' : ''}">${esc(f.label || f.name)}</label>
+                    <label for="${uid}-${esc(f.name)}" class="${f.required ? 'td-req' : ''}">${esc(f.label || f.name)}${f.type === 'calculated' ? ' <span class="material-symbols-outlined bd-calc__mark" title="Calculated">function</span>' : ''}</label>
                     ${control(f, current[f.name])}
                 </div>`).join('')}
                 ${orphans.map(([k, v]) => `
@@ -110,20 +122,31 @@ export function mountCustomFields(slot, { store, type, values = {}, creating = f
             render();
         },
         /** Reload from a saved record: what it now holds is the new baseline. */
-        set(next) {
+        set(next, errs = null) {
+            if (errs !== null) calcErrors = { ...(errs || {}) };
             initial = { ...(next || {}) };
             current = { ...initial };
             render();
         },
         /** What is now on disk, WITHOUT redrawing — after an auto-save, while
          *  somebody may still be typing in one of these fields. */
-        rebase(next) {
+        rebase(next, errs = null) {
             initial = { ...(next || {}) };
+            // A calculated value may have moved with the save (an assignee's
+            // rate): its box follows, and nothing being typed is touched.
+            if (errs !== null) calcErrors = { ...(errs || {}) };
+            for (const f of customFields(store, curType)) {
+                if (f.type !== 'calculated') continue;
+                current[f.name] = initial[f.name];
+                const el = slot.querySelector(`[data-calc="${f.name}"]`);
+                if (el) el.value = displayValue(f, initial[f.name]);
+            }
         },
         /** `{ name: value }` for every schema field whose value changed. */
         collect() {
             const out = {};
             for (const f of customFields(store, curType)) {
+                if (f.type === 'calculated') continue;
                 const was = normaliseForControl(f, initial[f.name]);
                 const now = String(current[f.name] ?? '').trim();
                 if (now !== was) out[f.name] = now;
@@ -133,6 +156,7 @@ export function mountCustomFields(slot, { store, type, values = {}, creating = f
         /** The first problem, naming the field, or null. The bridge checks again. */
         validate() {
             for (const f of customFields(store, curType)) {
+                if (f.type === 'calculated') continue;
                 const now = String(current[f.name] ?? '').trim();
                 const was = normaliseForControl(f, initial[f.name]);
                 // A new record is asked for every required field; an existing one

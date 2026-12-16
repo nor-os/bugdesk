@@ -29,7 +29,7 @@ import { apiUrl, CONFIG, KIND } from './instance.js';
 import {
     builtinStatusNames, childTypes, containerTypes, customStatus, customStatuses, isCustomType, isFinished, isHidden, ladderOf,
     offeredTypes, parentTypes, recordIcon, recordTypes, roleStatus, seedContainers, startStatus, statusLabelIn, statusLook,
-    storeStatusNames, storeStatuses, typeInfo,
+    storeStatusNames, storeStatuses, typeInfo, hasLifecycle,
 } from './schema.js';
 import { lifecycleMoves } from './lifecycle_moves.js';
 import { BACKLOG_PREFIXES, padId } from './refs.js';
@@ -624,7 +624,7 @@ export function markFinished(items) {
  * knowing which one it got: depth 0, no guides, no caret, nothing for context.
  */
 export function flatRows(match) {
-    return ITEMS.filter(match).map((item) => ({
+    return ITEMS.filter((i) => isWork(i) && match(i)).map((item) => ({
         ...item,
         depth: 0,
         ancestorsLast: [],
@@ -635,6 +635,13 @@ export function flatRows(match) {
         context: false,
     }));
 }
+
+/**
+ * Is a record work to list (STORY-0083)? One with no lifecycle of its own — an
+ * allocation, a booking — is a detail of the record it sits under: its page
+ * shows it, and no list or board does, whatever filter matches it.
+ */
+export const isWork = (item) => hasLifecycle('backlog', item?.type);
 
 /** Ancestor ids of one item, nearest first. Guards a cycle from a hand edit. */
 function ancestorIds(item, byId) {
@@ -668,7 +675,7 @@ function ancestorIds(item, byId) {
  */
 export function treeRows(match, collapsed = new Set(), compare = null) {
     const byId = new Map(ITEMS.map((i) => [Number(i.id), i]));
-    const matched = ITEMS.filter(match);
+    const matched = ITEMS.filter((i) => isWork(i) && match(i));
 
     const keep = new Set(matched.map((i) => i.id));
     for (const item of matched) {

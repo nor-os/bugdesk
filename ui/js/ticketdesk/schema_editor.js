@@ -79,7 +79,7 @@ import { esc } from './data.js';
 import { appName } from '../core/app_identity.js';
 import { CONFIG, apiUrl } from './instance.js';
 import {
-    ANY_RESOLUTION, CATEGORY_LABEL, FIELD_TYPE_LABEL, ROLES, builtinStatusNames, defaultPrefixOf, draftStatuses, fieldTypes, hideableFields,
+    ANY_RESOLUTION, CATEGORY_LABEL, FIELD_TYPE_LABEL, ROLES, builtinStatusNames, childTypes, defaultPrefixOf, draftStatuses, fieldTypes, hideableFields,
     recordTypes, resolutionCatalogue, saveSchema, schemaTypes, schemaWarnings, seededStatus, seededType, statusCategories,
     statusesOf, typeInfo, typeNameProblem,
 } from './schema.js';
@@ -88,6 +88,11 @@ import { attachSelect } from './select_field.js';
 import { pageBar, projectFoot } from './page_bar.js';
 
 const icon = (name) => `<span class="material-symbols-outlined">${name}</span>`;
+
+/** What the note under a formula says before the bridge has checked it. */
+const formulaNote = (text) => (String(text || '').trim()
+    ? ''
+    : 'Fields in brackets: [Points] * 2, [Assignee].[Day rate], SUM([Children].[Effort]), SUM([Rows].[Amount]).');
 
 const FIELD_LABEL = {
     severity: 'Severity', subsystem: 'Subsystem', labels: 'Labels', links: 'Links',
@@ -198,6 +203,7 @@ function schemaDraft(stores) {
                     custom: true, label: spec.label || info.label, plural: spec.plural || info.plural,
                     icon: spec.icon || '', color: spec.color || '', from: spec.from || info.from || '',
                     parents: [...(spec.parents || info.parents || [])], retired: !!(spec.retired ?? info.retired),
+                    lifecycle: spec.lifecycle !== false,
                 } : {
                     // What the project changes about a BUILT-IN type itself
                     // (STORY-0073): '' is the seed's own. Its parents are not
@@ -205,6 +211,8 @@ function schemaDraft(stores) {
                     label: spec.label || '', plural: spec.plural || '', icon: spec.icon || '', color: spec.color || '',
                     retired: spec.retired === true, ...(Array.isArray(spec.parents) ? { parents: [...spec.parents] } : {}),
                 }),
+                // The children it takes (STORY-0082): absent is any type.
+                ...(Array.isArray(spec.children) ? { children: [...spec.children] } : {}),
                 fields: (spec.fields || []).map((f) => ({ ...f, values: [...(f.values || [])], saved: true })),
                 hidden: [...(spec.hidden || [])],
                 statuses: (spec.statuses || []).map((x) => ({ ...x, saved: true })),
@@ -486,6 +494,13 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
                         <input type="text" data-k="values" value="${esc((f.values || []).join(', '))}"
                                placeholder="low, medium, high" aria-label="Choice values, comma-separated">
                     </div>` : ''}
+                    ${f.type === 'calculated' ? `
+                    <div class="bd-schema__values bd-schema__formula">
+                        <span class="td-dim">Formula</span>
+                        <input type="text" class="td-mono" data-k="formula" value="${esc(f.formula || '')}"
+                               placeholder="SUM([Children].[Effort])" aria-label="Formula" spellcheck="false">
+                        <span class="bd-schema__fcheck td-dim" data-fcheck="${i}">${esc(formulaNote(f.formula))}</span>
+                    </div>` : ''}
                 </div>`;
             }).join('');
     };
@@ -592,6 +607,28 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
             }).join('');
     };
 
+    /**
+     * Which types may sit under this one (STORY-0082) and, for a type of the
+     * project's own, whether it walks a lifecycle of its own (STORY-0083).
+     * "Any type" is no `children` key at all, which is how every type was
+     * before; a list is a rule New child, a move and a retype follow.
+     */
+    const structureRows = (custom) => {
+        const sp = spec();
+        const all = Object.keys(draft[curStore]);
+        const mode = !Array.isArray(sp.children) ? 'any' : sp.children.length ? 'only' : 'none';
+        return `<div class="ea-modal__row bd-schema__parents"><span>Takes under it</span>
+                <span><select data-childmode="1" aria-label="Which types may sit under it">
+                    <option value="any"${mode === 'any' ? ' selected' : ''}>Any type</option>
+                    <option value="only"${mode === 'only' ? ' selected' : ''}>Only these types</option>
+                    <option value="none"${mode === 'none' ? ' selected' : ''}>Nothing</option></select>
+                ${mode === 'only' ? all.map((t) => `<label><input type="checkbox" data-child="${esc(t)}"${sp.children.includes(t) ? ' checked' : ''}> ${esc(labelOf(curStore, t))}</label>`).join(' ') : ''}</span>
+                <span class="td-dim">A rule: New child, a move and a retype offer and accept only these. Records already under it stay where they are.</span></div>
+            ${custom ? `<label class="ea-modal__row bd-schema__num"><span>Lifecycle</span>
+                <span><input type="checkbox" data-lifecycle="1"${sp.lifecycle === false ? '' : ' checked'}> Walks a lifecycle of its own</span>
+                <span class="td-dim">Off: one status, no moves; its records follow the record they sit under, never hold it open, and are not work of their own on a board (like an Allocation).</span></label>` : ''}`;
+    };
+
     /** What the type is: its label, plural, icon, colour and parents, and
      *  Retire / Restore / Delete. Only for a type of the project's own. */
     const typeRows = () => {
@@ -619,7 +656,8 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
             ${row('color', 'Colour', sp.color || '', '#rrggbb, or empty.', 'td-mono')}
             <div class="ea-modal__row bd-schema__parents"><span>Sits under</span>
                 <span>${others.map((t) => `<label><input type="checkbox" data-parent="${esc(t)}"${(sp.parents || []).includes(t) ? ' checked' : ''}> ${esc(labelOf(curStore, t))}</label>`).join(' ')}</span>
-                <span class="td-dim">The first ticked is where a picker looks first. None: it sits at the top level. A guide, never enforced.</span></div>`;
+                <span class="td-dim">The first ticked is where a picker looks first. None: it sits at the top level. A guide, never enforced.</span></div>
+            ${structureRows(true)}`;
     };
 
     /**
@@ -645,7 +683,8 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
             ${row('label', 'Label', sp.label || '', seed.label || curType, `What every list and picker calls it. Empty: ${seed.label || curType}.`)}
             ${row('plural', 'Plural', sp.plural || '', sp.label ? `${sp.label}s` : seed.plural || '', 'A list of several.')}
             ${row('icon', 'Icon', sp.icon || '', seed.icon || '', `A Material Symbols name. Empty: ${seed.icon || 'its own'}.`, 'td-mono')}
-            ${row('color', 'Colour', sp.color || '', '', '#rrggbb, or empty.', 'td-mono')}`;
+            ${row('color', 'Colour', sp.color || '', '', '#rrggbb, or empty.', 'td-mono')}
+            ${structureRows(false)}`;
     };
 
     const statusRows = () => {
@@ -1027,8 +1066,34 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
         else if (k === 'required') row.required = e.target.checked;
         else if (k === 'name') row.name = e.target.value.trim().toLowerCase();
         else row[k] = e.target.value;
+        if (k === 'formula') checkFormula(e.target);
         syncBar();
     });
+
+    /* A formula is checked as it is typed (STORY-0081), by the bridge that
+     * will evaluate it, so the two can never disagree about what reads. */
+    let formulaTimer = null;
+    const checkFormula = (input) => {
+        const note = input.closest('.bd-schema__formula')?.querySelector('[data-fcheck]');
+        clearTimeout(formulaTimer);
+        formulaTimer = setTimeout(async () => {
+            const text = input.value;
+            if (!note) return;
+            if (!text.trim()) { note.textContent = formulaNote(text); note.classList.remove('bd-schema__fcheck--bad'); return; }
+            try {
+                const res = await fetch(apiUrl('/formula/check'), {
+                    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ formula: text }),
+                });
+                const j = await res.json();
+                if (input.value !== text) return;
+                note.textContent = j.ok ? 'Reads.' : `${j.error} (at character ${Number(j.pos) + 1})`;
+                note.classList.toggle('bd-schema__fcheck--bad', !j.ok);
+                if (!j.ok && typeof input.setSelectionRange === 'function' && document.activeElement !== input) {
+                    input.setSelectionRange(j.pos, j.pos + Math.max(1, j.len));
+                }
+            } catch { /* offline: the save checks it */ }
+        }, 300);
+    };
 
     body.addEventListener('change', (e) => {
         const d = e.target.dataset || {};
@@ -1061,6 +1126,28 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
             const sp = spec();
             sp.parents = (sp.parents || []).filter((p) => p !== d.parent);
             if (e.target.checked) sp.parents.push(d.parent);
+            syncBar();
+            return;
+        }
+        if (d.childmode) {
+            const sp = spec();
+            const v = e.target.value;
+            if (v === 'any') delete sp.children;
+            else if (v === 'none') sp.children = [];
+            else sp.children = Array.isArray(sp.children) && sp.children.length ? sp.children : childTypes(curStore, curType);
+            render();
+            return;
+        }
+        if (d.child) {
+            const sp = spec();
+            sp.children = (sp.children || []).filter((c) => c !== d.child);
+            if (e.target.checked) sp.children.push(d.child);
+            syncBar();
+            return;
+        }
+        if (d.lifecycle) {
+            const sp = spec();
+            sp.lifecycle = e.target.checked;
             syncBar();
             return;
         }
@@ -1192,10 +1279,13 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
             for (const [t, sp] of Object.entries(draft[s])) {
                 const fields = sp.fields
                     .filter((f) => f.name || f.label)
-                    .map(({ name, label, type: ft, required, values }) => ({
+                    .map(({ name, label, type: ft, required, values, formula }) => ({
                         name: name || String(label || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''),
-                        label, type: ft, required: !!required, values: ft === 'choice' ? values : [],
+                        label, type: ft, required: ft === 'calculated' ? false : !!required, values: ft === 'choice' ? values : [],
+                        ...(ft === 'calculated' ? { formula: String(formula || '').trim() } : {}),
                     }));
+                // The children it takes (STORY-0082), only where it names them.
+                const children = Array.isArray(sp.children) ? { children: sp.children.filter((c) => here.has(c)) } : {};
                 const statuses = sp.statuses
                     .filter((x) => x.name || x.label)
                     .map(({ name, label, category, after, role, resolutions, resolution }) => ({
@@ -1216,7 +1306,8 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
                         ...(String(sp.icon || '').trim() ? { icon: String(sp.icon).trim() } : {}),
                         ...(String(sp.color || '').trim() ? { color: String(sp.color).trim() } : {}),
                         ...(sp.from ? { from: sp.from } : {}),
-                        parents: (sp.parents || []).filter((p) => here.has(p) && p !== t), retired: !!sp.retired,
+                        parents: (sp.parents || []).filter((p) => here.has(p) && p !== t), ...children,
+                        ...(sp.lifecycle === false ? { lifecycle: false } : {}), retired: !!sp.retired,
                         fields, hidden: sp.hidden, statuses,
                     };
                     continue;
@@ -1231,6 +1322,7 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
                     ...(said(sp.color) ? { color: said(sp.color) } : {}),
                     ...(Array.isArray(sp.parents) ? { parents: sp.parents.filter((p) => here.has(p) && p !== t) } : {}),
                     ...(sp.retired ? { retired: true } : {}),
+                    ...children,
                 };
                 if (!fields.length && !statuses.length && !sp.hidden.length && !overrides && !Object.keys(look).length) continue;
                 out[s][t] = { ...look, fields, hidden: sp.hidden, statuses, ...(overrides ? { overrides } : {}) };

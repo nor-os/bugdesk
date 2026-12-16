@@ -615,6 +615,10 @@ string? ApplyFields(ref string text, string store, string type, Dictionary<strin
     foreach (var f in spec.Fields)
     {
         var present = given.TryGetValue(f.Name, out var raw);
+        // A calculated value is the formula's (STORY-0081): whatever a page,
+        // a flow or a convert sends for it is not written. A page sends back
+        // what it was shown; refusing that would refuse the whole save.
+        if (f.Calculated) continue;
         if (creating && f.Required && (!present || string.IsNullOrWhiteSpace(raw)))
             return $"{f.Label} is required.";
         if (!present) continue;
@@ -1891,6 +1895,9 @@ app.MapPost("/api/backlog", async (HttpRequest req) =>
     // the tree, so it is rejected rather than stored and quietly orphaned.
     if (parent > 0 && all.All(i => i.Id != parent))
         return Results.Json(new { ok = false, error = $"no backlog item #{parent} to parent this to" }, json, statusCode: 400);
+    // A parent whose type names the children it takes says which (STORY-0082).
+    if (parent > 0 && Req.Store.Project.RecordTypes().ChildProblem("backlog", all.First(i => i.Id == parent).Type, type) is { } notChild)
+        return Results.Json(new { ok = false, error = notChild }, json, statusCode: 400);
 
     // Unless the request names one, a new item starts where its type starts: its
     // `start` role, which is `draft` for every built-in type.
@@ -2078,6 +2085,18 @@ app.MapPost("/api/backlog/{id:int}", async (int id, HttpRequest req) =>
                 text = Md.SetSection(text, "## Acceptance criteria", str);
                 break;
         }
+    }
+
+    // Where the patch leaves the item must be a place its type may sit
+    // (STORY-0082) — checked only when the patch moves or retypes it, so a
+    // record already under a parent that no longer takes it still saves.
+    {
+        var finalParent = BacklogItem.ParseRef(Md.GetFrontmatter(text, "parent"));
+        var finalType = retype ?? item.Type;
+        if (finalParent > 0 && (finalParent != item.Parent || finalType != item.Type)
+            && all.FirstOrDefault(i => i.Id == finalParent) is { } host
+            && Req.Store.Project.RecordTypes().ChildProblem("backlog", host.Type, finalType) is { } notChild)
+            return Results.Json(new { ok = false, error = notChild }, json, statusCode: 400);
     }
 
     // After the loop, so a `links` array in the same patch is merged into, not over.
@@ -2637,6 +2656,10 @@ object ConfigPayload(Store s, string? slug = null) => new
     // Automations (STORY-0078): the flow editor offers them to its "Run an
     // automation" step. Whether this machine may run each is /api/automations'.
     automations = s.Project.Document()["automations"]?.DeepClone() ?? new JsonArray(),
+    // Planning (STORY-0086): currency and unit, or null while it is off.
+    planning = PlanningSettings.Read(s.Project.Document()["planning"]) is { Enabled: true } pl ? pl.ToJson() : null,
+    // The team's roles and teams (STORY-0085): an assignee picker offers them.
+    team = TeamDirectory.Read(s.Project.Document(), s.AgentsAssignable).ToJson(),
     // The store this page is on, and which of its two halves exist.
     store = new { kind = s.Kind, name = s.Name, hasBugs = s.HasBugs, hasBacklog = s.HasBacklog, @base = s.UrlBase },
     projects = ProjectList(),
@@ -2797,7 +2820,22 @@ app.MapPost("/api/project/collaborators", async (HttpRequest req) =>
     var body = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body, json) ?? new();
     if (!body.TryGetValue("collaborators", out var list) || list.ValueKind != JsonValueKind.Array)
         return Results.Json(new { ok = false, error = "collaborators array required" }, json, statusCode: 400);
-    var (saved, why, wrote) = Req.Store.Project.SetCollaborators(JsonNode.Parse(list.GetRawText())!.AsArray());
+    var incoming = JsonNode.Parse(list.GetRawText())!.AsArray();
+    // A person's team values, roles and teams (STORY-0084/0085) must suit the
+    // team's fields and name roles and teams it has: checked before anything is written.
+    var team = TeamDirectory.Read(Req.Store.Project.Document(), Req.Store.Project.AgentsAssignable);
+    foreach (var c in incoming.OfType<JsonObject>())
+    {
+        var who = c["name"]?.GetValue<string>()?.Trim() ?? "";
+        if (c["fields"] is JsonObject vals && TeamDirectory.ValuesProblem(team.Fields, vals, who) is { } bad)
+            return Results.Json(new { ok = false, error = bad }, json, statusCode: 400);
+        foreach (var (key, known) in new[] { ("roles", team.Roles), ("teams", team.Teams) })
+            if (c[key] is JsonArray names)
+                foreach (var n in names.Select(x => x?.GetValue<string>() ?? ""))
+                    if (!known.Any(k => k.Key == n))
+                        return Results.Json(new { ok = false, error = $"{who}: there is no {key[..^1]} '{n}' on the team." }, json, statusCode: 400);
+    }
+    var (saved, why, wrote) = Req.Store.Project.SetCollaborators(incoming);
     if (why is not null) return Results.Json(new { ok = false, error = why }, json, statusCode: 409);
     // Our own write: the browsers hear it once, as "team" below, not a second
     // time as project.json changing behind BugDesk's back.
@@ -2805,6 +2843,249 @@ app.MapPost("/api/project/collaborators", async (HttpRequest req) =>
     // Every other open window's Team editor and pickers follow (STORY-0076).
     Req.Store.Team?.Announce();
     return Results.Json(new { ok = true, collaborators = saved, assignees = Req.Store.Project.Assignees() }, json);
+});
+
+// ---- Team fields, roles and teams (STORY-0084, STORY-0085) ------------------
+// `team` in project.json: the fields every person, role and team can have, and
+// the roles and teams that stand in for a person as an assignee. A person's own
+// values ride with the roster (POST /api/project/collaborators).
+
+app.MapGet("/api/project/team", () =>
+{
+    var doc = Req.Store.Project.Document();
+    var team = TeamDirectory.Read(doc, Req.Store.Project.AgentsAssignable);
+    return Results.Json(new
+    {
+        ok = true, team = team.ToJson(), warnings = team.Warnings,
+        collaborators = Req.Store.Project.Collaborators(),
+        planning = PlanningSettings.Read(doc["planning"]) is { Enabled: true } p ? p.ToJson() : null,
+    }, json);
+});
+
+app.MapPost("/api/project/team", async (HttpRequest req) =>
+{
+    var body = JsonNode.Parse(await new StreamReader(req.Body).ReadToEndAsync()) as JsonObject;
+    if (body is null) return Results.Json(new { ok = false, error = "a team object is required" }, json, statusCode: 400);
+    var next = new JsonObject
+    {
+        ["fields"] = body["fields"]?.DeepClone() ?? new JsonArray(),
+        ["roles"] = body["roles"]?.DeepClone() ?? new JsonArray(),
+        ["teams"] = body["teams"]?.DeepClone() ?? new JsonArray(),
+    };
+    // Read as it would be read: any problem refuses the whole save.
+    var check = TeamDirectory.Read(new JsonObject { ["team"] = next.DeepClone() });
+    if (check.Warnings.Count > 0) return Results.Json(new { ok = false, error = string.Join(" ", check.Warnings) }, json, statusCode: 400);
+    foreach (var m in check.Roles.Concat(check.Teams))
+        if (TeamDirectory.ValuesProblem(check.Fields, m.Values, m.Label) is { } bad)
+            return Results.Json(new { ok = false, error = bad }, json, statusCode: 400);
+    var why = Req.Store.Project.Update(doc =>
+    {
+        // A field the team no longer has, or a role or team that is gone, is
+        // refused while a person still holds a value or membership for it: the
+        // value would stay in the file with nothing to show it.
+        foreach (var p in (doc["collaborators"] as JsonArray ?? new()).OfType<JsonObject>())
+        {
+            var who = p["name"]?.GetValue<string>() ?? "";
+            if (p["fields"] is JsonObject vals)
+                foreach (var (name, _) in vals)
+                    if (!check.Fields.Any(f => f.Name == name))
+                        return $"{who} still has a value for '{name}'; clear it in Team before removing the field.";
+            foreach (var (key, known) in new[] { ("roles", check.Roles), ("teams", check.Teams) })
+                if (p[key] is JsonArray names)
+                    foreach (var n in names.Select(x => x?.GetValue<string>() ?? ""))
+                        if (!known.Any(k => k.Key == n))
+                            return $"{who} still belongs to the {key[..^1]} '{n}'; take them out of it first.";
+        }
+        doc["team"] = next;
+        return null;
+    });
+    if (why is not null) return Results.Json(new { ok = false, error = why }, json, statusCode: 400);
+    Req.Store.Team?.Announce();
+    return Results.Json(new { ok = true, team = check.ToJson() }, json);
+});
+
+// ---- Planning (STORY-0086) ----------------------------------------------------
+// `planning` in project.json: the project's currency and effort unit. Turning
+// planning on also sets the project up for it, once and only where nothing is
+// there yet (Planning.Install): the Allocation and Booking types, Effort, Cost,
+// Actual and Remaining on epics, stories, tasks and projects, and a dated day
+// rate and capacity on the team. All of it is the project's to change after.
+
+app.MapGet("/api/project/planning", () =>
+{
+    var doc = Req.Store.Project.Document();
+    var p = PlanningSettings.Read(doc["planning"]);
+    return Results.Json(new { ok = true, enabled = p.Enabled, planning = p.ToJson(), units = PlanningSettings.Units }, json);
+});
+
+app.MapPost("/api/project/planning", async (HttpRequest req) =>
+{
+    var body = JsonNode.Parse(await new StreamReader(req.Body).ReadToEndAsync()) as JsonObject ?? new JsonObject();
+    var problems = new List<string>();
+    var settings = PlanningSettings.Read(body["planning"] ?? new JsonObject(), problems);
+    if (problems.Count > 0) return Results.Json(new { ok = false, error = string.Join(" ", problems) }, json, statusCode: 400);
+    var install = body["install"] is JsonValue iv && iv.TryGetValue<bool>(out var ib) && ib;
+    var why = Req.Store.Project.Update(doc =>
+    {
+        doc["planning"] = settings.ToJson();
+        return install ? PlanningInstall.Apply(doc) : null;
+    });
+    if (why is not null) return Results.Json(new { ok = false, error = why }, json, statusCode: 400);
+    Req.Store.Team?.Announce();
+    return Results.Json(new { ok = true, enabled = true, planning = settings.ToJson() }, json);
+});
+
+// ---- Formulas (STORY-0081) ----------------------------------------------------
+// Settings checks a formula as it is typed: whether it reads, and, given a
+// record, what it gives there.
+
+app.MapPost("/api/formula/check", async (HttpRequest req) =>
+{
+    var body = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body, json) ?? new();
+    var formula = body.TryGetValue("formula", out var f) && f.ValueKind == JsonValueKind.String ? f.GetString() ?? "" : "";
+    if (Formula.Problem(formula) is { } bad)
+        return Results.Json(new { ok = false, error = bad.Message, pos = bad.Pos, len = bad.Len }, json);
+    return Results.Json(new { ok = true }, json);
+});
+
+// ---- Effort (STORY-0087, STORY-0088, STORY-0090) -------------------------------
+
+// Replace a record's effort rows: `{ rows: [{ period, amount }] }`, each in the
+// record's grain (its `grain` field), none twice. An empty list removes the
+// section. The rows the record's page shows as a grid are this list.
+app.MapPost("/api/backlog/{id:int}/effort", async (int id, HttpRequest req) =>
+{
+    var all = LoadBacklog(Req.Store.BacklogDir);
+    var item = all.FirstOrDefault(i => i.Id == id);
+    if (item is null) return Results.Json(new { ok = false, error = "not found" }, json, statusCode: 404);
+    var body = JsonNode.Parse(await new StreamReader(req.Body).ReadToEndAsync()) as JsonObject ?? new JsonObject();
+    var (rows, rowError) = EffortRowsOf(body["rows"]);
+    if (rowError is not null) return Results.Json(new { ok = false, error = rowError }, json, statusCode: 400);
+    var grain = item.Fields.GetValueOrDefault("grain", "").Trim().ToLowerInvariant();
+    if (Effort.Problem(grain, rows) is { } bad) return Results.Json(new { ok = false, error = bad }, json, statusCode: 400);
+    var path = Path.Combine(Req.Store.BacklogDir, item.FileName);
+    using (var hold = await Req.Store.HoldRecord(path))
+    {
+        var text = await Store.ReadRecordText(path);
+        // A grid opened before somebody else's save is not saved over it.
+        var expected = body["expectUpdated"] is JsonValue ev && ev.TryGetValue<string>(out var es) ? es.Trim() : "";
+        var actual = (Md.GetFrontmatter(text, "updated") ?? "").Trim();
+        if (expected.Length > 0 && actual != expected)
+            return Results.Json(new { ok = false, conflict = true, error = $"the record changed on disk since it was opened (it now says updated {actual}); not saved over it" }, json, statusCode: 409);
+        await Req.Store.WriteRecord(path, Md.SetFrontmatter(Effort.Set(text, rows), "updated", Md.Now()), held: hold);
+    }
+    var reloaded = LoadBacklog(Req.Store.BacklogDir);
+    return Results.Json(new { ok = true, item = FullItem(reloaded, reloaded.First(i => i.Id == id)) }, json);
+});
+
+// Log effort on a record without opening a child (STORY-0088): `{ assignee,
+// period, amount }` adds the amount to that period of the assignee's booking
+// under the record — the first one in the period's grain — and files a booking
+// when there is none. Its answer is the record the effort was logged ON.
+app.MapPost("/api/backlog/{id:int}/log-effort", async (int id, HttpRequest req) =>
+{
+    var all = LoadBacklog(Req.Store.BacklogDir);
+    var item = all.FirstOrDefault(i => i.Id == id);
+    if (item is null) return Results.Json(new { ok = false, error = "not found" }, json, statusCode: 404);
+    var body = JsonNode.Parse(await new StreamReader(req.Body).ReadToEndAsync()) as JsonObject ?? new JsonObject();
+    string S(string k) => body[k] is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim() : "";
+    var who = S("assignee");
+    if (who.Length == 0) who = Req.Store.Users.HumanAuthor;
+    var period = S("period");
+    var grain = Effort.GrainOf(period);
+    if (grain is null) return Results.Json(new { ok = false, error = $"'{period}' is not a period (2027, 2027-01 or 2027-01-05)." }, json, statusCode: 400);
+    double amount;
+    if (body["amount"] is JsonValue av && av.TryGetValue<double>(out var ad)) amount = ad;
+    else if (!double.TryParse(S("amount"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out amount))
+        return Results.Json(new { ok = false, error = "amount must be a number" }, json, statusCode: 400);
+    if (amount <= 0) return Results.Json(new { ok = false, error = "amount must be more than 0" }, json, statusCode: 400);
+
+    var types = Req.Store.Project.RecordTypes();
+    var bookingType = types.Find("backlog", "booking");
+    if (bookingType is null)
+        return Results.Json(new { ok = false, error = "this project has no Booking type; turn planning on in Settings › Planning" }, json, statusCode: 400);
+    if (types.ChildProblem("backlog", item.Type, "booking") is { } notChild)
+        return Results.Json(new { ok = false, error = notChild }, json, statusCode: 400);
+
+    var booking = all.Where(i => i.Parent == id && i.Type == "booking"
+                                 && string.Equals(i.Assignee.Trim(), who, StringComparison.OrdinalIgnoreCase)
+                                 && i.Fields.GetValueOrDefault("grain", "").Trim().ToLowerInvariant() == grain)
+                     .OrderBy(i => i.Id).FirstOrDefault();
+    if (booking is null)
+    {
+        var fresh = new BacklogItem
+        {
+            Id = RecordIds.NextFor("backlog", Req.Store.BacklogDir, Path.Combine(Req.Store.ConfigDir, "trash"), all.Select(i => i.Id)),
+            Type = "booking",
+            Title = $"{who} on {item.Title}",
+            Status = types.StartOf("backlog", "booking"),
+            Parent = id,
+            Assignee = who,
+            Reporter = Req.Store.Users.HumanAuthor,
+            Subsystem = item.Subsystem,
+            Created = Md.Today(),
+            Updated = Md.Now(),
+            Effort = Effort.Render(new[] { new EffortRow(period, amount) }),
+        };
+        fresh.Fields["grain"] = grain;
+        await Req.Store.WriteRecord(Path.Combine(Req.Store.BacklogDir, fresh.FileName), fresh.Render());
+    }
+    else
+    {
+        var path = Path.Combine(Req.Store.BacklogDir, booking.FileName);
+        using var hold = await Req.Store.HoldRecord(path);
+        var text = await Store.ReadRecordText(path);
+        var current = BacklogItem.ParseText(path, text)?.EffortRows() ?? new List<EffortRow>();
+        var rows = current.Any(r => r.Period == period)
+            ? current.Select(r => r.Period == period ? r with { Amount = r.Amount + amount } : r).ToList()
+            : current.Append(new EffortRow(period, amount)).OrderBy(r => r.Period, StringComparer.Ordinal).ToList();
+        await Req.Store.WriteRecord(path, Md.SetFrontmatter(Effort.Set(text, rows), "updated", Md.Now()), held: hold);
+    }
+    var reloaded = LoadBacklog(Req.Store.BacklogDir);
+    return Results.Json(new { ok = true, item = FullItem(reloaded, reloaded.First(i => i.Id == id)) }, json);
+});
+
+// Every effort row as CSV (STORY-0090): the whole backlog, or `root`'s subtree.
+// One line per row, planned (allocations) and actual (bookings) told apart, with
+// the record it sits under and that record's epic, so the totals can be checked
+// against the epic's own Effort and Cost.
+app.MapGet("/api/backlog/effort.csv", (int? root) =>
+{
+    var all = LoadBacklog(Req.Store.BacklogDir);
+    var calc = BacklogCalc.For(all, Req.Store.Project);
+    var byId = BacklogIndex.For(all).ById;
+    var inScope = root is > 0 ? Descendants(all, root.Value).Append(root.Value).ToHashSet() : null;
+    var sb = new StringBuilder();
+    static string Cell(string s) => s.IndexOfAny(new[] { ',', '"', '\n', '\r' }) >= 0 ? $"\"{s.Replace("\"", "\"\"")}\"" : s;
+    sb.Append("record,type,kind,title,parent,parent_title,epic,assignee,commitment,period,start,effort,rate,cost,currency\r\n");
+    var rateField = calc.Team.FieldNamed("dayrate");
+    foreach (var i in all.OrderBy(x => x.Id))
+    {
+        if (inScope is not null && !inScope.Contains(i.Id)) continue;
+        var rows = i.EffortRows();
+        if (rows.Count == 0) continue;
+        var parent = byId.GetValueOrDefault(i.Parent);
+        var epic = Ancestors(all, i.Id).Select(a => byId.GetValueOrDefault(a)).FirstOrDefault(a => a?.Type == "epic");
+        var who = calc.Team.Resolve(i.Assignee);
+        var kind = i.Type == "booking" ? "actual" : "planned";
+        foreach (var r in rows)
+        {
+            var rateText = who is not null && rateField is not null ? calc.Team.ValueAt(who, rateField, r.Start) ?? "" : "";
+            var days = calc.Planning.Unit == "hour" ? r.Amount / calc.Planning.HoursPerDay : r.Amount;
+            var cost = double.TryParse(rateText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var rate)
+                ? Formula.Show(days * rate) : "";
+            sb.Append(string.Join(",", new[]
+            {
+                Numbering.Current.Format("backlog", i.Type, i.Id), i.Type, kind, i.Title,
+                parent is null ? "" : Numbering.Current.Format("backlog", parent.Type, parent.Id), parent?.Title ?? "",
+                epic is null ? "" : Numbering.Current.Format("backlog", epic.Type, epic.Id),
+                i.Assignee, i.Fields.GetValueOrDefault("commitment", ""), r.Period, r.Start,
+                Formula.Show(r.Amount), rateText, cost, calc.Planning.Currency,
+            }.Select(Cell))).Append("\r\n");
+        }
+    }
+    var name = root is > 0 && byId.GetValueOrDefault(root.Value) is { } rt ? $"effort-{Numbering.Current.Format("backlog", rt.Type, rt.Id)}.csv" : "effort.csv";
+    return Results.File(Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(sb.ToString())).ToArray(), "text/csv; charset=utf-8", name);
 });
 
 // The record schema, saved from Settings. Checked strictly: any problem refuses
@@ -4580,6 +4861,27 @@ static Bug? LoadOne(string dir, int id) =>
 static IReadOnlyList<BacklogItem> LoadBacklog(string dir) =>
     Directory.Exists(dir) ? Records.Backlog(dir).All() : Array.Empty<BacklogItem>();
 
+/// The rows a request sends: `[{ period, amount }]`, or why they are not rows.
+static (List<EffortRow> Rows, string? Error) EffortRowsOf(JsonNode? node)
+{
+    var rows = new List<EffortRow>();
+    if (node is null) return (rows, null);
+    if (node is not JsonArray arr) return (rows, "rows must be a list of { period, amount }");
+    foreach (var r in arr)
+    {
+        var period = r?["period"] is JsonValue pv && pv.TryGetValue<string>(out var ps) ? ps.Trim() : "";
+        double amount;
+        if (r?["amount"] is JsonValue av && av.TryGetValue<double>(out var ad)) amount = ad;
+        else if (r?["amount"] is JsonValue sv && sv.TryGetValue<string>(out var ss)
+                 && double.TryParse(ss, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var sd)) amount = sd;
+        else if (r?["amount"] is JsonValue ev && ev.TryGetValue<string>(out var es) && es.Trim().Length == 0) continue;   // an empty cell
+        else return (rows, $"the effort for {period} is not a number");
+        if (amount == 0) continue;   // a cell set to 0 is no row
+        rows.Add(new EffortRow(period, amount));
+    }
+    return (rows.OrderBy(r => r.Period, StringComparer.Ordinal).ToList(), null);
+}
+
 /// Ids from `id` up to the root, exclusive of `id` itself.
 static List<int> Ancestors(IReadOnlyList<BacklogItem> all, int id)
 {
@@ -4683,9 +4985,10 @@ static List<object> BacklogSummaries(string dir)
     foreach (var item in all.OrderBy(i => i.Id))
         if (seen.Add(item.Id)) ordered.Add(item);
 
+    var calc = BacklogCalc.For(all, Req.Store.Project);
     return ordered
         .Select(i => i.ToSummary(EffectivePhase(all, i), childCount.GetValueOrDefault(i.Id),
-                                 EffectiveDue(all, i)))
+                                 EffectiveDue(all, i), calc))
         .ToList();
 }
 
@@ -4695,6 +4998,8 @@ static List<object> BacklogSummaries(string dir)
 static object FullItem(IReadOnlyList<BacklogItem> all, BacklogItem item)
 {
     var childCount = all.Count(i => i.Parent == item.Id);
+    var calc = BacklogCalc.For(all, Req.Store.Project);
+    var errors = calc.Errors(item);
     return new
     {
         id = item.Id, type = item.Type, title = item.Title, status = item.Status, stage = item.Stage,
@@ -4704,7 +5009,9 @@ static object FullItem(IReadOnlyList<BacklogItem> all, BacklogItem item)
         due = item.Due, effectiveDue = EffectiveDue(all, item),
         points = item.Points, subsystem = item.Subsystem,
         labels = item.Labels, links = item.Links, resolution = item.Resolution, created = item.Created, updated = item.Updated,
-        fields = item.Fields, convertedTo = item.ConvertedTo, convertedFrom = item.ConvertedFrom,
+        fields = calc.Fields(item), convertedTo = item.ConvertedTo, convertedFrom = item.ConvertedFrom,
+        calcErrors = errors.Count > 0 ? errors : null,
+        rows = item.EffortRows().Select(r => new { period = r.Period, amount = r.Amount }).ToList(),
         description = item.Description, acceptance = item.Acceptance, criteria = item.Criteria(),
         comments = item.Comments, history = item.History, children = childCount,
         ancestors = Ancestors(all, item.Id)
@@ -4715,7 +5022,9 @@ static object FullItem(IReadOnlyList<BacklogItem> all, BacklogItem item)
             .OrderBy(i => i.TypeOrder).ThenBy(i => i.Id)
             .Select(c => new { id = c.Id, type = c.Type, title = c.Title, status = c.Status,
                                points = c.Points, assignee = c.Assignee,
-                               due = c.Due, effectiveDue = EffectiveDue(all, c) })
+                               due = c.Due, effectiveDue = EffectiveDue(all, c),
+                               fields = calc.Fields(c), updated = c.Updated,
+                               rows = c.EffortRows().Select(r => new { period = r.Period, amount = r.Amount }).ToList() })
             .ToList(),
     };
 }

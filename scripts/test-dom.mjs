@@ -138,12 +138,12 @@ const mountSettings = async (opts = {}) => {
     return { host, page, done: () => { page.dispose(); host.remove(); } };
 };
 
-await t('the sidebar is You (Profile, Behaviour), then This project (Record types, Workflow, Team, Alerts, Automations, Git)', async () => {
+await t('the sidebar is You (Profile, Behaviour), then This project (Record types, Workflow, Team, Planning, Alerts, Automations, Git)', async () => {
     const { host, done } = await mountSettings();
     const nav = [...host.querySelectorAll('.settings-page__sidebar .tree-view > *')].map((el) =>
         el.classList.contains('settings-page__section') ? `# ${el.textContent.trim()}` : el.dataset.category);
     assert.deepEqual(nav, ['# You', 'profile', 'behaviour',
-        '# This project', 'recordTypes', 'workflow', 'team', 'alerts', 'automations', 'git']);
+        '# This project', 'recordTypes', 'workflow', 'team', 'planning', 'alerts', 'automations', 'git']);
     done();
 });
 
@@ -2164,6 +2164,82 @@ await t('Record types: Retire and Restore a type of the project\'s own; Delete a
         schemaMod.setSchema(null);
         put('fetch', realFetchLocal);
     }
+});
+
+await t('a calculated field shows read-only with its formula, says why it could not be worked out, and is never sent back', async () => {
+    const schemaMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const { mountCustomFields } = await import(pathToFileURL(join(UI, 'ticketdesk', 'custom_fields.js')).href);
+    schemaMod.setSchema({ types: { backlog: { story: { fields: [
+        { name: 'size', label: 'Size', type: 'number', required: false, values: [] },
+        { name: 'effort', label: 'Effort', type: 'calculated', formula: 'SUM([Children].[Effort])', required: false, values: [] },
+        { name: 'cost', label: 'Cost', type: 'calculated', formula: '[Assignee].[Day rate] * [Effort]', required: false, values: [] },
+    ], hidden: [] } } }, warnings: [] });
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const ctl = mountCustomFields(el, { store: 'backlog', type: 'story', values: { size: '3', effort: '12.5', cost: '' },
+        errors: { cost: "the assignee has no field 'Day rate'" } });
+    try {
+        const effort = el.querySelector('[data-calc="effort"]');
+        assert.ok(effort?.readOnly, 'a calculated field is editable');
+        assert.match(effort.title, /SUM\(\[Children\]\.\[Effort\]\)/);
+        assert.ok(el.querySelector('[data-calc="cost"]').classList.contains('bd-calc--error'));
+        assert.match(el.querySelector('[data-calc="cost"]').title, /Day rate/);
+        el.querySelector('[data-cf="size"]').value = '5';
+        el.querySelector('[data-cf="size"]').dispatchEvent(new Event('input', { bubbles: true }));
+        assert.deepEqual(ctl.collect(), { size: '5' }, 'a calculated value was sent');
+        assert.equal(ctl.validate(), null);
+        // A save moved the value: the box follows without a redraw.
+        ctl.rebase({ size: '5', effort: '20', cost: '16000' }, {});
+        assert.equal(el.querySelector('[data-calc="effort"]').value, schemaMod.displayValue({ type: 'calculated' }, '20'));
+        assert.equal(el.querySelector('[data-calc="cost"]').classList.contains('bd-calc--error'), true, 'rebase redraws nothing');
+    } finally {
+        ctl.destroy();
+        el.remove();
+        schemaMod.setSchema(null);
+    }
+});
+
+await t('a type that names its children offers only those, and a type with no lifecycle is never a child to work or a row to list', async () => {
+    const schemaMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const allocation = { custom: true, label: 'Allocation', plural: 'Allocations', parents: ['epic', 'story', 'task'], children: [],
+        lifecycle: false, fields: [], hidden: [], statuses: [{ name: 'planned', label: 'Planned', category: 'finished' }] };
+    schemaMod.setSchema({ types: { backlog: { allocation, epic: { children: ['story', 'allocation'], fields: [], hidden: [], statuses: [] } } }, warnings: [] });
+    try {
+        assert.deepEqual(schemaMod.childTypes('backlog', 'epic'), ['story']);
+        assert.ok(!schemaMod.childTypes('backlog', 'story').includes('allocation'));
+        assert.deepEqual(schemaMod.childTypes('backlog', 'allocation'), []);
+        assert.equal(schemaMod.takesChild('backlog', 'epic', 'task'), false);
+        assert.equal(schemaMod.takesChild('backlog', 'story', 'task'), true, 'a type with no rule takes any');
+        assert.equal(schemaMod.hasLifecycle('backlog', 'allocation'), false);
+        assert.equal(schemaMod.hasLifecycle('backlog', 'story'), true);
+        assert.deepEqual(schemaMod.detailTypes('backlog'), ['allocation']);
+    } finally {
+        schemaMod.setSchema(null);
+    }
+});
+
+await t('planning: periods step by their grain, a year row spreads over its months, and a dated team value is read at the date', async () => {
+    const plan = await import(pathToFileURL(join(UI, 'ticketdesk', 'planning.js')).href);
+    const cap = await import(pathToFileURL(join(UI, 'ticketdesk', 'capacity.js')).href);
+    assert.equal(plan.nextPeriod('2026-12'), '2027-01');
+    assert.equal(plan.nextPeriod('2027-01', -1), '2026-12');
+    assert.equal(plan.nextPeriod('2027-02-28'), '2027-03-01');
+    assert.equal(plan.nextPeriod('2027'), '2028');
+    assert.equal(plan.grainOf('2027-1'), null);
+    assert.deepEqual(plan.gridPeriods([{ period: '2027-03', amount: 1 }], '2027-01', 2), ['2027-01', '2027-02', '2027-03']);
+    const m = cap.byMonth([{ period: '2027', amount: 24 }, { period: '2027-01-05', amount: 1 }, { period: '2027-01', amount: 3 }]);
+    assert.equal(m.get('2027-01'), 6);
+    assert.equal(m.get('2027-12'), 2);
+    const team = {
+        roles: [{ name: 'dev', fields: { capacity: [{ value: '15' }] } }], teams: [],
+        people: [{ name: 'alice', roles: ['dev'], fields: { capacity: [{ value: '10', to: '2026-12-31' }, { value: '12', from: '2027-01-01' }] } },
+                 { name: 'bob', roles: ['dev'], fields: {} }],
+    };
+    assert.equal(cap.teamValueAt(team, 'alice', 'capacity', '2026-12-01'), '10');
+    assert.equal(cap.teamValueAt(team, 'Alice', 'capacity', '2027-02-01'), '12');
+    assert.equal(cap.teamValueAt(team, 'bob', 'capacity', '2027-02-01'), '15', 'not the role\'s');
+    assert.equal(cap.teamValueAt(team, 'role:dev', 'capacity', '2027-02-01'), '15');
+    assert.equal(cap.teamValueAt(team, 'carol', 'capacity', '2027-02-01'), null);
 });
 
 await t('Record types: taking off a store\'s last customisation is saved — the store is sent as {}, not left out for the bridge to keep', async () => {
@@ -7112,7 +7188,7 @@ console.log('\nThe top bar');
         assert.ok(!buttons[0].classList.contains('twm-has-tooltip') && !buttons[0].dataset.tooltip, 'the hamburger has no tooltip');
         buttons[0].click();
         const list = el.querySelector('.twm-menubar__menu');
-        assert.deepEqual(rows(list), ['Profile', 'Behaviour', 'Record types', 'Workflow', 'Team', 'Alerts', 'Automations', 'Git',
+        assert.deepEqual(rows(list), ['Profile', 'Behaviour', 'Record types', 'Workflow', 'Team', 'Planning', 'Alerts', 'Automations', 'Git',
             'Change your name…', 'Help']);
         assert.ok(!rows(list).includes('Settings'), 'no Settings entry: its pages are the entries');
         bar0.open('help');

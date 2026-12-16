@@ -65,7 +65,7 @@ import { attachRecordTypeahead, openRecordPicker } from './item_picker.js';
 import { attachSelect, setRowVisible } from './select_field.js';
 import { mountCustomFields } from './custom_fields.js';
 import {
-    customStatus, displayValue, isHidden, ladderOf, offeredTypes, putDownStatus, resolutionChoices, roleOf, roleStatus, snoozeNotice,
+    customStatus, displayValue, hasLifecycle, isHidden, ladderOf, offeredTypes, putDownStatus, resolutionChoices, roleOf, roleStatus, snoozeNotice,
     sortValue as schemaSortValue, startStatus, statusKnown, statusesOf, storeFields as customColumns, typeInfo,
 } from './schema.js';
 import { actionsFor, defaultActions, duplicateAllowed, typeActions } from './workflow.js';
@@ -2340,6 +2340,9 @@ export function backlogTeam(items) {
     for (const i of items) {
         const who = String(i.assignee || '').trim();
         if (!who) continue;                       // unassigned is not a person
+        // An allocation or booking (STORY-0083) plans or logs work; it is not
+        // work of its own to count, and a role or team is nobody's row.
+        if (!hasLifecycle('backlog', i.type) || /^(role|team):/.test(who)) continue;
         const key = who.toLowerCase();
         if (!seen.has(key)) seen.set(key, { name: who, open: 0 });
         // Finished by its type's categories — done, dropped, or a finished status

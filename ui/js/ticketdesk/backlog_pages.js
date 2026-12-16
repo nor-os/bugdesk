@@ -32,8 +32,10 @@ import { namespaceContent } from '../tiling/kind_taxonomy.js';
 import { setKindPrefix } from '../core/page_config.js';
 import { attachSelect, setRowVisible } from './select_field.js';
 import { mountCustomFields } from './custom_fields.js';
+import { isPlanRecord, mountAllocations, mountEffortGrid, placeholderChoices, planning, takesAllocations } from './planning.js';
+import { mountCapacity } from './capacity.js';
 import {
-    authorsPhase as typeAuthorsPhase, displayValue, hiddenForAll, isCustomType, isHidden, offeredTypes, parentTypes, recordTypes, resolutionChoices,
+    authorsPhase as typeAuthorsPhase, customFields, displayValue, hasLifecycle, hiddenForAll, isCustomType, isHidden, offeredTypes, parentTypes, recordTypes, resolutionChoices,
     putDownStatus, roleOf, roleStatus, snoozeNotice, sortValue as schemaSortValue, startStatus, statusKnown, storeFields, typeColorAttrs, typeInfo,
     withCustomStatuses,
 } from './schema.js';
@@ -69,7 +71,7 @@ import {
     ITEMS, PHASES, TRACKER, TYPES,
     DUE_LABEL, collapsibleIds, dueState, duePhrase, fetchItem, humanizeItemStatus,
     dueOf, dueOverrun, isClosedItem, isGated, itemLabel, itemRef, LADDER, ladderFor,
-    loadBacklog, parentTypesFor,
+    isWork, loadBacklog, parentTypesFor,
     patchItem, postItemComment,
     REFINEMENT_RULES, refinementGaps, flatRows, stageActions, stageOf, statusPillClass, treeRows,
     typeIconOf, typeLabelOf,
@@ -823,6 +825,10 @@ function mountItem(host, props, ctx) {
                 <div class="td-group__title">Acceptance criteria</div>
                 <div class="td-group__body" data-slot="acceptance"></div>
             </section>
+            <section class="td-group bd-plan" data-slot="planbox" hidden>
+                <div class="td-group__title" data-slot="plantitle">Allocations</div>
+                <div class="td-group__body" data-slot="plan"></div>
+            </section>
             <section class="td-group" data-slot="childrenbox" hidden>
                 <div class="td-group__title">Children
                     <span class="td-group__actions">
@@ -1076,11 +1082,12 @@ function mountItem(host, props, ctx) {
         const cfSlot = host.querySelector('[data-slot="customfields"]');
         if (!customFieldsCtl && cfSlot) {
             customFieldsCtl = mountCustomFields(cfSlot, {
-                store: 'backlog', type: item.type, values: item.fields || {}, onChange: () => setDirty(true),
+                store: 'backlog', type: item.type, values: item.fields || {}, errors: item.calcErrors || {},
+                onChange: () => setDirty(true),
             });
         } else {
             customFieldsCtl?.setType(item.type);
-            customFieldsCtl?.set(item.fields || {});
+            customFieldsCtl?.set(item.fields || {}, item.calcErrors || {});
         }
 
         try { tagInput?.destroy(); } catch { /* first render */ }
@@ -1127,7 +1134,8 @@ function mountItem(host, props, ctx) {
             value: item.type,
         });
         attach('assignee', {
-            optionsFor: assigneeChoices,
+            // Roles and teams stand in for a person (STORY-0085).
+            optionsFor: () => [...assigneeChoices(), ...placeholderChoices()],
             value: item.assignee || '', emptyLabel: 'Unassigned', allowNew: true,
             // Naming somebody not on the roster adds them to it when the item
             // is saved: the bridge does it for every route a record is assigned
@@ -1376,9 +1384,55 @@ function mountItem(host, props, ctx) {
 
     /* ── children ───────────────────────────────────────────────── */
 
+    /* ── the plan: allocations, bookings, effort (EPIC-0080) ─────── */
+
+    let planCtl = null;
+    const renderPlan = (unfold = 0) => {
+        const box = $('[data-slot="planbox"]');
+        const slot = $('[data-slot="plan"]');
+        const title = $('[data-slot="plantitle"]');
+        // An allocation's or booking's own page: its periods.
+        if (isPlanRecord(item.type)) {
+            box.hidden = false;
+            title.textContent = 'Effort';
+            planCtl = null;
+            mountEffortGrid(slot, { item, status: statusLine, onSaved: (saved) => applyFresh(saved) });
+            return;
+        }
+        const planned = (item.childItems || []).some((c) => isPlanRecord(c.type));
+        box.hidden = !takesAllocations(item.type) && !planned;
+        if (box.hidden) { planCtl = null; return; }
+        title.textContent = 'Allocations';
+        if (planCtl?.dirty()) return;
+        planCtl = mountAllocations(slot, {
+            item, status: statusLine, unfold,
+            open: (cid) => ctx.wm?.openInTabFromContext?.(ctx, KIND.item, { id: String(cid), label: `#${cid}` }),
+            // A child changed: re-read this record for its new totals, keeping
+            // whatever is being edited above.
+            onChanged: async (saved, keep = 0) => {
+                try {
+                    const fresh = saved || await fetchItem(item.id);
+                    item.childItems = fresh.childItems;
+                    item.fields = { ...item.fields, ...calculatedOf(fresh) };
+                    item.calcErrors = fresh.calcErrors;
+                    customFieldsCtl?.rebase({ ...(item.fields || {}) }, item.calcErrors || {});
+                    planCtl = null;
+                    renderPlan(keep);
+                    renderChildren();
+                    await broadcast();
+                } catch (err) { statusLine(`Reload failed: ${err?.message || err}`); }
+            },
+        });
+    };
+    /** Only a record's calculated values: what a child's change moves. */
+    const calculatedOf = (fresh) => Object.fromEntries(customFields('backlog', fresh.type)
+        .filter((f) => f.type === 'calculated').map((f) => [f.name, fresh.fields?.[f.name] ?? '']));
+
     const renderChildren = () => {
         const box = $('[data-slot="childrenbox"]');
-        const kids = Array.isArray(item.childItems) ? item.childItems : [];
+        // A record with no lifecycle of its own (an allocation, STORY-0083) is
+        // not work to list here: the Allocations section shows it.
+        const kids = (Array.isArray(item.childItems) ? item.childItems : []).filter((c) => hasLifecycle('backlog', c.type));
         const canFile = childTypesFor(item.type).length > 0;
         box.hidden = !canFile && kids.length === 0;
         // Children it already has stay listed; New files none when no type may
@@ -1777,6 +1831,7 @@ function mountItem(host, props, ctx) {
         renderStages();
         renderRefinement();
         renderAcceptance();
+        renderPlan();
         renderChildren();
         renderLinks();
         renderDesc();
@@ -1864,7 +1919,7 @@ function mountItem(host, props, ctx) {
                     renderRefinement();
                 }
                 if (landing?.type === patch.type) landing = null;      // done: the record is that type now
-                customFieldsCtl?.rebase(saved.fields || {});
+                customFieldsCtl?.rebase(saved.fields || {}, saved.calcErrors || {});
                 if (edits === editsAtStart) {
                     dirty = false;
                     const sv = $('[data-a="save"]'), cc = $('[data-a="cancel"]');
@@ -2253,7 +2308,8 @@ const navAction = (act, glyph, label, danger = false) =>
 export function mountBacklogRail(host, ctx) {
     const open = (p) => ctx.wm?.openInPrimary?.(KIND.list, p);
     const openFilter = (f) => open({ filter: f.key || f.id, label: f.label });
-    const countFor = (expr) => ITEMS.filter(matcherFor(expr)).length;
+    // What a view lists: an allocation or booking is not work of its own (STORY-0083).
+    const countFor = (expr) => { const m = matcherFor(expr); return ITEMS.filter((i) => isWork(i) && m(i)).length; };
 
     /**
      * TRACKER: projects, each with what sits under it.
@@ -2361,6 +2417,9 @@ export function mountBacklogRail(host, ctx) {
             ${viewRail.sectionsHtml({ builtins: BUILTIN_FILTERS, saved: listFilters, row: filterRow })}
 
             ${TRACKER ? trackerSection() : `
+            ${planning().enabled && KIND.capacity ? `<div class="td-nav__section">Planning</div>
+            <div class="td-nav__item" data-capacity="1" role="button" tabindex="0" title="Who is planned for how much, month by month">
+                ${icon('event_available')}<span>Capacity</span></div>` : ''}
             <div class="td-nav__section">Work packages</div>
             ${packages.length
                 ? packages.map((g) => `
@@ -2434,6 +2493,7 @@ export function mountBacklogRail(host, ctx) {
     };
 
     const activate = (el, target) => {
+        if (el.dataset.capacity) { ctx.wm?.openInPrimary?.(KIND.capacity, { label: 'Capacity' }); return; }
         if (el.dataset.epic) { open({ expr: epicExpr(el.dataset.epic), label: el.dataset.epic }); return; }
         if (el.dataset.project) { open({ expr: projectExpr(el.dataset.project), label: `${el.dataset.project} · open` }); return; }
         if (el.dataset.loose) {
@@ -2456,13 +2516,13 @@ export function mountBacklogRail(host, ctx) {
     };
 
     const onClick = (e) => {
-        const row = e.target.closest('[data-filter],[data-epic],[data-project],[data-loose],[data-phase],[data-new]');
+        const row = e.target.closest('[data-filter],[data-epic],[data-project],[data-loose],[data-phase],[data-new],[data-capacity]');
         if (row) activate(row, e.target);
     };
     const onKey = (e) => {
         if (e.key !== 'Enter' && e.key !== ' ') return;
         if (e.target.closest('.td-nav__action')) return;   // native button, already handled
-        const row = e.target.closest('[data-filter],[data-epic],[data-project],[data-loose],[data-phase],[data-new]');
+        const row = e.target.closest('[data-filter],[data-epic],[data-project],[data-loose],[data-phase],[data-new],[data-capacity]');
         if (!row) return;
         e.preventDefault();
         activate(row, null);
@@ -2512,5 +2572,7 @@ export function createBacklogContent({ eventBus, kindPrefix } = {}) {
     return namespaceContent({
         [KIND.list]: shell(KIND.list, mountBacklogBoard),
         [KIND.item]: shell(KIND.item, mountItem),
+        // The tracker's copy has no capacity page of its own.
+        ...(KIND.capacity ? { [KIND.capacity]: shell(KIND.capacity, (h, p, c) => mountCapacity(h, p, c)) } : {}),
     });
 }

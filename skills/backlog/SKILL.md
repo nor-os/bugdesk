@@ -404,6 +404,33 @@ status you move to allows; a duplicate needs `duplicate` on the status it is
 dropped into. The rules are in [`/bugs`](../bugs/SKILL.md), *Custom fields and
 statuses*.
 
+A field of type `calculated` (STORY-0081) has a `formula`, and BugDesk works
+its value out when it is read. **Never write a calculated field into a file.**
+BugDesk ignores any value for it. A type may name the `children` it takes; do
+not file or move a record under a type that does not take it. A type with
+`"lifecycle": false` has one status and no moves: file a record of it in that
+status, and never move it.
+
+**Planning** (EPIC-0080, [docs/planning.md](../../docs/planning.md)), where a
+project has turned it on:
+- An **allocation** says who works on its parent (an epic, story, task or
+  project) and how much, period by period. Its fields:
+  - `grain`: day, month or year
+  - `start`: the first period
+  - `commitment`: tentative or confirmed
+
+  It has an `## Effort` section, one line per period, in that grain:
+  `- 2027-01: 5` (month), `- 2027-01-05: 1` (day), `- 2027: 120` (year). Each
+  period appears once.
+- A **booking** is the same for effort actually spent. To log effort, add the
+  amount to the period's line of that person's booking under the record. If it
+  has none, file one with the record as its parent, the same `grain`, and the
+  person as assignee.
+- The assignee may be a person, or a role or team that stands in for one:
+  `role:developer`, `team:platform`. A placeholder is never added to the roster.
+- The parent's Effort, Cost, Actual and Remaining are calculated fields: never
+  write them.
+
 A type may also have **configured moves with flows** (`workflow.backlog.<type>`).
 Flows run only for moves made in BugDesk. When you move an item by editing its
 file, apply the move's flow yourself; how is in [`/bugs`](../bugs/SKILL.md),

@@ -249,6 +249,10 @@ const KINDS = {
         labelOf: (props) => _recordHooks.item?.labelOf?.(props) || props.label || props.id,
     },
 
+    // Who is planned for how much, month by month (STORY-0089): a page of the
+    // Backlog section, opened from its rail and from a record's Allocations.
+    capacity: { label: 'Capacity', icon: 'event_available', topNav: TRACKER ? 'tracker' : 'backlog-home' },
+
     // The create mask. Its breadcrumb sits under whichever section this
     // deployment files INTO by default — Bugs normally, Tracker in tracker
     // mode, where there is no bug queue for anything to start from. The Type

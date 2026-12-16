@@ -1,0 +1,311 @@
+/**
+ * test-server-planning.mjs — allocations, calculated fields, team fields and
+ * planning (EPIC-0080), against the REAL server.
+ *
+ * Run on purpose, like the other test-server scripts (`npm run test:server`):
+ * the server is built into a temporary folder and started over a throwaway
+ * project, and spoken to over HTTP and through the files.
+ *
+ * THE LAYOUT. One project, `demo`: an epic, a story under it and a task under
+ * the story, and a second plain project, `plain`, that never turns planning on
+ * and must read exactly as before. alice and bob are on the roster.
+ */
+
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const TMP = mkdtempSync(join(tmpdir(), 'bugdesk-planning-'));
+
+let pass = 0, fail = 0;
+const t = async (name, fn) => {
+    try { await fn(); console.log(`  ok   ${name}`); pass++; }
+    catch (err) { console.error(`  FAIL ${name}\n       ${err.message}`); fail++; }
+};
+
+const freePort = () => new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+console.log('building the server …');
+const artifacts = join(TMP, 'artifacts');
+const build = spawnSync('dotnet', ['build', join(ROOT, 'server'), '-c', 'Release', '--nologo', '-v', 'q', '--artifacts-path', artifacts],
+    { encoding: 'utf8' });
+if (build.status !== 0) { console.error(build.stdout, build.stderr); process.exit(1); }
+const dll = join(artifacts, 'bin', 'BugDesk.Server', 'release', 'BugDesk.Server.dll');
+
+const dir = join(TMP, 'run');
+const item = (front, body = 'body') =>
+    `---\n${Object.entries(front).map(([k, v]) => `${k}: ${v}`).join('\n')}\ncreated: 2026-12-01\nupdated: 2026-12-01T10:00Z\n---\n\n## Description\n\n${body}\n`;
+
+function project(name, files, doc) {
+    const root = join(dir, name);
+    for (const d of ['bugs', 'backlog', 'config']) mkdirSync(join(root, d), { recursive: true });
+    for (const [f, text] of Object.entries(files)) writeFileSync(join(root, 'backlog', f), text);
+    if (doc) writeFileSync(join(root, 'config', 'project.json'), JSON.stringify(doc, null, 2));
+    return root;
+}
+
+const demo = project('demo', {
+    'EPIC-0001.md': item({ id: 1, type: 'epic', title: '"Epic"', status: 'refined' }),
+    'STORY-0002.md': item({ id: 2, type: 'story', title: '"Story"', status: 'draft', parent: 1 }),
+    'TASK-0003.md': item({ id: 3, type: 'task', title: '"Task"', status: 'draft', parent: 2 }),
+}, {
+    collaborators: [
+        { name: 'alice', agent: 'alice_agent', added: '2026-09-01' },
+        { name: 'bob', agent: 'bob_agent', added: '2026-09-02' },
+    ],
+});
+const plain = project('plain', {
+    'STORY-0001.md': item({ id: 1, type: 'story', title: '"Story"', status: 'draft' }),
+}, null);
+const projectFile = join(demo, 'config', 'project.json');
+const doc = () => JSON.parse(readFileSync(projectFile, 'utf8'));
+
+const toml = join(dir, 'projects.toml');
+writeFileSync(toml, ['[user]', "name = 'alice'", '',
+    '[projects.demo]', `bugs = '${join(demo, 'bugs')}'`, `backlog = '${join(demo, 'backlog')}'`, `config = '${join(demo, 'config')}'`, '',
+    '[projects.plain]', `bugs = '${join(plain, 'bugs')}'`, `backlog = '${join(plain, 'backlog')}'`, `config = '${join(plain, 'config')}'`, '',
+].join('\n'));
+
+const port = await freePort();
+const env = { ...process.env, BUGDESK_PROJECTS: toml, BUGDESK_STATE: join(dir, 'state'),
+              ASPNETCORE_URLS: `http://127.0.0.1:${port}`, BUGDESK_TRACKER_HOME: join(dir, 'trackers') };
+for (const k of Object.keys(env)) if (k.startsWith('BUGDESK_') && !['BUGDESK_PROJECTS', 'BUGDESK_STATE', 'BUGDESK_TRACKER_HOME'].includes(k)) delete env[k];
+const proc = spawn('dotnet', [dll], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+let log = '';
+proc.stdout.on('data', (d) => { log += d; });
+proc.stderr.on('data', (d) => { log += d; });
+
+async function call(method, path, body, proj = 'demo') {
+    const r = await fetch(`http://127.0.0.1:${port}/p/${proj}${path}`, {
+        method,
+        headers: body === undefined ? {} : { 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await r.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch { /* csv */ }
+    return { status: r.status, body: json, text };
+}
+const get = (p, proj) => call('GET', p, undefined, proj);
+const post = (p, b, proj) => call('POST', p, b, proj);
+const itemOf = async (id) => (await get(`/api/backlog/${id}`)).body.item;
+const files = () => readdirSync(join(demo, 'backlog'));
+
+try {
+    for (let i = 0; i < 150; i++) {
+        try { if ((await fetch(`http://127.0.0.1:${port}/api/projects`)).ok) break; } catch { /* not yet */ }
+        await sleep(200);
+    }
+
+    await t('a project that never turns planning on has no allocation type and no calculated fields', async () => {
+        const r = await get('/api/project/schema', 'plain');
+        assert.equal(r.status, 200, log);
+        const names = r.body.recordTypes.backlog.map((x) => x.name);
+        assert.deepEqual(names, ['project', 'epic', 'story', 'task']);
+        assert.ok(r.body.recordTypes.backlog.every((x) => x.lifecycle === true && !('children' in x)));
+        const list = (await get('/api/backlog', 'plain')).body.items;
+        assert.deepEqual(Object.keys(list[0].fields), []);
+        const p = (await get('/api/project/planning', 'plain')).body;
+        assert.equal(p.enabled, false);
+    });
+
+    await t('the formula check reads a formula and points at what is wrong', async () => {
+        assert.equal((await post('/api/formula/check', { formula: 'SUM([Children].[Effort]) * 2' })).body.ok, true);
+        const bad = (await post('/api/formula/check', { formula: 'SUM([Children].[Effort]' })).body;
+        assert.equal(bad.ok, false);
+        assert.match(bad.error, /not closed/);
+        const fn = (await post('/api/formula/check', { formula: '[A] + FOO(1)' })).body;
+        assert.equal(fn.ok, false);
+        assert.equal(fn.pos, 6);
+    });
+
+    await t('turning planning on sets the project up: types, roll-ups, team fields, prefixes', async () => {
+        const r = await post('/api/project/planning', { planning: { currency: 'CHF', unit: 'day' }, install: true });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        const d = doc();
+        assert.equal(d.planning.currency, 'CHF');
+        assert.equal(d.schema.backlog.allocation.lifecycle, false);
+        assert.deepEqual(d.schema.backlog.allocation.children, []);
+        assert.ok(d.schema.backlog.story.fields.some((f) => f.name === 'effort' && f.type === 'calculated'));
+        // The default Snooze field stays on every type: the store is now written.
+        assert.ok(d.schema.backlog.story.fields.some((f) => f.name === 'not_before'));
+        assert.ok(d.schema.bugs.bug.fields.some((f) => f.name === 'not_before'));
+        assert.equal(d.numbering.backlog.prefix.allocation, 'ALLOC');
+        assert.ok(d.team.fields.some((f) => f.name === 'day_rate' && f.dated));
+        const s = (await get('/api/project/schema')).body;
+        assert.deepEqual(s.warnings, []);
+        const alloc = s.recordTypes.backlog.find((x) => x.name === 'allocation');
+        assert.equal(alloc.lifecycle, false);
+        assert.equal(alloc.prefix, 'ALLOC');
+    });
+
+    await t('turning it on again changes nothing the project chose', async () => {
+        const before = JSON.stringify(doc().schema);
+        const r = await post('/api/project/planning', { planning: { currency: 'CHF', unit: 'day' }, install: true });
+        assert.equal(r.status, 200);
+        assert.equal(JSON.stringify(doc().schema), before);
+    });
+
+    await t('team fields take dated values; overlapping ranges are refused', async () => {
+        const bad = await post('/api/project/collaborators', { collaborators: [
+            { name: 'alice', agent: 'alice_agent', fields: { day_rate: [
+                { value: '800', from: '2026-01-01', to: '2027-03-01' }, { value: '900', from: '2027-02-01' }] } },
+            { name: 'bob', agent: 'bob_agent' },
+        ] });
+        assert.equal(bad.status, 400);
+        assert.match(bad.body.error, /overlap/);
+        const ok = await post('/api/project/collaborators', { collaborators: [
+            { name: 'alice', agent: 'alice_agent', fields: { day_rate: [
+                { value: '800', from: '2026-01-01', to: '2027-02-28' }, { value: '900', from: '2027-03-01' }] } },
+            { name: 'bob', agent: 'bob_agent', roles: [] },
+        ] });
+        assert.equal(ok.status, 200, JSON.stringify(ok.body));
+        assert.equal(doc().collaborators[0].fields.day_rate.length, 2);
+    });
+
+    await t('roles carry their own rate', async () => {
+        const team = doc().team;
+        const r = await post('/api/project/team', { ...team, roles: [
+            { name: 'senior-dev', label: 'Senior developer', fields: { day_rate: [{ value: '1000', from: '2026-01-01' }] } }] });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        assert.equal(doc().team.roles[0].name, 'senior-dev');
+    });
+
+    let allocA, allocRole;
+    await t('an allocation is filed under a story, and nothing can be filed under an allocation', async () => {
+        const r = await post('/api/backlog', { type: 'allocation', title: 'alice on Story', parent: 2, assignee: 'alice',
+            fields: { grain: 'month', start: '2027-01', commitment: 'confirmed' } });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        allocA = r.body.item;
+        assert.equal(allocA.status, 'planned');
+        assert.ok(files().includes(`ALLOC-${String(allocA.id).padStart(4, '0')}.md`), files().join(','));
+        const under = await post('/api/backlog', { type: 'task', title: 'no', parent: allocA.id });
+        assert.equal(under.status, 400);
+        assert.match(under.body.error, /takes no records under it/);
+    });
+
+    await t('effort rows are saved in the record\'s grain, and its effort and cost follow the dated rate', async () => {
+        const wrong = await post(`/api/backlog/${allocA.id}/effort`, { rows: [{ period: '2027-01-05', amount: 2 }] });
+        assert.equal(wrong.status, 400);
+        assert.match(wrong.body.error, /by month/);
+        const r = await post(`/api/backlog/${allocA.id}/effort`, { rows: [
+            { period: '2027-01', amount: 5 }, { period: '2027-02', amount: 8 }, { period: '2027-03', amount: 4 }] });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        const text = readFileSync(join(demo, 'backlog', `ALLOC-${String(allocA.id).padStart(4, '0')}.md`), 'utf8');
+        assert.match(text, /## Effort\n\n- 2027-01: 5\n- 2027-02: 8\n- 2027-03: 4\n/);
+        const a = r.body.item;
+        assert.equal(a.fields.effort, '17');
+        // January and February at 800, March at 900.
+        assert.equal(a.fields.cost, String(13 * 800 + 4 * 900));
+        assert.equal(a.rows.length, 3);
+    });
+
+    await t('a role stands in for a person, at the role\'s rate, and is not added to the team', async () => {
+        const r = await post('/api/backlog', { type: 'allocation', title: 'senior on Task', parent: 3, assignee: 'role:senior-dev',
+            fields: { grain: 'year', start: '2027' } });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        allocRole = r.body.item;
+        const e = await post(`/api/backlog/${allocRole.id}/effort`, { rows: [{ period: '2027', amount: 2 }] });
+        assert.equal(e.body.item.fields.cost, '2000');
+        await sleep(600);
+        assert.ok(!doc().collaborators.some((c) => c.name.startsWith('role:')));
+    });
+
+    await t('the story and the epic roll up everything below them, nested', async () => {
+        const task = await itemOf(3);
+        assert.equal(task.fields.effort, '2');
+        const story = await itemOf(2);
+        assert.equal(story.fields.effort, '19');
+        assert.equal(story.fields.cost, String(13 * 800 + 4 * 900 + 2000));
+        const epic = await itemOf(1);
+        assert.equal(epic.fields.effort, '19');
+        assert.equal(epic.fields.remaining, '19');
+        const list = (await get('/api/backlog')).body.items;
+        assert.equal(list.find((x) => x.id === 1).fields.effort, '19');
+    });
+
+    await t('switching the assignee switches the rate', async () => {
+        await post('/api/project/collaborators', { collaborators: [
+            { name: 'alice', agent: 'alice_agent' },
+            { name: 'bob', agent: 'bob_agent', fields: { day_rate: [{ value: '500' }] } },
+        ] });
+        const r = await post(`/api/backlog/${allocA.id}`, { assignee: 'bob' });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        assert.equal((await itemOf(allocA.id)).fields.cost, String(17 * 500));
+        // alice kept her rates: the editor that sent no fields for her kept them.
+        assert.equal(doc().collaborators[0].fields.day_rate.length, 2);
+    });
+
+    await t('a calculated value cannot be typed over, and a page sending it back still saves', async () => {
+        const r = await post('/api/backlog/2', { title: 'Story renamed', fields: { effort: '19' } });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        const text = readFileSync(join(demo, 'backlog', 'STORY-0002.md'), 'utf8');
+        assert.doesNotMatch(text, /^effort:/m);
+    });
+
+    await t('Log effort books onto the parent without opening a child, adding to the period', async () => {
+        const r = await post('/api/backlog/2/log-effort', { assignee: 'alice', period: '2027-01-05', amount: 1.5 });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        const again = await post('/api/backlog/2/log-effort', { assignee: 'alice', period: '2027-01-05', amount: 1 });
+        const story = again.body.item;
+        const bookings = story.childItems.filter((c) => c.type === 'booking');
+        assert.equal(bookings.length, 1);
+        assert.deepEqual(bookings[0].rows, [{ period: '2027-01-05', amount: 2.5 }]);
+        assert.equal(story.fields.actual, '2.5');
+        assert.equal(story.fields.remaining, '16.5');
+    });
+
+    await t('a story whose children are only allocations and bookings is finished when it is done', async () => {
+        const types = (await get('/api/project/schema')).body.recordTypes.backlog;
+        const alloc = types.find((x) => x.name === 'allocation');
+        assert.equal(alloc.statuses.length, 1);
+        assert.equal(alloc.statuses[0].category, 'finished');
+    });
+
+    await t('the CSV export has one line per effort row, with planned and actual told apart', async () => {
+        const r = await get('/api/backlog/effort.csv?root=1');
+        assert.equal(r.status, 200);
+        const lines = r.text.replace(/^﻿/, '').trim().split(/\r\n/);
+        assert.equal(lines[0], 'record,type,kind,title,parent,parent_title,epic,assignee,commitment,period,start,effort,rate,cost,currency');
+        assert.equal(lines.length, 1 + 3 + 1 + 1);
+        assert.ok(lines.some((l) => l.includes(',actual,') && l.includes('2027-01-05')));
+        assert.ok(lines.every((l, i) => i === 0 || l.endsWith(',CHF')));
+    });
+
+    await t('a formula that reads itself in a circle is refused on save', async () => {
+        const schema = (await get('/api/project/schema')).body.schema;
+        schema.backlog.story.fields.push(
+            { name: 'a', label: 'A', type: 'calculated', formula: '[B] + 1' },
+            { name: 'b', label: 'B', type: 'calculated', formula: '[A] + 1' });
+        const r = await post('/api/project/schema', { schema });
+        assert.equal(r.status, 400);
+        assert.match(JSON.stringify(r.body), /circle: A → B → A|circle: B → A → B/);
+    });
+
+    await t('an allocation with a hand-written effort section reads its rows', async () => {
+        const f = `ALLOC-${String(allocRole.id).padStart(4, '0')}.md`;
+        const text = readFileSync(join(demo, 'backlog', f), 'utf8').replace('- 2027: 2', '- 2027: 3\n- 2028: 1');
+        writeFileSync(join(demo, 'backlog', f), text);
+        await sleep(300);
+        const a = await itemOf(allocRole.id);
+        assert.deepEqual(a.rows, [{ period: '2027', amount: 3 }, { period: '2028', amount: 1 }]);
+        assert.equal(a.fields.effort, '4');
+    });
+} finally {
+    proc.kill();
+    await sleep(300);
+    try { rmSync(TMP, { recursive: true, force: true }); } catch { /* Windows holds a file a moment */ }
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+if (fail) { console.log(log.slice(-3000)); process.exit(1); }

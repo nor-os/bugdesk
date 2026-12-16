@@ -177,6 +177,14 @@ class BacklogItem
     /// task list). Empty until the item is refined.</summary>
     public string Acceptance { get; set; } = "";
 
+    /// <summary>The raw <c>## Effort</c> block (STORY-0087): one line per period,
+    /// <c>- 2027-01: 5</c>. Empty on every record that plans no effort.</summary>
+    public string Effort { get; set; } = "";
+
+    /// <summary>The effort rows, parsed (Planning.cs).</summary>
+    public List<EffortRow> EffortRows() => _rows ??= global::Effort.Parse(Effort);
+    List<EffortRow>? _rows;
+
     public List<Comment> Comments { get; set; } = new();
 
     /// <summary>The record's own audit trail: status, assignee and reporter
@@ -234,14 +242,17 @@ class BacklogItem
     /// <param name="phase">The inherited phase, resolved by the caller (which is
     /// the only place that can see the whole store).</param>
     /// <param name="effectiveDue">The inherited target date, likewise.</param>
-    public object ToSummary(string phase, int childCount, string effectiveDue = "") => new
+    public object ToSummary(string phase, int childCount, string effectiveDue = "", BacklogCalc? calc = null) => new
     {
         id = Id, type = Type, title = Title, status = Status, stage = Stage,
         ladder = LadderFor(Type),
         parent = Parent, phase = Phase, effectivePhase = phase,
         assignee = Assignee, reporter = Reporter, due = Due, effectiveDue,
         points = Points, subsystem = Subsystem,
-        labels = Labels, links = Links, resolution = Resolution, fields = Fields, convertedTo = ConvertedTo, convertedFrom = ConvertedFrom, created = Created, updated = Updated,
+        labels = Labels, links = Links, resolution = Resolution, fields = calc?.Fields(this) ?? Fields, convertedTo = ConvertedTo, convertedFrom = ConvertedFrom, created = Created, updated = Updated,
+        // The effort rows (STORY-0087), only on a record that has some: the
+        // capacity view and the export read them from the list.
+        rows = EffortRows().Count > 0 ? EffortRows().Select(r => new { period = r.Period, amount = r.Amount }).ToList() : null,
         typeOrder = TypeOrder, children = childCount,
         criteria = Criteria(), comments = Comments.Count, history = History.Count,
         lastCommentAuthor = Comments.Count > 0 ? Comments[^1].Author : null,
@@ -313,6 +324,10 @@ class BacklogItem
         // otherwise be swallowed into the criteria and written back over itself.
         var content = Md.CarveSection(Md.ContentBlock(rest), RecordHistory.Heading, out var history);
         item.History = RecordHistory.Parse(history);
+        // Effort is carved out for the same reason (STORY-0087): it sits below
+        // the criteria, which would otherwise read it as theirs.
+        content = global::Effort.Carve(content, out var effort);
+        item.Effort = effort;
         var ai = content.IndexOf("## Acceptance criteria", StringComparison.OrdinalIgnoreCase);
         if (ai >= 0)
         {
@@ -391,6 +406,7 @@ class BacklogItem
             ? "_(not refined yet)_"
             : Acceptance.Trim());
         sb.Append('\n');
+        if (EffortRows().Count > 0) sb.Append('\n').Append(global::Effort.Heading).Append("\n\n").Append(global::Effort.Render(EffortRows())).Append('\n');
         return sb.ToString();
     }
 }

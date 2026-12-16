@@ -515,8 +515,9 @@ sealed class TeamGrowth
     static bool Assignable(string name)
     {
         var n = name.Trim();
+        // A role or a team standing in for a person (STORY-0085) is not a person.
         return n.Length > 0 && !Unassigned.Contains(n) && !n.Equals("agent", StringComparison.OrdinalIgnoreCase)
-            && !n.EndsWith("_agent", StringComparison.OrdinalIgnoreCase);
+            && !n.EndsWith("_agent", StringComparison.OrdinalIgnoreCase) && !TeamDirectory.IsPlaceholder(n);
     }
 
     static readonly HashSet<string> Unassigned = new(StringComparer.OrdinalIgnoreCase) { "-", "~", "null", "none" };

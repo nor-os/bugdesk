@@ -63,6 +63,8 @@ already taken twice: by `workflow.types.<store>.<type>` (action lists) and by th
 | `from` | — | the type it was copied from when created. Informational only: nothing is inherited live |
 | `parents` | optional override of the conventional parents | list of types allowed above it, in this store; `[]` means top level. A guide for pickers, not a constraint |
 | `retired` | may be `true` (STORY-0073) | may be `true` |
+| `children` | optional: the types that may sit under it (STORY-0082). `[]` is none; absent is any | the same |
+| `lifecycle` | — | `false`: one finished status, no moves, not work of its own (STORY-0083) |
 | `fields`, `hidden` | as today | as today. `hidden` lists the built-in fields the type does not use, from the store's Hideable list |
 | `statuses` | custom statuses ADDED to the built-in ladder, placed by `after`, as today | the type's WHOLE lifecycle, in order |
 | `overrides` | `{ "<builtin status>": { "label"?, "role"?, "resolutions"?, "resolution"?, "removed"? } }` (`label`, `removed`: STORY-0073, see *Built-in types are editable*) | — |
@@ -91,6 +93,16 @@ already taken twice: by `workflow.types.<store>.<type>` (action lists) and by th
   word never counts as open on one type and finished on another in a store-wide
   view. Every rule of roles (STORY-0066) and resolutions (STORY-0064) applies;
   its ladder is its statuses in order, less the one holding `dropped`.
+- **Children and lifecycle** (STORY-0082, STORY-0083). `children` names types
+  of the same store; an unknown one is a warning. Creating, moving and retyping
+  a record under a type are refused with a message when the type does not take
+  it; records already there stay. A type with `"lifecycle": false` has exactly
+  one status, which is finished, and no role rules. It never holds its parent
+  open, and lists, boards and counts leave it out. See
+  [planning.md](planning.md).
+- **Calculated fields** (STORY-0081): `"type": "calculated"` with a `formula`,
+  worked out when read and never written. The language, roll-ups and the circle
+  check are in [planning.md](planning.md).
 - **Types are kept as entries, never as code.** Built-in types are seeded in
   code (`RecordTypes`). Their key order is the order today's tests pin:
   - bugs: bug, regression, task (labelled "Chore")

@@ -763,3 +763,31 @@
     opacity: 0.45;
     cursor: not-allowed;
 }
+
+/* Team fields, roles, teams and each member's values (STORY-0084, STORY-0085). */
+.bd-teamf { margin-top: 14px; }
+.bd-teamf .bd-team__hint { margin: 0 0 8px; }
+.bd-teamf__fgrid { display: grid; grid-template-columns: 1.2fr 1fr 110px 70px 26px; align-items: center; gap: 4px 8px; margin-bottom: 6px; }
+.bd-teamf__mid { display: flex; justify-content: center; }
+.bd-teamf__vals { grid-column: 1 / -2; display: grid; grid-template-columns: auto 1fr; gap: 6px; align-items: center; }
+.bd-teamf__g { display: grid; grid-template-columns: 1.2fr 1fr 1fr 26px; gap: 8px; align-items: center; margin-bottom: 4px; }
+.bd-teamf__m { border-top: 1px solid var(--border-subtle); }
+.bd-teamf__mhead { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.bd-teamf__mhead .material-symbols-outlined { font-size: 16px; color: var(--text-dim); }
+.bd-teamf__sum { margin-left: auto; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.bd-teamf__mbody { display: grid; gap: 6px; padding: 2px 0 10px 22px; }
+.bd-teamf__val { display: grid; grid-template-columns: 160px minmax(0, 260px); align-items: center; gap: 8px; }
+.bd-teamf__val--dated { align-items: start; grid-template-columns: 160px 1fr; }
+.bd-teamf__period { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.bd-teamf__period input:first-child, .bd-teamf__period select:first-child { width: 110px; }
+.bd-teamf__addp { min-height: 22px; }
+.bd-teamf__memb { display: grid; grid-template-columns: 160px 1fr; gap: 4px 8px; align-items: center; }
+.bd-teamf__memb label { margin-right: 10px; }
+.bd-teamf__note { grid-column: 1 / -1; font-size: 11px; }
+
+/* Settings › Planning (STORY-0086). */
+.bd-plan__grid { display: grid; grid-template-columns: 160px 140px 1fr; align-items: center; gap: 6px 10px; margin: 6px 0 10px; }
+.bd-plan__adds { margin: 4px 0 8px; padding-left: 0; list-style: none; display: grid; gap: 4px; font-size: 12px; }
+.bd-plan__adds .material-symbols-outlined { font-size: 15px; vertical-align: -3px; color: var(--text-dim); }
+.bd-plan__go { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.bd-plan__err { color: var(--twm-flow-red-fg, #ef8b8b); font-size: 12px; }

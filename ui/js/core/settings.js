@@ -121,6 +121,7 @@ export const VISIBLE_SETTINGS = new Set([
     'bugdesk.recordTypes',
     'bugdesk.workflow',
     'bugdesk.collaborators',
+    'bugdesk.planning',
     'bugdesk.alerts',
     'bugdesk.automations',
     'bugdesk.git',
@@ -202,6 +203,8 @@ export const BUGDESK_SETTINGS_SLICE = {
           description: 'What each record type can do: its actions, and the flows they run' },
         { id: 'team', label: 'Team', icon: 'group', section: 'This project', order: 23, shared: true,
           description: 'Everyone who can be assigned work on this repo.' },
+        { id: 'planning', label: 'Planning', icon: 'event_available', section: 'This project', order: 23.5, shared: true,
+          description: 'Effort and cost: the currency, the unit effort is counted in, and allocations under epics, stories and tasks.' },
         { id: 'alerts', label: 'Alerts', icon: 'notifications', section: 'This project', order: 24, shared: true,
           description: 'Rules that raise an alert when a record starts matching a condition.' },
         // The list is shared; whether a script may run is each machine's (STORY-0078).
@@ -233,6 +236,7 @@ export const BUGDESK_SETTINGS_SLICE = {
             autosave: null,
             tracker: null,
             collaborators: null,
+            planning: null,
             recordTypes: null,
             workflow: null,
             git: null,
@@ -349,6 +353,18 @@ export const BUGDESK_SETTINGS_SLICE = {
             icon: 'group',
             defaultValue: null,
             mount: panel(async () => (await import('../ticketdesk/collaborators.js')).mountTeam),
+        },
+
+        // Planning (STORY-0086): currency, unit, and setting the project up for
+        // allocations, effort and cost.
+        'bugdesk.planning': {
+            type: 'panel', category: 'planning', group: 'Planning',
+            label: 'Planning',
+            description: 'The currency costs are in, the unit effort is counted in (days or hours), and how many hours a day has. Turning planning on adds the Allocation and Booking types, Effort, Cost, Actual and Remaining on epics, stories, tasks and projects, and a dated day rate and capacity on the team. Saved in the shared project.json beside the stores.',
+            buttonLabel: 'Go to Planning',
+            icon: 'event_available',
+            defaultValue: null,
+            mount: panel(async () => (await import('../ticketdesk/planning_settings.js')).mountPlanning),
         },
 
         // Alert rules: a condition, a level, and how it is shown.

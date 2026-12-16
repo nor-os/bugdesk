@@ -110,6 +110,11 @@ export function shapePageConfig(cfg = {}) {
         saving: cfg.saving || null,
         // Alert rules (alerts.js).
         alerts: Array.isArray(cfg.alerts) ? cfg.alerts : [],
+        // Planning (STORY-0086): currency and unit, null while it is off
+        // (ticketdesk/planning.js); the team's roles and teams, which the
+        // assignee pickers offer as placeholders (STORY-0085).
+        planning: cfg.planning || null,
+        team: cfg.team || null,
         projects: Array.isArray(cfg.projects) ? cfg.projects : [],
         tracker: cfg.tracker || { available: false },
     };

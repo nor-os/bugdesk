@@ -213,12 +213,23 @@ class ProjectConfig
                 var name = (c?["name"]?.GetValue<string>() ?? "").Trim();
                 if (name.Length == 0 || !seen.Add(name)) continue;   // blank or duplicate
                 var agent = (c?["agent"]?.GetValue<string>() ?? "").Trim();
-                cleaned.Add(new JsonObject
+                var entry = new JsonObject
                 {
                     ["name"] = name,
                     ["agent"] = agent.Length > 0 ? agent : AgentNameFor(name),
                     ["added"] = c?["added"]?.GetValue<string>() ?? Md.Today(),
-                });
+                };
+                // A person's own team values, roles and teams (STORY-0084,
+                // STORY-0085), only where they have some: an editor that knows
+                // nothing of them sends none, and the file keeps what it had.
+                var had = (doc["collaborators"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(o =>
+                    string.Equals(o["name"]?.GetValue<string>()?.Trim(), name, StringComparison.OrdinalIgnoreCase));
+                foreach (var key in new[] { "fields", "roles", "teams" })
+                {
+                    var node = c is JsonObject co && co.ContainsKey(key) ? c[key] : had?[key];
+                    if (node is JsonObject { Count: > 0 } or JsonArray { Count: > 0 }) entry[key] = node.DeepClone();
+                }
+                cleaned.Add(entry);
             }
             doc["collaborators"] = cleaned;
             var written = Write(doc);
@@ -500,6 +511,23 @@ class ProjectConfig
             return true;
         }
         catch (JsonException e) { why = $"project.json does not parse: {e.Message}"; return false; }
+    }
+
+    /// <summary>
+    /// Change the document under the lock, strictly: refused, with why, when
+    /// project.json does not parse (it is never written over), or when
+    /// <paramref name="change"/> says no. Null on success.
+    /// </summary>
+    public string? Update(Func<JsonObject, string?> change)
+    {
+        lock (_gate)
+        {
+            if (!TryReadStrict(out var doc, out var why)) return why;
+            doc ??= new JsonObject { ["collaborators"] = new JsonArray() };
+            if (change(doc) is { } no) return no;
+            Write(doc);
+            return null;
+        }
     }
 
     /// <summary>Set one top-level key of the document (a settings block).</summary>
