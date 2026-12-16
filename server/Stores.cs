@@ -28,6 +28,12 @@ sealed class Store : IDisposable
     public required UserStore Users { get; init; }
     public required ProjectConfig Project { get; init; }
     public required StoreWatcher Watcher { get; init; }
+    /// <summary>Adds whoever a record is assigned to to the roster (TeamGrowth.cs).
+    /// Set as the store is assembled, once Project and Watcher exist.</summary>
+    public TeamGrowth? Team { get; set; }
+    /// <summary>Turns record writes into the events triggers fire on
+    /// (RecordEvents.cs, STORY-0079). Set as the store is assembled.</summary>
+    public RecordEvents? Events { get; set; }
     /// <summary>The folders this store was built from; a different signature for
     /// the same name means projects.toml changed and the store must be rebuilt.</summary>
     public required string Signature { get; init; }
@@ -67,11 +73,200 @@ sealed class Store : IDisposable
     /// <paramref name="commit"/> false. A failed commit never fails the save:
     /// the file is written, and the Changes pane shows what is left.
     /// </summary>
-    public async Task WriteRecord(string path, string text, bool commit = true)
+    public async Task WriteRecord(string path, string text, bool commit = true, RecordHold? held = null)
     {
-        await File.WriteAllTextAsync(path, text);
-        Watcher.Note(path, text);
+        // One write of a file at a time, from reading what it said to telling
+        // the roster and the triggers. Two saves of one record that overlapped
+        // would each compare against the other's half-told state, and the
+        // triggers would report a change that never happened, the wrong way
+        // round (STORY-0079). A save that read the record under HoldRecord
+        // already has the gate, and keeps it until it lets go.
+        var full = Path.GetFullPath(path);
+        var gate = held is not null && held.Covers(full) ? null : _writing.GetOrAdd(full, _ => new SemaphoreSlim(1, 1));
+        if (gate is not null) await gate.WaitAsync();
+        try
+        {
+            // What the file said before, so the roster compares the record's own
+            // old and new assignee rather than a memory that may still be filling.
+            // Read as the endpoints read, waiting out a reader for a moment: a
+            // missing "before" would make an old record look new to the triggers.
+            string? before = null;
+            try { if (File.Exists(path)) before = await ReadRecordText(path); }
+            catch (IOException) { /* unreadable: the roster falls back on its memory */ }
+            await WriteRetrying(path, text);
+            Watcher.Note(path, text);
+            // The same before and after, for the triggers (STORY-0079): they start
+            // in the background and never hold or fail this save. Told straight
+            // after the write, before the roster: that may wait on git for longer
+            // than the watcher's quiet time, and an outside edit the watcher
+            // reported meanwhile would be compared with a memory that has not
+            // heard of this write, and reported the wrong way round.
+            if (Events is { } events) await events.Wrote(path, before, text);
+            // After the write, never instead of it: the roster is a side effect,
+            // and Wrote guards everything it does, the settings read included.
+            if (Team is { } team && await team.Wrote(path, before, text, RosterCommitWanted) is { } roster)
+                lock (_rosterFor) _rosterFor[Path.GetFullPath(path)] = roster;
+        }
+        finally { gate?.Release(); }
+        if (commit) CommitAfterSave(new[] { path }, held);
+    }
+
+    /// <summary>
+    /// Commit after a save, once the record's gate is free: with a hold still
+    /// held, when it is let go. git is slow, and other saves of the record (and
+    /// the triggers reading it) need not wait for it.
+    /// </summary>
+    public void CommitAfterSave(IEnumerable<string> paths, RecordHold? held)
+    {
+        var list = paths.ToList();
+        if (held is null || !held.AfterRelease(() => CommitAfterSave(list))) CommitAfterSave(list);
+    }
+
+    /// <summary>
+    /// Take a record's write gate (the one <see cref="WriteRecord"/> takes) and
+    /// keep it until the hold is disposed. A save that reads the record, changes
+    /// it and writes it back holds it from the read to the write; otherwise two
+    /// saves at the same moment both read the same text and the later write
+    /// drops what the earlier one added (a comment, a status). Pass the hold to
+    /// WriteRecord. Let go before writing ANOTHER record (a link's note, a
+    /// duplicate's master): two saves each holding one record and waiting for
+    /// the other's would wait for ever.
+    /// </summary>
+    public async Task<RecordHold> HoldRecord(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var gate = _writing.GetOrAdd(full, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync();
+        return new RecordHold(full, gate);
+    }
+
+    /// <summary>
+    /// Read a record, change it and write it back, with no other save of it in
+    /// between (<see cref="HoldRecord"/>). <paramref name="edit"/> returns the new
+    /// text, or null to write nothing. Returns whether it wrote.
+    /// </summary>
+    public async Task<bool> UpdateRecord(string path, Func<string, string?> edit, bool commit = true)
+    {
+        string? next;
+        using (var hold = await HoldRecord(path))
+        {
+            next = edit(await ReadRecordText(path));
+            if (next is null) return false;
+            await WriteRecord(path, next, commit: false, held: hold);
+        }
+        // The commit after the gate, as WriteRecord does it: git is slow, and
+        // the next save of this record need not wait for it.
         if (commit) CommitAfterSave(new[] { path });
+        return true;
+    }
+
+    /// <summary>
+    /// Write the file, waiting a moment if somebody is reading it. On Windows a
+    /// file being read (a page loading the list, the watcher, the triggers
+    /// reading the record they run on) cannot be written that instant, and the
+    /// save would fail although nothing is wrong. A read takes milliseconds, so
+    /// a few short tries are enough; anything else still fails the save.
+    /// </summary>
+    static async Task WriteRetrying(string path, string text)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try { await File.WriteAllTextAsync(path, text); return; }
+            catch (IOException ex) when (attempt < 40 && IsSharingViolation(ex)) { await Task.Delay(25); }
+        }
+    }
+
+    /// <summary>
+    /// Read a record file, waiting a moment if it is being written. The other
+    /// side of <see cref="WriteRetrying"/>: on Windows a file cannot be opened
+    /// to read while another save is writing it, and a save that reads the
+    /// record first (most do) would fail when two saves of one record overlap.
+    /// </summary>
+    public static async Task<string> ReadRecordText(string path)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try { return await File.ReadAllTextAsync(path); }
+            catch (IOException ex) when (attempt < 40 && IsSharingViolation(ex)) { await Task.Delay(25); }
+        }
+    }
+
+    /// <summary>The file is open elsewhere (ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION).</summary>
+    static bool IsSharingViolation(IOException ex) => (ex.HResult & 0xFFFF) is 32 or 33;
+
+    /// <summary>
+    /// Read a record file while no save of it is going (the same gate as
+    /// <see cref="WriteRecord"/>). For readers in the background, such as the
+    /// triggers, that read a record just after it was saved: a save that
+    /// arrived at that moment waits for the read rather than failing.
+    /// </summary>
+    public async Task<T> ReadingRecords<T>(IEnumerable<string> paths, Func<T> read)
+    {
+        // In one order, so two readers of the same files never wait on each other.
+        var gates = paths.Select(p => Path.GetFullPath(p)).Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .Select(p => _writing.GetOrAdd(p, _ => new SemaphoreSlim(1, 1))).ToList();
+        // Saves do not all take gates in this order: a save that retypes a record
+        // holds its old file's gate and then waits for the new one's
+        // (RenameRecordFile), and a conversion holds the original's while it
+        // writes the new record. A reader that held one gate while it waited for
+        // another could wait on such a save while the save waited on it, and
+        // both would wait for ever. So the reader never waits while it holds
+        // anything: it waits only with empty hands, takes the rest only if they
+        // are free at once, and otherwise lets go of all of them and waits for
+        // the busy one alone. It is never part of a wait that goes round, in
+        // whatever order the saves take their gates.
+        for (var attempt = 1; ; attempt++)
+        {
+            var held = 0;
+            SemaphoreSlim? busy = null;
+            try
+            {
+                foreach (var g in gates)
+                {
+                    var got = held == 0 ? await g.WaitAsync(ReadingWait) : g.Wait(0);
+                    if (!got) { busy = g; break; }
+                    held++;
+                }
+                // Past a few tries (a record saved again and again), it reads
+                // without them all: a read is only a read, and a save that comes
+                // during it waits a moment and tries again (WriteRetrying).
+                if (busy is null || attempt >= ReadingTries) return read();
+            }
+            finally { for (var i = 0; i < held; i++) gates[i].Release(); }
+            // Empty-handed now: waiting here holds up nobody.
+            if (await busy.WaitAsync(ReadingWait)) busy.Release();
+        }
+    }
+
+    /// <summary>How long <see cref="ReadingRecords"/> waits for a busy gate,
+    /// holding none, before it tries again, and how many tries before it reads
+    /// anyway.</summary>
+    static readonly TimeSpan ReadingWait = TimeSpan.FromMilliseconds(500);
+    const int ReadingTries = 10;
+
+    /// <summary>Record file → its write gate (<see cref="WriteRecord"/>).</summary>
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _writing = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Record file → project.json as BugDesk wrote it when that record's save
+    /// added its assignee to a clean project.json. That record's commit — now,
+    /// or after an auto-save, whenever it comes — carries project.json too, but
+    /// only if the file still says exactly that: anything changed in it since
+    /// (a Settings save, a hand edit, another name) is somebody else's to commit.
+    /// Kept per record, so another record's commit never takes it.
+    /// </summary>
+    readonly Dictionary<string, string> _rosterFor = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Would a save commit now? Only then is it worth asking git
+    /// whether project.json is clean enough to commit with the record.</summary>
+    bool RosterCommitWanted() => Git.Enabled && GitSettings.Parse(Project.Document()["git"]).CommitAfterSave;
+
+    /// <summary>Tell the watcher a roster write was our own, so it is announced
+    /// once (as "team") and not again as an outside change to project.json.</summary>
+    public void NoteRoster(string? written)
+    {
+        if (written is not null) Watcher.Note(Project.Path, written);
     }
 
     /// <summary>Commit these record files if the project asks for it, and push
@@ -83,7 +278,16 @@ sealed class Store : IDisposable
         var files = paths.Where(Git.IsRecord).ToList();
         if (files.Count == 0) return null;
         var refs = string.Join(", ", files.Select(f => Path.GetFileNameWithoutExtension(f)));
-        var error = Git.Commit(files, $"{refs}: record edits from the UI");
+        var wrote = new List<string>();
+        lock (_rosterFor)
+            foreach (var f in files)
+                if (_rosterFor.Remove(Path.GetFullPath(f), out var w)) wrote.Add(w);
+        var message = $"{refs}: record edits from the UI";
+        // The check and the commit hold the roster's own lock, so another save
+        // cannot add a different name in between and have it ride along.
+        var error = wrote.Count == 0 ? Git.Commit(files, message)
+            : Project.Exclusive(() => Git.Commit(files, message,
+                Project.Text() is { } now && wrote.Contains(now) ? Project.Path : null));
         if (error is null && settings.PushAfterCommit) Git.PushInBackground(() => Watcher.Broadcast("git", "{}"));
         Watcher.Broadcast("git", "{}");
         return error;
@@ -92,7 +296,51 @@ sealed class Store : IDisposable
     public void Dispose()
     {
         Records.Release(this);
+        Team?.Dispose();
+        Events?.Dispose();
         Watcher.Dispose();
+    }
+}
+
+/// <summary>A record's write gate, held by one save from its read to its write
+/// (<see cref="Store.HoldRecord"/>). Disposing lets go; doing it twice is
+/// harmless, so a save can let go early and still be in a <c>using</c>.</summary>
+sealed class RecordHold : IDisposable
+{
+    readonly string _path;
+    SemaphoreSlim? _gate;
+    readonly List<Action> _after = new();
+
+    public RecordHold(string fullPath, SemaphoreSlim gate) { _path = fullPath; _gate = gate; }
+
+    /// <summary>Still held, and for this file.</summary>
+    public bool Covers(string fullPath) =>
+        Volatile.Read(ref _gate) is not null && string.Equals(_path, fullPath, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Run <paramref name="action"/> once the gate is let go (a commit,
+    /// <see cref="Store.CommitAfterSave(IEnumerable{string}, RecordHold?)"/>).
+    /// False when it is let go already: then the caller runs it.</summary>
+    public bool AfterRelease(Action action)
+    {
+        lock (_after)
+        {
+            if (Volatile.Read(ref _gate) is null) return false;
+            _after.Add(action);
+            return true;
+        }
+    }
+
+    public void Dispose()
+    {
+        Action[] after;
+        lock (_after)
+        {
+            if (Interlocked.Exchange(ref _gate, null) is not { } gate) return;
+            gate.Release();
+            after = _after.ToArray();
+            _after.Clear();
+        }
+        foreach (var a in after) a();
     }
 }
 
@@ -125,6 +373,20 @@ static class Req
     {
         get => _user.Value;
         set => _user.Value = value;
+    }
+
+    static readonly AsyncLocal<string?> _automationRun = new();
+
+    /// <summary>
+    /// The automation run this request says it comes from
+    /// (<c>X-BugDesk-Automation-Run</c>, the run's secret token), or null. A
+    /// record write it makes fires no triggers when that run is real and recent
+    /// (Triggers.cs).
+    /// </summary>
+    public static string? AutomationRun
+    {
+        get => _automationRun.Value;
+        set => _automationRun.Value = value;
     }
 
     /// <summary>
@@ -449,7 +711,14 @@ sealed class StoreRegistry
         if (s.Users.ActiveSlug != UserStore.SlugOf(name) || s.Users.HumanAuthor != name
             || (agent is not null && s.Users.AgentAuthor != agent))
             s.Users.SelectOrCreate(name, agent);
-        if (!s.Project.Assignees().Any(a => Same(a, name))) s.Project.Upsert(name, agent);
+        // Upsert leaves a project.json that does not parse alone (null): this
+        // runs on every request, and must never be how a broken file loses its roster.
+        if (!s.Project.Assignees().Any(a => Same(a, name)))
+        {
+            s.Project.Upsert(name, agent, out var wrote);
+            s.NoteRoster(wrote);
+            if (wrote is not null) s.Team?.Announce();
+        }
     }
 
     Spec Plan(ProjectsFile.ProjectDef def)
@@ -505,6 +774,17 @@ sealed class StoreRegistry
             Signature = spec.Signature,
         };
         Records.Attach(store);
+        // A record file edited outside BugDesk (an agent, an editor, a pull)
+        // reaches the roster the same way a save does.
+        // Listening before the scan starts, so nothing written meanwhile is missed.
+        store.Team = new TeamGrowth(store, _log);
+        store.Watcher.Changed += store.Team.Saw;
+        store.Team.Seed();
+        // The triggers learn each record the same way: a scan that fires
+        // nothing, then every save and every outside edit compared with it.
+        store.Events = new RecordEvents(store, _log);
+        store.Watcher.Changed += store.Events.Saw;
+        store.Events.Seed();
         return store;
     }
 

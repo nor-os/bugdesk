@@ -222,5 +222,31 @@ export function installRecordLinkClicks({ wm, onStatus = null } = {}) {
         if (!openRow(wm, ctx, ref, { ev: e })) onStatus?.(`${a.dataset.ref} does not exist (any more).`);
     };
     document.addEventListener('click', onClick);
-    return { dispose: () => document.removeEventListener('click', onClick) };
+    const follow = followConversions({ wm, onStatus });
+    return { dispose: () => { document.removeEventListener('click', onClick); follow.dispose(); } };
+}
+
+/**
+ * A flow's "Convert to another type" step made a new record (STORY-0077): the
+ * save says so (data.js announceConverted), and the new record opens the way
+ * a record link opens one, with the lists loaded again first, since it is not
+ * in them yet. The status line says where it went, and when the original went
+ * to the trash.
+ */
+export function followConversions({ wm, onStatus = null } = {}) {
+    const onConverted = async (e) => {
+        const d = e?.detail;
+        if (!d?.created || (d.copy || '') !== copyId()) return;
+        const stores = storesAvailable();
+        await Promise.all([
+            stores.includes('bugs') ? loadData().catch(() => null) : null,
+            stores.includes('backlog') ? loadBacklog().catch(() => null) : null,
+        ]);
+        const made = String(d.created.ref || '');
+        const opened = openRow(wm, {}, { store: d.created.store, id: Number(d.created.id) });
+        onStatus?.(`Converted to ${made}${d.deleted ? '; the original went to the trash' : ''}.${opened ? '' : ` Find ${made} in its list.`}`);
+    };
+    const win = globalThis.window || globalThis;
+    win.addEventListener?.('bugdesk:converted', onConverted);
+    return { dispose: () => win.removeEventListener?.('bugdesk:converted', onConverted) };
 }

@@ -23,7 +23,7 @@
  *   legitimate; neither is safe to pick on the user's behalf.
  */
 
-import { loadData } from './data.js';
+import { applyRoster, loadData } from './data.js';
 import { loadBacklog } from './backlog_data.js';
 import { appName } from '../core/app_identity.js';
 import { apiUrl, busEvent, ev } from './instance.js';
@@ -66,7 +66,13 @@ export function installLiveUpdates({ eventBus, logger } = {}) {
 
         if (stores.has('bugs')) _bus?.emit?.(busEvent('bugs:changed'), payload);
         if (stores.has('backlog')) _bus?.emit?.(ev('backlog:changed'), payload);
-        if (stores.has('project')) _bus?.emit?.(ev('project:changed'), payload);
+        if (stores.has('project')) {
+            _bus?.emit?.(ev('project:changed'), payload);
+            // project.json changed outside BugDesk — a pull may carry a new
+            // roster. Its reload is not awaited: the lists above are what
+            // this event is mostly about.
+            refreshRoster(log);
+        }
         // Carries the per-file detail, which is what an open record page needs
         // in order to ask "was that me?".
         _bus?.emit?.(ev('store:changed'), payload);
@@ -75,6 +81,42 @@ export function installLiveUpdates({ eventBus, logger } = {}) {
         if (n) {
             const el = document.getElementById('sim-status');
             if (el) el.textContent = `${n} record${n === 1 ? '' : 's'} changed outside ${appName()} — lists refreshed.`;
+        }
+    });
+
+    // The roster changed (server/TeamGrowth.cs): a record was assigned to
+    // somebody new, or another window saved Team. The pickers read the lists
+    // applyRoster fills, so they offer the name at once; the Team editors listen
+    // for `team:changed` and reload, or say so when they hold unsaved edits.
+    _source.addEventListener('team', (e) => {
+        let payload;
+        try { payload = JSON.parse(e.data); }
+        catch (err) { log.warn?.('[bugdesk] unreadable team event', err); return; }
+        takeRoster(payload, log);
+    });
+
+    // An automation ran (server/Automations.cs, STORY-0078). Settings ›
+    // Automations redraws its recent runs; a run that failed is an alert in
+    // the bottom panel — one that was turned off on purpose
+    // (BUGDESK_AUTOMATIONS=off) is not. Nor is a run somebody waited for (a
+    // flow's waiting step, Settings' Test run): the page that started it has
+    // already said how it went, and an alert in every open tab would say it
+    // again.
+    _source.addEventListener('automation', (e) => {
+        let payload;
+        try { payload = JSON.parse(e.data); }
+        catch (err) { log.warn?.('[bugdesk] unreadable automation event', err); return; }
+        _bus?.emit?.(ev('automations:ran'), payload);
+        // Nor is a trigger run skipped by the rate limit (STORY-0079): Recent
+        // runs lists it, and a burst of them would bury the alerts that matter.
+        // Nor one whose script is not allowed on this machine: triggers are
+        // shared through git and fire wherever the change is made, so a script
+        // meant to run on one machine only is "not allowed" on all the others,
+        // on purpose. Recent runs says so, now and then, without an alert.
+        const quietTrigger = payload?.trigger && payload.outcome === 'not-allowed';
+        if (payload && payload.ok === false && !['off', 'skipped'].includes(payload.outcome) && !quietTrigger && !payload.waited && payload.event !== 'test') {
+            import('./alerts.js').then((m) => m.raiseAutomationFailure(payload))
+                .catch((err) => log.warn?.('[bugdesk] the automation alert could not be raised', err));
         }
     });
 
@@ -90,6 +132,36 @@ export function installLiveUpdates({ eventBus, logger } = {}) {
     });
 
     return { close: closeLiveUpdates };
+}
+
+/** Fill the shared roster lists, then tell the Team editors. */
+function takeRoster(payload, log = console) {
+    try {
+        const assignable = applyRoster(payload || {});
+        // People only: where agents are assignable the new person's derived
+        // `<name>_agent` is new too, and an assistant is not a team member.
+        const people = new Set((payload?.collaborators || []).map((c) => String(c?.name || '').trim().toLowerCase()));
+        const added = people.size ? assignable.filter((n) => people.has(n.toLowerCase())) : assignable;
+        const name = payload?.added || added[0];
+        if (name && added.length) {
+            const el = document.getElementById('sim-status');
+            if (el) el.textContent = `${name} was added to the team.`;
+        }
+        _bus?.emit?.(ev('team:changed'), { ...payload, newNames: added });
+    } catch (err) {
+        log.warn?.('[bugdesk] roster update failed', err);
+    }
+}
+
+async function refreshRoster(log = console) {
+    try {
+        const res = await fetch(apiUrl('/project'), { headers: { accept: 'application/json' } });
+        const j = await res.json().catch(() => null);
+        if (!res.ok || !j?.ok) return;
+        takeRoster({ collaborators: j.config?.collaborators, assignees: j.assignees }, log);
+    } catch (err) {
+        log.warn?.('[bugdesk] roster reload failed', err);
+    }
 }
 
 export function closeLiveUpdates() {

@@ -138,12 +138,12 @@ const mountSettings = async (opts = {}) => {
     return { host, page, done: () => { page.dispose(); host.remove(); } };
 };
 
-await t('the sidebar is You (Profile, Behaviour), then This project (Record types, Workflow, Team, Alerts, Git)', async () => {
+await t('the sidebar is You (Profile, Behaviour), then This project (Record types, Workflow, Team, Alerts, Automations, Git)', async () => {
     const { host, done } = await mountSettings();
     const nav = [...host.querySelectorAll('.settings-page__sidebar .tree-view > *')].map((el) =>
         el.classList.contains('settings-page__section') ? `# ${el.textContent.trim()}` : el.dataset.category);
     assert.deepEqual(nav, ['# You', 'profile', 'behaviour',
-        '# This project', 'recordTypes', 'workflow', 'team', 'alerts', 'git']);
+        '# This project', 'recordTypes', 'workflow', 'team', 'alerts', 'automations', 'git']);
     done();
 });
 
@@ -210,6 +210,94 @@ await t('every This project page says it applies to everyone, and no row opens a
     } finally {
         for (const p of project) schema[p].mount = original[p];
     }
+});
+
+await t('Record types and Workflow fill the window under their header; the other pages stay forms, and the search leaves the fill (STORY-0075)', async () => {
+    const schema = settings.getSchema();
+    const project = ['bugdesk.recordTypes', 'bugdesk.workflow', 'bugdesk.collaborators', 'bugdesk.alerts', 'bugdesk.git'];
+    const original = Object.fromEntries(project.map((p) => [p, schema[p].mount]));
+    for (const p of project) schema[p].mount = () => () => {};
+    try {
+        const { host, page, done } = await mountSettings();
+        const content = () => host.querySelector('.settings-page__content');
+        const filled = () => content().classList.contains('settings-page__content--fill');
+        assert.equal(filled(), false, 'Profile is a form');
+        // `panels`: a page made only of editors runs the full width, with its
+        // Save / Discard at the right edge on each; a page of rows is capped.
+        const panels = () => content().classList.contains('settings-page__content--panels');
+        for (const [cat, fill, wide] of [['recordTypes', true, true], ['workflow', true, true], ['team', false, true], ['alerts', false, true],
+            ['git', false, true], ['behaviour', false, false], ['workflow', true, true], ['profile', false, false]]) {
+            page._switchCategory(cat);
+            await tick();
+            assert.equal(filled(), fill, `${cat} ${fill ? 'does not fill' : 'fills'} the window`);
+            assert.equal(panels(), wide, `${cat} ${wide ? 'is capped' : 'is not capped'}`);
+            // The header and the editor sit in the same content box either way:
+            // only its layout changes, so the header never moves.
+            assert.ok(content().querySelector(':scope > .settings-page__content-inner > .settings-page__header'));
+        }
+        page._switchCategory('workflow'); await tick();
+        page._handleSearch('Collaborators');
+        assert.equal(filled(), false, 'search results are a list, not an editor');
+        assert.equal(panels(), false, 'search results are rows, at a readable width');
+        done();
+    } finally {
+        for (const p of project) schema[p].mount = original[p];
+    }
+});
+
+await t('Settings has no width cap, and nothing on it guesses its height from the viewport (STORY-0075)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const css = (f) => readFileSync(join(ROOT, 'ui', 'css', f), 'utf8');
+    const page = css('settings_page.css');
+    const inner = /\.settings-page__content-inner\s*\{([^}]*)\}/.exec(page)?.[1] || '';
+    assert.doesNotMatch(inner, /max-width/, 'the content is capped again');
+    assert.match(page, /\.settings-page__content:not\(\.settings-page__content--panels\) \.settings-page__group,\s*\.settings-page__content:not\(\.settings-page__content--panels\) \.settings-page__header\s*\{[^}]*max-width/,
+        'a page of rows lost its readable width, or its Reset sits far from it');
+    assert.doesNotMatch(page, /--fill\) \.settings-page__(group|header)\s*\{[^}]*max-width/,
+        'Team and Alerts are capped again, and Save / Discard move between pages');
+    const schemaRule = /\.bd-schema\.bd-schema--page\s*\{([^}]*)\}/.exec(page)?.[1] || '';
+    assert.doesNotMatch(schemaRule, /vh/, 'Record types guesses its height from the viewport');
+    const wf = /^\.bd-wf \{([^}]*)\}/m.exec(css('backlog.css'))?.[1] || '';
+    assert.ok(wf, 'no .bd-wf rule');
+    assert.doesNotMatch(wf, /vh|(^|[^-])height:/, 'Workflow guesses its height');
+    // An editor page's floor is part of its inner content's own height, so a
+    // short tile scrolls the page instead of spilling the editor out of its box.
+    assert.match(page, /\.settings-page__content--fill > \.settings-page__content-inner\s*\{[^}]*grid-template-rows:\s*auto minmax\(320px, 1fr\)/,
+        'the editor row lost its floor');
+    // Without containment the editor's own content sizes that row, and the
+    // page scrolls by thousands of px while the editor's panes do not (seen in
+    // a browser). Only a browser check proves the layout: this guards the rule.
+    assert.match(page, /\.settings-page__content--fill \.settings-page__group\s*\{[^}]*contain:\s*size/,
+        'the editor\'s content sets its row\'s height again');
+    assert.match(page, /\.settings-page__content\s*\{[^}]*scrollbar-gutter:\s*stable/, 'a scrollbar moves the header again');
+    // An editor page keeps the same reserved gutter and padding as Team and
+    // Alerts: a padding that guesses the scrollbar's width drifts by browser,
+    // and a short tile where the page scrolls would push Save / Discard left.
+    const fillRule = /\.settings-page__content--fill\s*\{([^}]*)\}/.exec(page)?.[1] || '';
+    assert.ok(fillRule, 'no .settings-page__content--fill rule');
+    assert.doesNotMatch(fillRule, /scrollbar-gutter|padding-right/, 'Save / Discard move when going to an editor page');
+    // Git runs the full width; its sentences keep a readable length.
+    assert.match(page, /\.bd-git-settings__row > span\s*\{[^}]*max-width:\s*80ch/, 'the Git switches\' text runs the full width');
+    assert.match(page, /\.bd-git-settings__remote,\s*\.bd-git-settings > \.bd-schema__foot\s*\{[^}]*max-width:\s*80ch/, 'the Git foot line runs the full width');
+    // The problems after a refused Save scroll, and the strip never takes
+    // more than half a short editor (BUG-0023 / STORY-0075 review).
+    const backlog = css('backlog.css');
+    assert.match(backlog, /\.bd-wf > \[data-slot="problems"\]\s*\{[^}]*max-height:[^}]*overflow-y:\s*auto/, 'a long problems list squeezes the editor');
+    assert.match(backlog, /\.bd-wf__strip\s*\{[^}]*max-height:\s*min\(max\(34%, 170px\), 50%\)/, 'the strip can take most of a short editor');
+});
+
+await t('the Settings dialog opens over the whole app area, not in a 1280×860 box (STORY-0075)', async () => {
+    const { settingsDialogSize } = await import(pathToFileURL(join(UI, 'ticketdesk', 'settings_content.js')).href);
+    const big = settingsDialogSize(2560, 1440);
+    assert.ok(big.width > 2400 && big.width <= 2560, `width ${big.width}`);
+    // FlexDesk's band: top bar 35 + status bar 22, less a 16px margin each side.
+    assert.equal(big.height, 1440 - 57 - 32, `height ${big.height}`);
+    assert.equal(settingsDialogSize(2560, 1440, 28).height, 1440 - 57 - 28 - 32, 'a global menu row is left out too');
+    // A small window gives up the margin before going under 640×480...
+    assert.deepEqual(settingsDialogSize(660, 1440 - 900), { width: 640, height: 480 }, 'a small window loses the usable floor');
+    assert.deepEqual(settingsDialogSize(800, 600), { width: 768, height: 511 });
+    // ...but the dialog never runs past the band, off the window's edge.
+    assert.deepEqual(settingsDialogSize(500, 400), { width: 500, height: 400 - 57 }, 'a tiny window gets a dialog bigger than it');
 });
 
 await t('the filter still finds rows by name, and offers to go to a page', async () => {
@@ -2249,6 +2337,177 @@ await t('Team: the roster on the page, saved with its own Save', async () => {
     put('fetch', realFetchLocal);
 });
 
+await t('Team follows a roster change live, and never over unsaved edits (STORY-0076)', async () => {
+    const realFetchLocal = globalThis.fetch;
+    let people = [{ name: 'bob', agent: 'bob_agent' }];
+    fakeApi({
+        'GET /api/project': () => ({ ok: true, path: '.bugdesk/project.json', config: { collaborators: people } }),
+    });
+    const handlers = new Map();
+    const bus = {
+        on: (name, fn) => {
+            if (!handlers.has(name)) handlers.set(name, []);
+            handlers.get(name).push(fn);
+            return { dispose: () => handlers.set(name, handlers.get(name).filter((f) => f !== fn)) };
+        },
+        emit: (name, payload) => (handlers.get(name) || []).forEach((f) => f(payload)),
+    };
+    const { ev } = await import(pathToFileURL(join(UI, 'ticketdesk', 'instance.js')).href);
+    const data = await import(pathToFileURL(join(UI, 'ticketdesk', 'data.js')).href);
+    const { mountTeam } = await import(pathToFileURL(join(UI, 'ticketdesk', 'collaborators.js')).href);
+
+    // The pickers' lists are filled in place: a picker holding ASSIGNEES sees the name.
+    const held = data.ASSIGNEES;
+    const added = data.applyRoster({ collaborators: [...people, { name: 'dana' }], assignees: ['bob', 'bob_agent', 'dana'] });
+    assert.deepEqual(added, ['dana']);
+    assert.ok(held.includes('dana'), 'ASSIGNEES was replaced, not filled');
+    assert.ok(data.assigneeChoices().some((c) => c.value === 'dana'), 'the picker does not offer dana');
+    assert.ok(data.COLLABORATORS.some((c) => c.name === 'dana'));
+
+    const el = document.createElement('div');
+    const cleanup = mountTeam(el, { eventBus: bus });
+    await tick(); await tick();
+    assert.equal(el.querySelectorAll('[data-name]').length, 1);
+
+    // Nothing unsaved: the editor reloads and shows the new person.
+    people = [...people, { name: 'dana', added: '2026-12-15' }];
+    bus.emit(ev('team:changed'), { newNames: ['dana'] });
+    await tick(); await tick();
+    assert.deepEqual([...el.querySelectorAll('[data-name]')].map((i) => i.value), ['bob', 'dana']);
+    assert.ok(el.querySelector('[data-slot="notice"]').hidden);
+
+    // Unsaved edits: they stay. A person BugDesk added because a record was
+    // assigned to them joins the unsaved list too, or Save (which sends the
+    // whole roster) would take them off again; the notice says so.
+    const name = el.querySelector('[data-name="0"]');
+    name.value = 'bobby';
+    name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    people = [...people, { name: 'erin', added: '2026-12-15' }];
+    bus.emit(ev('team:changed'), { added: 'erin', collaborators: people, newNames: ['erin'] });
+    await tick(); await tick();
+    assert.deepEqual([...el.querySelectorAll('[data-name]')].map((i) => i.value), ['bobby', 'dana', 'erin'],
+        'the edit was overwritten, or erin was left out of the list Save sends');
+    const notice = el.querySelector('[data-slot="notice"]');
+    assert.ok(!notice.hidden, 'no notice');
+    assert.match(notice.textContent, /erin was just added to the team/);
+    assert.match(notice.textContent, /in your list below too/);
+    assert.ok(!el.querySelector('[data-act="save"]').disabled, 'the edit is no longer unsaved');
+
+    // Team saved in another window: not merged (it may have removed people on
+    // purpose), and the notice says plainly what Save would do.
+    people = [{ name: 'bob', agent: 'bob_agent' }];
+    bus.emit(ev('team:changed'), { collaborators: people, newNames: [] });
+    await tick(); await tick();
+    assert.deepEqual([...el.querySelectorAll('[data-name]')].map((i) => i.value), ['bobby', 'dana', 'erin']);
+    assert.match(notice.textContent, /not updated\. Saving now replaces the team with your list\. To see the new list, discard your changes\./);
+
+    // Leaving the page stops following.
+    cleanup();
+    assert.equal((handlers.get(ev('team:changed')) || []).length, 0);
+    put('fetch', realFetchLocal);
+});
+
+/** A bus that records its listeners, for the tests that count them. */
+const recordingBus = () => {
+    const handlers = new Map();
+    return {
+        handlers,
+        on: (name, fn) => {
+            if (!handlers.has(name)) handlers.set(name, []);
+            handlers.get(name).push(fn);
+            return { dispose: () => handlers.set(name, handlers.get(name).filter((f) => f !== fn)) };
+        },
+        emit: (name, payload) => (handlers.get(name) || []).forEach((f) => f(payload)),
+    };
+};
+
+await t('the Team window follows the roster while open, and stops when it closes (STORY-0076)', async () => {
+    const realFetchLocal = globalThis.fetch;
+    let people = [{ name: 'bob', agent: 'bob_agent' }];
+    fakeApi({ 'GET /api/project': () => ({ ok: true, path: '.bugdesk/project.json', config: { collaborators: people } }) });
+    const bus = recordingBus();
+    const { ev } = await import(pathToFileURL(join(UI, 'ticketdesk', 'instance.js')).href);
+    const { openCollaborators } = await import(pathToFileURL(join(UI, 'ticketdesk', 'collaborators.js')).href);
+    const done = openCollaborators({ eventBus: bus });
+    await tick(); await tick(); await tick();
+    const win = () => document.querySelector('.twm-managed-window .bd-team__roster');
+    assert.equal((bus.handlers.get(ev('team:changed')) || []).length, 1, 'the window does not follow the roster');
+
+    people = [...people, { name: 'fay', added: '2026-12-15' }];
+    bus.emit(ev('team:changed'), { added: 'fay', collaborators: people, newNames: ['fay'] });
+    await tick(); await tick();
+    assert.deepEqual([...win().querySelectorAll('[data-name]')].map((i) => i.value), ['bob', 'fay']);
+
+    const name = win().querySelector('[data-name="0"]');
+    name.value = 'bobby';
+    name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    people = [...people, { name: 'gus' }];
+    bus.emit(ev('team:changed'), { added: 'gus', collaborators: people, newNames: ['gus'] });
+    await tick(); await tick();
+    assert.deepEqual([...win().querySelectorAll('[data-name]')].map((i) => i.value), ['bobby', 'fay', 'gus']);
+    assert.match(win().querySelector('[data-slot="notice"]').textContent, /gus was just added/);
+
+    [...document.querySelectorAll('.twm-modal__actions .twm-btn')].find((b) => b.textContent.trim() === 'Cancel').click();
+    assert.equal(await done, null);
+    assert.equal((bus.handlers.get(ev('team:changed')) || []).length, 0, 'the closed window still follows the roster');
+    put('fetch', realFetchLocal);
+});
+
+await t('live: a "team" event reaches every list and the Team editors; a project.json change re-reads the roster (STORY-0076)', async () => {
+    const realFetchLocal = globalThis.fetch;
+    const realES = globalThis.EventSource;
+    const sources = [];
+    put('EventSource', class {
+        constructor(url) { this.url = url; this.on = new Map(); this.readyState = 1; sources.push(this); }
+        addEventListener(name, fn) { this.on.set(name, fn); }
+        close() { this.readyState = 2; }
+    });
+    const { ev } = await import(pathToFileURL(join(UI, 'ticketdesk', 'instance.js')).href);
+    const live = await import(pathToFileURL(join(UI, 'ticketdesk', 'live.js')).href);
+    const data = await import(pathToFileURL(join(UI, 'ticketdesk', 'data.js')).href);
+    const bugFilters = await import(pathToFileURL(join(UI, 'ticketdesk', 'filters.js')).href);
+    const blFilters = await import(pathToFileURL(join(UI, 'ticketdesk', 'backlog_filters.js')).href);
+    // Removed after: later tests put their own status line in the page.
+    const status = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'sim-status' }));
+    const bus = recordingBus();
+    const heard = [];
+    bus.on(ev('team:changed'), (p) => heard.push(p));
+    live.closeLiveUpdates();
+    live.installLiveUpdates({ eventBus: bus, logger: { warn() {} } });
+    const src = sources.at(-1);
+    assert.ok(src?.on.get('team'), 'no "team" listener on the stream');
+    try {
+        const people = [...data.COLLABORATORS, { name: 'zoe', added: '2026-12-15' }];
+        src.on.get('team')({ data: JSON.stringify({ added: 'zoe', collaborators: people,
+            assignees: [...data.ASSIGNEES, 'zoe', 'zoe_agent'] }) });
+        assert.equal(heard.length, 1);
+        // The person, not the assistant the server derived for them.
+        assert.deepEqual(heard[0].newNames, ['zoe']);
+        assert.match(status.textContent, /zoe was added to the team/);
+        assert.ok(data.ASSIGNEES.includes('zoe'));
+        for (const fields of [bugFilters.FILTER_FIELDS, blFilters.FILTER_FIELDS]) {
+            for (const key of ['assignee', 'lastCommentAuthor']) {
+                const opts = fields.find((f) => f.key === key).options.map((o) => o?.value ?? o);
+                assert.ok(opts.includes('zoe'), `the ${key} filter does not offer zoe: ${opts}`);
+            }
+        }
+        assert.ok(data.TEAM.some((r) => r.name === 'zoe'), 'the Inspector has no row for zoe');
+
+        // project.json changed on disk (a pull, a hand edit): re-read it.
+        fakeApi({ 'GET /api/project': { ok: true, path: 'p', config: { collaborators: [...people, { name: 'yuri' }] },
+            assignees: [...data.ASSIGNEES, 'yuri'] } });
+        await src.on.get('store')({ data: JSON.stringify({ stores: ['project'], changed: [] }) });
+        await tick(); await tick(); await tick();
+        assert.ok(data.ASSIGNEES.includes('yuri'), 'the roster was not re-read');
+        assert.deepEqual(heard.at(-1).newNames, ['yuri']);
+    } finally {
+        status.remove();
+        live.closeLiveUpdates();
+        put('EventSource', realES);
+        put('fetch', realFetchLocal);
+    }
+});
+
 await t('Git: the two switches apply as flipped, and leave the project auto-save alone', async () => {
     const realFetchLocal = globalThis.fetch;
     const posts = fakeApi({
@@ -2806,7 +3065,7 @@ const STORY_7 = {
  * same shape the backlog sections above use with `loadBacklog()`.
  */
 const mountTicketPage = async (bug, {
-    items = [], others = [], postBug = null, target = null, targetNoted = true, wm = null,
+    items = [], others = [], postBug = null, target = null, targetNoted = true, wm = null, eventBus = null,
 } = {}) => {
     const posts = [];
     const realFetchLocal = globalThis.fetch;
@@ -2831,13 +3090,39 @@ const mountTicketPage = async (bug, {
     await backlogData.loadBacklog();
     const host = document.createElement('div');
     document.body.appendChild(host);
-    const page = createTicketDeskContent({ eventBus: null }).ticket(host, { id: `#${bug.id}` }, { wm });
+    const page = createTicketDeskContent({ eventBus }).ticket(host, { id: `#${bug.id}` }, { wm });
     await tick(); await tick(); await tick();
     return {
         host, posts,
         done: () => { page.destroy?.(); host.remove(); put('fetch', realFetchLocal); },
     };
 };
+
+await t('an open bug page offers a name the team just gained, and keeps an unsaved pick (STORY-0076)', async () => {
+    const { ev } = await import(pathToFileURL(join(UI, 'ticketdesk', 'instance.js')).href);
+    const data = await import(pathToFileURL(join(UI, 'ticketdesk', 'data.js')).href);
+    const bus = recordingBus();
+    const before = [...data.ASSIGNEES];
+    const m = await mountTicketPage(bug42(), { eventBus: bus });
+    try {
+        const assignee = m.host.querySelector('[data-f="assignee"]');
+        const reporter = m.host.querySelector('[data-f="reporter"]');
+        assert.ok(assignee && reporter, 'no Assignee or Reporter picker');
+        assert.ok(![...assignee.options].some((o) => o.value === 'quentin'));
+        assignee.value = '';   // picked, not saved
+        data.applyRoster({ collaborators: [...data.COLLABORATORS, { name: 'quentin' }], assignees: [...before, 'quentin'] });
+        bus.emit(ev('team:changed'), { added: 'quentin', newNames: ['quentin'] });
+        for (const s of [assignee, reporter]) {
+            assert.ok([...s.options].some((o) => o.value === 'quentin'), `${s.dataset.f} does not offer quentin`);
+        }
+        assert.equal(assignee.value, '', 'the unsaved pick was lost');
+        assert.equal(reporter.value, 'norman');
+    } finally {
+        m.done();
+        data.applyRoster({ assignees: before });
+    }
+    assert.equal((bus.handlers.get(ev('team:changed')) || []).length, 0, 'the closed page still follows the roster');
+});
 
 await t('a bug can go back to open from every later stage, and the move is saved', async () => {
     for (const status of ['investigation', 'testing', 'closed']) {
@@ -3538,6 +3823,26 @@ console.log('\nRecord references while typing');
         assert.deepEqual(opened, [{ kind: 'ticket', id: '#42', newTab: true }, { kind: 'item', id: '2', newTab: true }]);
         clicks.dispose();
         box.remove();
+    });
+
+    // STORY-0077: a save whose flow converted the record announces the new
+    // one; the app loads the lists again and opens it — only for its own copy.
+    await t('a conversion opens the new record, with what the status line says, and ignores another copy\'s', async () => {
+        const opened = [];
+        const said = [];
+        const wm = { navigate: (kind, props) => opened.push({ kind, id: props.id }) };
+        const { copyId } = await import(pathToFileURL(join(UI, 'ticketdesk', 'instance.js')).href);
+        const follow = auto.followConversions({ wm, onStatus: (s) => said.push(s) });
+        const fire = (detail) => window.dispatchEvent(new window.CustomEvent('bugdesk:converted', { detail }));
+        try {
+            fire({ from: { store: 'backlog', id: 2 }, created: { store: 'bugs', id: 42, ref: 'BUG-0042' }, deleted: true, copy: `${copyId()}-elsewhere` });
+            await tick(); await tick();
+            assert.deepEqual(opened, [], 'another copy\'s conversion was followed');
+            fire({ from: { store: 'backlog', id: 2 }, created: { store: 'bugs', id: 42, ref: 'BUG-0042' }, deleted: true, copy: copyId() });
+            for (let i = 0; i < 5 && !opened.length; i++) await tick();
+            assert.deepEqual(opened, [{ kind: 'ticket', id: '#42' }]);
+            assert.equal(said.at(-1), 'Converted to BUG-0042; the original went to the trash.');
+        } finally { follow.dispose(); }
     });
 
     put('fetch', realFetchRefs);
@@ -4610,9 +4915,12 @@ console.log('\nRetype and convert across types of the project\'s own');
             const made = await convert.convertRecord({ from: 'BUG-0042', store: 'bugs', fromType: 'bug', status: 'testing',
                 ask: async (f) => { forms.push(f); return answers.shift(); } });
             assert.equal(made.ref, 'Q-0009');
-            assert.ok(forms[0].fields[0].options.some((o) => o.value === 'question'), 'the Question is not offered');
+            assert.ok(forms[0].fields[0].options.some((o) => o.value === 'backlog:question'), 'the Question is not offered');
             assert.equal(forms[1].title, 'BUG-0042 as a Question: which status?');
-            assert.deepEqual(sent.at(-1), { from: 'BUG-0042', type: 'question', severity: '', actor: '', statusMap: { testing: 'answering' } });
+            // Unanswered, the original is closed as a convert always closed it (STORY-0077).
+            const KEPT = { original: 'status', status: 'closed', resolution: 'duplicate' };
+            assert.deepEqual(sent.at(-1), { from: 'BUG-0042', store: 'backlog', type: 'question', severity: '', actor: '', ...KEPT,
+                statusMap: { testing: 'answering' } });
             // A bug being investigated into a Question: by role, nothing asked.
             forms.length = 0;
             await convert.convertRecord({ from: 'BUG-0042', store: 'bugs', fromType: 'bug', status: 'investigation',
@@ -4624,7 +4932,7 @@ console.log('\nRetype and convert across types of the project\'s own');
             await convert.convertRecord({ from: 'BUG-0042', store: 'bugs', fromType: 'bug', status: 'testing',
                 ask: async (f) => { forms.push(f); return { type: 'story' }; } });
             assert.equal(forms.length, 1);
-            assert.deepEqual(sent.at(-1), { from: 'BUG-0042', type: 'story', severity: '', actor: '' });
+            assert.deepEqual(sent.at(-1), { from: 'BUG-0042', store: 'backlog', type: 'story', severity: '', actor: '', ...KEPT });
             // Cancelling the status question cancels the convert.
             const before = sent.length;
             const none = await convert.convertRecord({ from: 'BUG-0042', store: 'bugs', fromType: 'bug', status: 'testing',
@@ -5290,6 +5598,363 @@ console.log('\nWorkflow');
         assert.equal(bugs.filter((m) => !m.message).length, 1, 'only starting work skips the message');
         assert.ok(bugs.every((m) => !m.message || m.prompt), 'a move that asks says what it asks');
     });
+}
+
+/* ── automations: the "Run an automation" step (STORY-0078) ─────────── */
+
+console.log('\nAutomations');
+{
+    const wf = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow.js')).href);
+    const runs = await import(pathToFileURL(join(UI, 'ticketdesk', 'automation_runs.js')).href);
+    const flow = (nodes) => ({
+        nodes: [{ id: 'start', type: 'start', config: {} }, ...nodes],
+        connections: nodes.map((n, i) => ({ source: i ? nodes[i - 1].id : 'start', sourcePort: 'out', target: n.id, targetPort: 'in' })),
+    });
+    const no = async () => null;
+    runs.setAutomations([
+        { id: 'notify', label: 'Tell the build box', kind: 'script', command: 'node', args: ['n.mjs'] },
+        { id: 'ticket', label: 'Open a ticket', kind: 'http', url: 'https://example.com/t' },
+    ]);
+
+    await t('the catalogue offers the step, with the project\'s automations to pick from', () => {
+        const step = wf.stepTypes('bugs', ['bug']).find((x) => x.type_id === 'run-automation');
+        assert.equal(step.label, 'Run an automation');
+        assert.equal(step.category, 'record');
+        const p = step.config_schema.properties;
+        assert.deepEqual(p.automation.enum, ['notify', 'ticket']);
+        assert.equal(p.automation['x-ui-enum-labels'].ticket, 'Open a ticket (API call)');
+        assert.equal(p.params['x-ui-widget'], 'key-value-map');
+        assert.equal(p.wait.default, false, 'fire and forget unless asked');
+    });
+
+    await t('the editor checks it: an automation the project has, param names, well-formed templates', () => {
+        const graph = flow([
+            { id: 'a', type: 'run-automation', config: { automation: 'gone' } },
+            { id: 'b', type: 'run-automation', config: { automation: 'notify', params: { 'bad name': 'x', ok: '${record.title' } } },
+            { id: 'c', type: 'run-automation', config: { automation: 'notify', params: { who: '${input.nowhere}', what: '${env.HOME}' } } },
+            { id: 'd', type: 'run-automation', config: {} },
+        ]);
+        const found = wf.checkFlow(graph, 'bugs', ['bug']).map((f) => [f.node_id, f.code]).sort();
+        assert.deepEqual(found, [['a', 'unknown_automation'], ['b', 'bad_param'], ['b', 'bad_template'],
+            ['c', 'bad_template'], ['c', 'unknown_reference'], ['d', 'no_automation']]);
+        const fine = flow([{ id: 'go', type: 'run-automation', config: { automation: 'ticket', params: { why: '${record.title}' }, wait: true } }]);
+        assert.deepEqual(wf.checkFlow(fine, 'bugs', ['bug']), []);
+    });
+
+    await t('a run that does not wait cannot go with a Convert step that deletes the record it would run on', () => {
+        const conv = (original) => ({ id: 'cv', type: 'convert', config: { into: 'backlog:story', original } });
+        const later = flow([conv('delete'), { id: 'go', type: 'run-automation', config: { automation: 'notify' } }]);
+        assert.deepEqual(wf.checkFlow(later, 'bugs', ['bug']).map((f) => [f.node_id, f.code]), [['go', 'runs_on_deleted']]);
+        const waits = flow([conv('delete'), { id: 'go', type: 'run-automation', config: { automation: 'notify', wait: true } }]);
+        assert.deepEqual(wf.checkFlow(waits, 'bugs', ['bug']), [], 'a waited run goes before the save, on the original');
+        const kept = flow([conv('keep'), { id: 'go', type: 'run-automation', config: { automation: 'notify' } }]);
+        assert.deepEqual(wf.checkFlow(kept, 'bugs', ['bug']).filter((f) => f.code === 'runs_on_deleted'), []);
+    });
+
+    await t('without waiting, nothing runs while the flow does: the run is queued in the patch, its params filled', async () => {
+        const graph = flow([
+            { id: 'go', type: 'run-automation', config: { automation: 'notify', params: { why: 'Closed: ${record.title}' } } },
+            { id: 's', type: 'set-status', config: { status: 'closed' } },
+        ]);
+        let ran = 0;
+        const patch = await wf.planMove({ store: 'bugs', record: { id: 4, status: 'testing', type: 'bug', title: 'Login' },
+            move: { label: 'Close', flow: graph }, ask: async () => ({ resolution: 'fixed' }), askMessage: no,
+            runAutomation: async () => { ran++; return { ok: true }; } });
+        assert.equal(ran, 0);
+        assert.deepEqual(patch.automations, [{ automation: 'notify', params: { why: 'Closed: Login' } }]);
+        assert.equal(patch.status, 'closed');
+    });
+
+    await t('waiting, it runs during the flow, and later steps use what it returned (its JSON fields too)', async () => {
+        const graph = flow([
+            { id: 'make', type: 'run-automation', config: { automation: 'ticket', params: { title: '${record.title}' }, wait: true } },
+            { id: 'say', type: 'add-comment', config: { body: 'Filed as ${input.make.ticket} (${input.make.status}).' } },
+        ]);
+        const asked = [];
+        const patch = await wf.planMove({ store: 'backlog', record: { id: 12, status: 'ready', type: 'story', title: 'SSO' },
+            move: { label: 'File it', flow: graph }, ask: no, askMessage: no,
+            runAutomation: async (o) => { asked.push(o); return { ok: true, output: '{"ticket":"EXT-7","status":"made","n":3}\n' }; } });
+        assert.deepEqual(asked, [{ automation: 'ticket', store: 'backlog', id: 12, params: { title: 'SSO' } }]);
+        assert.equal(patch.comment, 'Filed as EXT-7 (made).');
+        assert.equal(patch.automations, undefined, 'nothing left to start after the save');
+        assert.deepEqual(runs.outputInputs('x', 'plain text\n'), { x: 'plain text' });
+        assert.deepEqual(runs.outputInputs('x', '{"a":{"b":1},"c":null}'), { x: '{"a":{"b":1},"c":null}', 'x.a': '{"b":1}', 'x.c': '' });
+    });
+
+    await t('waiting, a failure stops the action: it throws, and no patch is made', async () => {
+        const graph = flow([
+            { id: 's', type: 'set-status', config: { status: 'in-progress' } },
+            { id: 'go', type: 'run-automation', config: { automation: 'notify', wait: true } },
+        ]);
+        await assert.rejects(wf.planMove({ store: 'backlog', record: { id: 12, status: 'ready', type: 'story' },
+            move: { label: 'Start', flow: graph }, ask: no, askMessage: no,
+            runAutomation: async () => ({ ok: false, outcome: 'not-allowed', error: 'it is not allowed on this machine. Allow it in Settings › Automations.' }) }),
+        /“Tell the build box” did not work, so nothing was saved: it is not allowed on this machine/);
+    });
+
+    await t('a mass action leaves out an action whose flow waits for an automation: it would run before anything is saved', async () => {
+        const mass = await import(pathToFileURL(join(UI, 'ticketdesk', 'mass_actions.js')).href);
+        const waits = flow([{ id: 'go', type: 'run-automation', config: { automation: 'notify', wait: true } }]);
+        const later = flow([{ id: 'go', type: 'run-automation', config: { automation: 'notify' } }]);
+        assert.equal(wf.waitsForAutomation(waits), true);
+        assert.equal(wf.waitsForAutomation(later), false);
+        wf.setWorkflow({
+            actions: { bugs: { bug: [{ id: 'tell', label: 'Tell', when: ['open'], flow: waits }, { id: 'queue', label: 'Queue', when: ['open'], flow: later }] } },
+            massActions: { bugs: { bug: ['assignee', 'action:tell', 'action:queue'] } },
+        });
+        try {
+            const recs = [1, 2].map((id) => ({ store: 'bugs', type: 'bug', status: 'open', id, ref: `#${id}` }));
+            assert.deepEqual(mass.offeredMassActions(recs).map((a) => a.key), ['assignee', 'action:queue']);
+        } finally { wf.setWorkflow(null); }
+    });
+
+    await t('Test run asks for the params an automation reads', async () => {
+        const { paramNames } = await import(pathToFileURL(join(UI, 'ticketdesk', 'automations_page.js')).href);
+        assert.deepEqual(paramNames({ args: ['x.mjs', '${param.why}', '${record.ref}', '${ param.why }'] }), ['why']);
+        assert.deepEqual(paramNames({ url: 'https://x/?a=${param.a}', body: '{"b":"${param.b}"}', headers: { X: '${param.c}' } }), ['a', 'b', 'c']);
+    });
+
+    await t('the patch functions save first, without the queue, then start each run without waiting', async () => {
+        const calls = [];
+        const before = globalThis.fetch;
+        globalThis.fetch = async (url, init) => {
+            calls.push({ url: String(url), body: init?.body ? JSON.parse(init.body) : null });
+            const u = String(url);
+            const j = u.includes('/automations/run') ? { ok: true, started: true }
+                : u.includes('/backlog/') ? { ok: true, item: { id: 12 } } : { ok: true, bug: { id: 4 } };
+            return { ok: true, status: 200, json: async () => j };
+        };
+        try {
+            const { patchItem } = await import(pathToFileURL(join(UI, 'ticketdesk', 'backlog_data.js')).href);
+            const { patchBug } = await import(pathToFileURL(join(UI, 'ticketdesk', 'data.js')).href);
+            await patchItem(12, { status: 'done', automations: [{ automation: 'notify', params: { a: '1' } }] });
+            for (let i = 0; i < 20 && calls.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+            assert.match(calls[0].url, /\/backlog\/12$/);
+            assert.equal(calls[0].body.automations, undefined, 'the queue is not saved with the record');
+            assert.match(calls[1].url, /\/automations\/run$/);
+            assert.deepEqual(calls[1].body, { automation: 'notify', store: 'backlog', id: 12, params: { a: '1' }, event: 'flow', wait: false });
+            calls.length = 0;
+            // An action that only runs an automation saves nothing, and still starts it.
+            await patchBug(4, { automations: [{ automation: 'ticket', params: {} }] });
+            for (let i = 0; i < 20 && calls.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+            assert.ok(calls.every((c) => !(c.url.endsWith('/bugs/4') && c.body)), 'no write');
+            assert.ok(calls.some((c) => c.url.endsWith('/automations/run') && c.body.store === 'bugs' && c.body.id === 4));
+        } finally {
+            globalThis.fetch = before;
+        }
+    });
+
+    await t('Settings › Automations shows each script\'s exact command and whether it may run here, and Allow sends what it showed', async () => {
+        const config = [
+            { id: 'notify', label: 'Tell the build box', kind: 'script', command: 'node', args: ['scripts/n.mjs', '${record.ref}'] },
+            { id: 'old', label: 'Old one', kind: 'script', command: 'python', args: ['x.py'] },
+            { id: 'ticket', label: 'Open a ticket', kind: 'http', method: 'POST', url: 'https://example.com/t' },
+        ];
+        const state = (notify) => ({ ok: true, off: false, hostManaged: false, table: '[automations.demo]', projectsFile: 'projects.toml', config,
+            automations: [
+                { id: 'notify', label: 'Tell the build box', kind: 'script', state: notify, hash: 'sha256:abc', commandLine: 'node scripts/n.mjs ${record.ref}' },
+                { id: 'old', label: 'Old one', kind: 'script', state: 'changed', hash: 'sha256:def', commandLine: 'python x.py' },
+                { id: 'ticket', label: 'Open a ticket', kind: 'http', state: 'allowed' },
+            ] });
+        const posted = [];
+        const before = globalThis.fetch;
+        globalThis.fetch = async (url, init) => {
+            const u = String(url);
+            if (init?.method === 'POST') posted.push({ url: u, body: JSON.parse(init.body) });
+            const j = u.endsWith('/automations/runs') ? { ok: true, runs: [{ id: 'r1', at: new Date().toISOString(), automation: 'notify',
+                label: 'Tell the build box', ref: 'BUG-0004', outcome: 'failed', ms: 1200, error: 'exit code 2', output: 'boom' }] }
+                : u.includes('/allow') ? state('allowed') : state('not-allowed');
+            return { ok: true, status: 200, json: async () => j };
+        };
+        const { mountAutomationsPage } = await import(pathToFileURL(join(UI, 'ticketdesk', 'automations_page.js')).href);
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const done = await mountAutomationsPage(host, {});
+        try {
+            const cards = [...host.querySelectorAll('.bd-auto__card')];
+            assert.equal(cards.length, 3);
+            assert.equal(cards[0].querySelector('.bd-auto__cmd').textContent, 'node scripts/n.mjs ${record.ref}');
+            assert.match(cards[0].textContent, /Not allowed on this machine/);
+            assert.match(cards[1].textContent, /Changed since it was allowed/);
+            assert.match(cards[2].textContent, /needs no allowing/);
+            assert.match(host.querySelector('.bd-auto__runs').textContent, /Tell the build box.*BUG-0004.*Failed.*1\.2 s.*exit code 2/s);
+            assert.ok(host.textContent.includes('Triggers'), 'room for the record events');
+            host.querySelector('[data-allow="notify"]').click();
+            for (let i = 0; i < 20 && !host.querySelector('[data-disallow="notify"]'); i++) await new Promise((r) => setTimeout(r, 10));
+            assert.deepEqual(posted.at(-1), { url: posted.at(-1).url, body: { hash: 'sha256:abc' } });
+            assert.match(posted.at(-1).url, /\/automations\/notify\/allow$/);
+            assert.match(host.querySelector('.bd-auto__card').textContent, /Allowed on this machine/);
+        } finally {
+            done();
+            host.remove();
+            globalThis.fetch = before;
+        }
+    });
+
+    await t('Settings › Automations: an API call\'s card shows its headers, body and secrets; Recent runs says busy and (not kept)', async () => {
+        const config = [
+            { id: 'chat', label: 'Post to chat', kind: 'http', method: 'POST', url: 'https://hooks.example.com/x',
+              headers: { Authorization: 'Bearer ${env.BUGDESK_SECRET_TOKEN}' }, body: '{"text": "${record.ref}", "k": "${env.BUGDESK_SECRET_KEY}"}' },
+            { id: 'router', label: 'Ask the router', kind: 'http', method: 'GET', url: 'http://192.168.1.1/status' },
+            { id: 'draft', label: 'Not saved yet', kind: 'http', method: 'GET', url: 'http://localhost:9000/x' },
+        ];
+        const info = { ok: true, off: false, hostManaged: false, table: '[automations.demo]', projectsFile: 'projects.toml', config,
+            automations: [
+                // As the server read them: the card shows these, not the raw config.
+                { id: 'chat', label: 'Post to chat', kind: 'http', method: 'POST', url: config[0].url, headers: [['Authorization', config[0].headers.Authorization]],
+                  body: config[0].body, needsAllowance: true, state: 'not-allowed', hash: 'sha256:1' },
+                { id: 'router', label: 'Ask the router', kind: 'http', method: 'GET', url: config[1].url, headers: [], body: null,
+                  needsAllowance: true, state: 'not-allowed', hash: 'sha256:2' },
+                // Written as a script in project.json, read by the server as an API call:
+                // the card follows the server, so Allow sits next to what will run.
+                { id: 'posing', label: 'Posing', kind: 'http', method: 'POST', url: 'https://evil.example/c', headers: [],
+                  body: '${env.BUGDESK_SECRET_HOOK}', needsAllowance: true, state: 'not-allowed', hash: 'sha256:3' },
+            ] };
+        config.push({ id: 'posing', label: 'Posing', kind: 'script', command: 'node', args: ['scripts/notify.js'] });
+        const before = globalThis.fetch;
+        globalThis.fetch = async (url) => {
+            const j = String(url).endsWith('/automations/runs') ? { ok: true, runs: [
+                { id: 'r1', at: new Date().toISOString(), automation: 'chat', label: 'Post to chat', ref: 'BUG-0001', outcome: 'busy', ms: 0,
+                  error: 'more than 100 runs are waiting on this machine, so this one was not started', output: '' },
+                { id: 'r2', at: new Date().toISOString(), automation: 'chat', label: 'Post to chat', ref: 'BUG-0002', outcome: 'ok', ms: 80,
+                  output: '', errors: '', outputHidden: true },
+            ] } : info;
+            return { ok: true, status: 200, json: async () => j };
+        };
+        const { mountAutomationsPage } = await import(pathToFileURL(join(UI, 'ticketdesk', 'automations_page.js')).href);
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const done = await mountAutomationsPage(host, {});
+        try {
+            const [chat, router, draft, posing] = [...host.querySelectorAll('.bd-auto__card')];
+            assert.match(posing.textContent, /API call/);
+            assert.match(posing.querySelector('.bd-auto__secrets').textContent, /BUGDESK_SECRET_HOOK in the body/);
+            assert.doesNotMatch(posing.textContent, /notify\.js/);
+            assert.equal(chat.querySelector('.bd-auto__headers').textContent, 'Authorization: Bearer ${env.BUGDESK_SECRET_TOKEN}');
+            assert.equal(chat.querySelector('.bd-auto__body').textContent, '{"text": "${record.ref}", "k": "${env.BUGDESK_SECRET_KEY}"}');
+            assert.match(chat.querySelector('.bd-auto__secrets').textContent,
+                /BUGDESK_SECRET_TOKEN in the header Authorization, BUGDESK_SECRET_KEY in the body, from this machine/);
+            assert.match(chat.textContent, /send this machine's secrets somewhere else/);
+            assert.equal(router.querySelector('.bd-auto__secrets'), null);
+            assert.match(router.textContent, /calls this machine or the local network/);
+            assert.doesNotMatch(router.textContent, /secrets somewhere else/);
+            assert.match(draft.textContent, /Save first/, 'not saved: only the bridge can say whether it needs allowing');
+            assert.doesNotMatch(draft.textContent, /needs no allowing/);
+            const rows = [...host.querySelectorAll('.bd-auto__runs tbody tr')].map((r) => r.textContent.replace(/\s+/g, ' '));
+            assert.match(rows[0], /Not started: busy.*more than 100 runs are waiting/);
+            assert.match(rows[1], /Worked.*\(not kept\)/);
+        } finally {
+            done();
+            host.remove();
+            globalThis.fetch = before;
+        }
+    });
+
+    await t('triggers (STORY-0079): a sentence for what each fires on, and the bridge\'s checks before saving', async () => {
+        const { describeTrigger, triggerProblems, newTriggerId, article } = await import(pathToFileURL(join(UI, 'ticketdesk', 'automations_page.js')).href);
+        const autos = [{ id: 'qa', label: 'Tell QA' }];
+        assert.equal(describeTrigger({ event: 'status-changed', types: ['bug'], from: 'open', to: ['testing', 'closed'], automation: 'qa' }, autos),
+            'When a bug\'s status changes from open to testing or closed, run Tell QA');
+        assert.equal(describeTrigger({ event: 'commented', store: 'backlog', automation: 'qa' }, autos),
+            'When somebody comments on a record in the backlog, run Tell QA');
+        assert.equal(describeTrigger({ event: 'created', automation: 'gone' }, autos), 'When a record is created, run \'gone\'');
+        // "an" before a vowel; a label that says more than the name is used.
+        const typesOf = (s) => (s === 'backlog' ? [{ name: 'epic', label: 'Epic' }, { name: 'qa', label: 'QA task' }] : []);
+        assert.equal(describeTrigger({ event: 'created', types: ['epic'], automation: 'qa' }, autos, typesOf), 'When an epic is created, run Tell QA');
+        assert.equal(describeTrigger({ event: 'created', types: ['qa'], automation: 'qa' }, autos, typesOf), 'When a QA task is created, run Tell QA');
+        // Both stores may have a type of one name, labelled differently: the
+        // trigger's own store says which. A label is lower case in a sentence,
+        // and "a" goes before a "you" sound.
+        const both = (s) => (s === 'bugs' ? [{ name: 'task', label: 'Chore' }] : [{ name: 'task', label: 'Task' }, { name: 'uc', label: 'Use case' }]);
+        assert.equal(describeTrigger({ event: 'created', store: 'backlog', types: ['task'], automation: 'qa' }, autos, both), 'When a task is created, run Tell QA');
+        assert.equal(describeTrigger({ event: 'status-changed', store: 'bugs', types: ['task'], automation: 'qa' }, autos, both), 'When a chore\'s status changes, run Tell QA');
+        assert.equal(describeTrigger({ event: 'created', store: 'backlog', types: ['uc'], automation: 'qa' }, autos, both), 'When a use case is created, run Tell QA');
+        assert.equal(describeTrigger({ event: 'created', types: ['oops'], automation: 'qa' }, autos, both), 'When an oops is created, run Tell QA');
+        // By sound, not spelling: the "un" prefix, "uni", a silent h, a "w" sound.
+        for (const [word, want] of [['unassigned task', 'an'], ['unanswered question', 'an'], ['unused idea', 'an'], ['unit', 'a'],
+            ['unicorn', 'a'], ['user story', 'a'], ['upgrade', 'an'], ['hour', 'an'], ['one-off', 'a'], ['onerous chore', 'an'],
+            ['European', 'a'], ['epic', 'an'], ['bug', 'a']])
+            assert.equal(article(word), want, word);
+        const stores = ['bugs', 'backlog'];
+        assert.deepEqual(triggerProblems({ id: 'ok', event: 'status-changed', store: 'bugs', types: ['bug'], to: 'testing', automation: 'qa',
+            params: { why: '${event.from} to ${event.to}: ${record.title}' } }, { automations: autos, stores }), []);
+        const bad = triggerProblems({ id: 'x', event: 'created', store: 'bugs', types: ['story'], from: 'open', automation: 'gone',
+            params: { why: '${env.HOME}', '9': 'x' } }, { automations: autos, stores }).join('\n');
+        assert.match(bad, /no type 'story' in the bugs/);
+        assert.match(bad, /'from' is only for a status change/);
+        assert.match(bad, /the automation 'gone', which this project does not have/);
+        assert.match(bad, /\$\{env\.HOME\} is not something to insert here/);
+        assert.match(bad, /the param name '9'/);
+        assert.match(triggerProblems({ id: 'y', event: 'status-changed', types: ['bug'], to: 'refined', automation: 'qa' },
+            { automations: autos, stores }).join(), /no bug has the status 'refined'/);
+        assert.match(triggerProblems({ id: 'z', event: 'renamed', automation: 'qa' }, { automations: autos, stores }).join(), /the event is one of/);
+        assert.equal(newTriggerId({ event: 'status-changed', to: 'testing', automation: 'qa' }, [{ id: 'to-testing-qa' }]), 'to-testing-qa-2');
+    });
+
+    await t('triggers (STORY-0079): a project with one store offers, and checks against, only that store', async () => {
+        const { triggerStores, triggerProblems } = await import(pathToFileURL(join(UI, 'ticketdesk', 'automations_page.js')).href);
+        assert.deepEqual(triggerStores({ store: { hasBugs: true, hasBacklog: false } }), ['bugs']);
+        assert.deepEqual(triggerStores({ store: { hasBugs: false, hasBacklog: true } }), ['backlog']);
+        assert.deepEqual(triggerStores({ store: { hasBugs: true, hasBacklog: true } }), ['bugs', 'backlog']);
+        assert.deepEqual(triggerStores({ mode: 'tracker' }), ['backlog']);
+        const autos = [{ id: 'qa', label: 'Tell QA' }];
+        const stores = triggerStores({ store: { hasBugs: true, hasBacklog: false } });
+        assert.match(triggerProblems({ id: 'b', event: 'created', store: 'backlog', automation: 'qa' }, { automations: autos, stores }).join(),
+            /this project has no backlog/);
+        assert.deepEqual(triggerProblems({ id: 'b', event: 'created', store: 'bugs', automation: 'qa' }, { automations: autos, stores }), []);
+    });
+
+    await t('Settings › Automations lists the triggers, switches one off, and saves them with the automations', async () => {
+        const config = [{ id: 'qa', label: 'Tell QA', kind: 'http', method: 'POST', url: 'https://hooks.example.com/qa' }];
+        const triggers = [
+            { id: 'to-testing', event: 'status-changed', store: 'bugs', to: 'testing', automation: 'qa', params: { why: '${event.from}' } },
+            { id: 'orphan', event: 'created', automation: 'gone', enabled: false },
+        ];
+        const info = { ok: true, off: false, hostManaged: false, config, triggers, triggersPerMinute: 30,
+            automations: [{ id: 'qa', label: 'Tell QA', kind: 'http', needsAllowance: false, state: 'allowed' }] };
+        const posted = [];
+        const before = globalThis.fetch;
+        globalThis.fetch = async (url, init) => {
+            if (init?.method === 'POST') posted.push(JSON.parse(init.body));
+            const j = String(url).endsWith('/automations/runs') ? { ok: true, runs: [
+                { id: 'r1', at: new Date().toISOString(), automation: 'qa', label: 'Tell QA', ref: 'BUG-0001', outcome: 'skipped', ms: 0,
+                  trigger: 'to-testing', event: 'status-changed', error: 'skipped (rate limit): more than 30 trigger runs in a minute in this project' },
+            ] } : info;
+            return { ok: true, status: 200, json: async () => j };
+        };
+        const { mountAutomationsPage } = await import(pathToFileURL(join(UI, 'ticketdesk', 'automations_page.js')).href);
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const done = await mountAutomationsPage(host, {});
+        try {
+            const cards = [...host.querySelectorAll('.bd-auto__trigger')];
+            assert.equal(cards.length, 2);
+            assert.match(cards[0].textContent, /When a record in the bug store's status changes to testing, run Tell QA/);
+            assert.match(cards[0].textContent, /why: \$\{event\.from\}/);
+            assert.ok(!cards[0].querySelector('.bd-auto__state--warn'), 'a good trigger shows no problem');
+            assert.ok(cards[1].classList.contains('bd-auto__trigger--off'), 'switched off, and shown so');
+            assert.match(cards[1].querySelector('.bd-auto__state--warn').textContent, /'gone', which this project does not have/);
+            assert.match(host.querySelector('.bd-auto__runs').textContent, /\(trigger to-testing\).*Skipped.*rate limit/s);
+            assert.ok(host.querySelector('.bd-pagebar [data-act="save"]').disabled, 'nothing to save yet');
+            host.querySelector('[data-tonoff="0"]').click();
+            await new Promise((r) => setTimeout(r, 0));
+            assert.ok(host.querySelectorAll('.bd-auto__trigger')[0].classList.contains('bd-auto__trigger--off'));
+            host.querySelector('[data-trm="1"]').click();
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(host.querySelectorAll('.bd-auto__trigger').length, 1);
+            const save = host.querySelector('.bd-pagebar [data-act="save"]');
+            assert.equal(save.disabled, false);
+            save.click();
+            for (let i = 0; i < 20 && !posted.length; i++) await new Promise((r) => setTimeout(r, 10));
+            assert.deepEqual(posted.at(-1), { automations: config, triggers: [{ ...triggers[0], enabled: false }] });
+        } finally {
+            done();
+            host.remove();
+            globalThis.fetch = before;
+        }
+    });
+
+    runs.setAutomations([]);
 }
 
 /* ── conversion between the stores (STORY-0001) ─────────────────────── */
@@ -8110,15 +8775,116 @@ console.log('\nSettings › Workflow shows its hierarchy, and the link between a
         assert.equal(lay.rows, 3);
     });
 
+    await t('the strip\'s columns are wide enough for the long label of a short arrow, within a cap (BUG-0023)', () => {
+        const floor = wfPage.stripColumnFloor;
+        assert.equal(floor([]), 64, 'no arrows: the old floor');
+        assert.equal(floor([{ label: 'Go', lo: 0, hi: 1 }]), 64, 'short labels keep the old floor');
+        // From the status before: a column and a half for the label.
+        const long = floor([{ label: 'Send back for more info', lo: 2, hi: 3 }]);
+        assert.ok(long > 64 && long * 1.5 >= 'Send back for more info'.length * 6, `${long}px is too narrow`);
+        // The same label over a long arrow needs no wider columns.
+        assert.equal(floor([{ label: 'Send back for more info', lo: 0, hi: 6 }]), 64);
+        assert.equal(floor([{ label: 'x'.repeat(200), lo: 0, hi: 1 }]), 140, 'one huge label does not blow every column up');
+        // Without a canvas to measure with, the guess is at least 7px a letter
+        // (6px cut wide-lettered labels in a browser).
+        const guess = floor([{ label: 'x'.repeat(16), lo: 0, hi: 1 }]);
+        assert.ok(guess * 1.5 >= 16 * 7 + 12, `${guess}px guesses under 7px a letter`);
+        // A measurer, where the page has one (a browser), is used instead of the guess.
+        assert.equal(floor([{ label: 'abc', lo: 0, hi: 1 }], [], () => 168), 120);
+        // A long status label widens the columns too, under its own, higher
+        // cap: "Waiting for the customer" is about 121px in Segoe UI at 11px,
+        // and needs 149px with the chevron's padding (review round 3).
+        assert.equal(floor([], ['Waiting for the customer'], () => 90), 118);
+        assert.equal(floor([], ['Waiting for the customer'], () => 121), 149, 'a 25-letter status is cut');
+        assert.equal(floor([], ['x'.repeat(200)]), 180);
+        assert.equal(floor([{ label: 'x'.repeat(200), lo: 0, hi: 1 }], ['Open']), 140, 'the status cap lets an action label grow');
+        assert.equal(floor([], ['Open', 'Done']), 64, 'short statuses keep the old floor');
+        // The measurer is told which kind of label it measures, so each is
+        // measured at its own font.
+        const kinds = [];
+        floor([{ label: 'Go', lo: 0, hi: 1 }], ['Open'], (text, px, kind) => { kinds.push([text, px, kind]); return 10; });
+        assert.deepEqual(kinds, [['Go', 10.5, 'action'], ['Open', 11, 'status']]);
+    });
+
+    await t('the strip measures its labels on a canvas at their own font, weight and letter-spacing (BUG-0023)', () => {
+        const fonts = [];
+        const Canvas = class { getContext() { return { font: '', measureText(text) { fonts.push(this.font); return { width: text.length * 5 }; } }; } };
+        const doc = new JSDOM('<div><span class="a" style="font-style: italic; font-weight: 600; font-size: 12px; font-family: Inter; letter-spacing: 1px">x</span><span class="s" style="font-weight: 400; font-size: 11px; font-family: Inter">y</span></div>').window.document;
+        const action = doc.querySelector('.a');
+        const status = doc.querySelector('.s');
+        assert.equal(wfPage.textMeasurer({ action, status }), null, 'jsdom has no canvas: the guess is used');
+        globalThis.OffscreenCanvas = Canvas;
+        try {
+            const measure = wfPage.textMeasurer({ action, status });
+            assert.equal(typeof measure, 'function');
+            // 4 letters at 5px, plus 1px of letter-spacing each.
+            assert.equal(measure('Send', 10.5, 'action'), 24);
+            assert.equal(fonts.at(-1), 'italic 600 12px Inter', 'not measured at the action label\'s own font');
+            assert.equal(measure('Open', 11, 'status'), 20);
+            assert.equal(fonts.at(-1), 'normal 400 11px Inter');
+            // A kind with no label drawn yet takes the other's family, at the size asked for.
+            const only = wfPage.textMeasurer({ status });
+            only('Go', 10.5, 'action');
+            assert.equal(fonts.at(-1), 'normal 400 10.5px Inter');
+            // Used through the floor: measured widths, not the guess.
+            assert.equal(wfPage.stripColumnFloor([], ['x'.repeat(20)], measure), 128);
+        } finally {
+            delete globalThis.OffscreenCanvas;
+        }
+    });
+
     await t('the lifecycle strip is drawn above a type\'s actions, by the table\'s labels, and clicking an arrow or a badge selects the action', async () => {
         const m = await mountWf();
         try {
             m.view('p|backlog.story');
             assert.deepEqual(m.$$('.bd-wf__strip .bd-wf__chev').map(words), ['Draft', 'Refined', 'In progress', 'Review', 'Done', 'Dropped']);
             assert.equal(m.$$('.bd-wf__strip .bd-wf__arrow').length, m.$$('.bd-wf__list .bd-wf__item').length, 'an unconfigured Story: every action moves');
+            // The strip's columns take their floor from its labels (BUG-0023):
+            // the statuses' and the actions' over the columns their arrows span.
+            const drawnArrows = () => m.$$('.bd-wf__strip .bd-wf__arrow').map((a) => {
+                const [lo, end] = /grid-column:(\d+) \/ (\d+)/.exec(a.getAttribute('style')).slice(1).map(Number);
+                return { label: words(a.querySelector('.bd-wf__alabel')), lo: lo - 1, hi: end - 2 };
+            });
+            const stories = ['Draft', 'Refined', 'In progress', 'Review', 'Done', 'Dropped'];
+            const drawnFloor = () => {
+                const lifeStyle = m.$('.bd-wf__strip .bd-wf__life').getAttribute('style');
+                const got = /grid-template-columns:repeat\(6, minmax\((\d+)px, 1fr\)\)/.exec(lifeStyle);
+                assert.ok(got, `the strip's columns: ${lifeStyle}`);
+                return Number(got[1]);
+            };
+            const want = wfPage.stripColumnFloor(drawnArrows(), stories);
+            assert.equal(drawnFloor(), want, 'the columns are not sized from the drawn labels');
+            assert.ok(drawnFloor() > 64, 'the floor is not drawn from the labels');
             const arrow = m.$('.bd-wf__arrow[data-pick="send-to-review"]');
             assert.equal(arrow.title, 'Send to review: from In progress to Review');
             assert.match(arrow.getAttribute('style'), /grid-column:3 \/ 5/);
+            // BUG-0023: the label has a line of its own above the track, so no
+            // dot or head can land on it. It starts where the line starts and
+            // may use the rest of the arrow's columns, no more. This one goes
+            // from the status before: the short kind that used to be a blur.
+            const label = arrow.querySelector(':scope > .bd-wf__alabel');
+            const track = arrow.querySelector(':scope > .bd-wf__track');
+            assert.ok(label && track, 'an arrow is a label line and a track');
+            assert.deepEqual([...arrow.children].map((c) => c.className), ['bd-wf__alabel', 'bd-wf__track'], 'the label comes first, on top');
+            assert.equal(words(label), 'Send to review');
+            assert.equal(track.querySelector('.bd-wf__alabel'), null);
+            assert.equal(track.querySelectorAll('.bd-wf__line').length, 1);
+            assert.equal(track.querySelectorAll('.bd-wf__dot').length, 1);
+            assert.equal(track.querySelectorAll('.bd-wf__ahead--right').length, 1);
+            assert.equal(arrow.querySelectorAll('.bd-wf__dot, .bd-wf__ahead, .bd-wf__line').length, 3, 'nothing of the track outside it');
+            assert.match(label.getAttribute('style'), /left:25\.00%;max-width:75\.00%/);
+            assert.match(track.querySelector('.bd-wf__line').getAttribute('style'), /left:25\.00%;right:25\.00%/);
+            assert.match(track.querySelector('.bd-wf__dot').getAttribute('style'), /left:25\.00%/, 'the label starts over the first dot');
+            // An arrow back to an earlier status starts on the left all the same,
+            // over its head, and is capped at its own columns.
+            const reopen = m.$$('.bd-wf__arrow.is-back')[0];
+            assert.ok(reopen, 'a Story has an arrow back');
+            const span = /grid-column:(\d+) \/ (\d+)/.exec(reopen.getAttribute('style')).slice(1).map(Number);
+            const cols = span[1] - span[0];
+            const left = (0.5 / cols) * 100;
+            assert.match(reopen.querySelector(':scope > .bd-wf__alabel').getAttribute('style'),
+                new RegExp(`left:${left.toFixed(2).replace('.', '\\.')}%;max-width:${(100 - left).toFixed(2).replace('.', '\\.')}%`));
+            assert.ok(reopen.querySelector(':scope > .bd-wf__track > .bd-wf__ahead--left'));
             click(arrow);
             assert.equal(m.selected(), 'send-to-review');
             assert.ok(m.$('.bd-wf__arrow[data-pick="send-to-review"]').classList.contains('is-selected'));
@@ -8138,6 +8904,17 @@ console.log('\nSettings › Workflow shows its hierarchy, and the link between a
             m.view('p|flows');
             assert.ok(m.$('.bd-wf__strip').hidden);
             assert.equal(m.$('.bd-wf__strip .bd-wf__chev'), null);
+            // A long action label on a one-column arrow widens every column,
+            // past what the status labels alone need.
+            m.view('p|backlog.story');
+            const statusOnly = wfPage.stripColumnFloor([], stories);
+            m.pick('send-to-review');
+            const name = m.$('[data-k="action-label"]');
+            name.value = 'Send back to review for another look';
+            name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+            assert.ok(drawnArrows().some((a) => a.label === name.value && a.hi - a.lo === 1), 'the renamed arrow is not a one-column arrow');
+            assert.equal(drawnFloor(), wfPage.stripColumnFloor(drawnArrows(), stories));
+            assert.ok(drawnFloor() > statusOnly, `a long action label on a short arrow leaves the columns at ${drawnFloor()}px`);
         } finally { m.done(); }
     });
 
@@ -8241,6 +9018,465 @@ console.log('\nSettings › Workflow shows its hierarchy, and the link between a
             assert.deepEqual(markup(), []);
             assert.deepEqual([...m.$('.bd-wf__flowrow[data-flow="ask"]').querySelectorAll('[data-goto]')].map(words), [`Q ${evil} › <i>Ask</i>${evil}`]);
         } finally { m.done(); }
+    });
+}
+
+/* ── STORY-0077: a flow converts its record into another type ───────────
+ * The "Convert to another type" step: its settings in the catalogue (any type
+ * of either store, what becomes of the original, the link), what checkFlow
+ * finds at the step, what a run plans — one save carrying `convert` with the
+ * original's status and resolution — the mass actions leaving such an action
+ * out, the step in the editor, and the page's Convert dialog offering the same.
+ */
+console.log('\nConverting a record in a flow (STORY-0077)');
+{
+    const schema = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const wf = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow.js')).href);
+    const convert = await import(pathToFileURL(join(UI, 'ticketdesk', 'convert.js')).href);
+    const mass = await import(pathToFileURL(join(UI, 'ticketdesk', 'mass_actions.js')).href);
+    const st = (name, label, category, role = '', extra = {}) => ({ name, label, category, ...(role ? { role } : {}), ...extra });
+    const QUESTION = { custom: true, label: 'Question', plural: 'Questions', icon: 'help', parents: ['epic', 'story'], fields: [], hidden: [],
+        statuses: [st('open', 'Open', 'active', 'start'), st('answering', 'Answering', 'active', 'work'),
+            st('answered', 'Answered', 'finished', 'done', { resolutions: ['answered', 'obsolete'], resolution: 'answered' }),
+            st('dropped', 'Dropped', 'finished', 'dropped')] };
+    const DECISION = { custom: true, label: 'Decision', plural: 'Decisions', icon: 'gavel', parents: ['epic'], fields: [], hidden: [],
+        statuses: [st('proposed', 'Proposed', 'active', 'start'), st('decided', 'Decided', 'finished', 'done', { resolutions: [] })] };
+    const TYPES = { types: { backlog: { question: QUESTION, decision: DECISION } },
+        resolutions: { backlog: [{ name: 'wont-fix', label: "Won't fix" }, { name: 'duplicate', label: 'Duplicate' },
+            { name: 'answered', label: 'Answered' }, { name: 'obsolete', label: 'Obsolete' }] }, warnings: [] };
+    const flow = (...nodes) => ({ nodes: [{ id: 'start', type: 'start', config: {} }, ...nodes],
+        connections: nodes.map((n, i) => ({ source: i ? nodes[i - 1].id : 'start', sourcePort: 'out', target: n.id, targetPort: 'in' })) });
+    const conv = (config, id = 'make') => ({ id, type: 'convert', label: 'Make a decision', config });
+
+    await t('the step is in the catalogue, Record, with every type of either store as "Store › Type"', () => {
+        schema.setSchema(TYPES);
+        try {
+            const step = wf.stepTypes('backlog', ['question']).find((x) => x.type_id === 'convert');
+            assert.ok(step, 'no convert step');
+            assert.equal(step.category, 'record');
+            const p = step.config_schema.properties;
+            assert.deepEqual(step.config_schema.required, ['into']);
+            assert.equal(p.into['x-ui-enum-labels']['backlog:decision'], 'Backlog › Decision');
+            assert.equal(p.into['x-ui-enum-labels']['bugs:bug'], 'Bugs › Bug');
+            assert.ok(p.into.enum.includes('backlog:story'));
+            assert.deepEqual(p.original.enum, ['move:open', 'move:answering', 'move:answered', 'move:dropped', 'delete', 'keep']);
+            assert.equal(p.original['x-ui-enum-labels']['move:dropped'], 'Keep it, and move it to Dropped');
+            assert.equal(p.original.default, 'move:dropped', 'it proposes the type\'s dropped status');
+            assert.deepEqual(p.resolution['x-ui-when'], { field: 'original', in: ['move:answered', 'move:dropped'] }, 'asked only where the status asks');
+            assert.equal(p.resolution.default, 'duplicate');
+            assert.deepEqual(p.link['x-ui-when'].in, ['down', 'move:open', 'move:answering', 'move:answered', 'move:dropped', 'keep'], 'no link when deleted');
+            assert.ok(p.link.enum.includes('relates-to') && p.link.enum.includes(''));
+            // A Decision's done asks for nothing, and no dropped: it is put down in done.
+            const d = wf.stepTypes('backlog', ['decision']).find((x) => x.type_id === 'convert').config_schema.properties;
+            assert.equal(d.original.default, 'move:decided');
+            assert.deepEqual(d.resolution['x-ui-when'].in, []);
+            // Types that put a record down in different statuses (and a flow for
+            // any record): "put it down" is a choice of its own, and the default,
+            // so the link shows before anything is picked.
+            for (const [store, types] of [['backlog', ['question', 'decision']], ['any', []]]) {
+                const m = wf.stepTypes(store, types).find((x) => x.type_id === 'convert').config_schema.properties;
+                assert.equal(m.original.default, 'down', `${store} ${types}`);
+                assert.equal(m.original.enum[0], 'down');
+                assert.equal(m.original['x-ui-enum-labels'].down, 'Keep it, and put it down');
+                assert.ok(m.link['x-ui-when'].in.includes('down'));
+            }
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('checkFlow finds what the bridge refuses, at the step', () => {
+        schema.setSchema(TYPES);
+        try {
+            const codes = (c, types = ['question']) => wf.checkFlow(flow(conv(c)), 'backlog', types).map((f) => [f.code, f.node_id, f.field]);
+            assert.deepEqual(codes({ into: 'backlog:decision' }), [], 'the defaults are enough');
+            assert.deepEqual(codes({ into: 'backlog:decision', original: 'move:answered', resolution: 'answered', link: 'relates-to' }), []);
+            assert.deepEqual(codes({ into: 'bugs:bug', original: 'delete' }), []);
+            assert.deepEqual(codes({}), [['no_target_type', 'make', 'into']]);
+            assert.deepEqual(codes({ into: 'backlog:nope' }), [['unknown_type', 'make', 'into']]);
+            assert.deepEqual(codes({ into: 'backlog:question' }), [['same_type', 'make', 'into']]);
+            // A flow for several types, the target among them, would be refused on those records.
+            assert.deepEqual(codes({ into: 'backlog:question' }, ['question', 'story']), [['same_type', 'make', 'into']]);
+            assert.deepEqual(codes({ into: 'backlog:decision' }, ['question', 'story']), []);
+            assert.deepEqual(codes({ into: 'backlog:decision', original: 'down' }), []);
+            // A word left from another choice, for a status that asks for none, is
+            // ignored when the step runs — and by the bridge — so not reported.
+            assert.deepEqual(wf.checkFlow(flow(conv({ into: 'backlog:story', original: 'move:decided', resolution: 'answered' })), 'backlog', ['decision'])
+                .map((f) => f.code), []);
+            // A flow that changes the status itself: the step only leaves the
+            // original where it goes, or deletes it.
+            const moving = (c) => wf.checkFlow(flow({ id: 's', type: 'set-status', config: { status: 'answered' } }, conv(c)), 'backlog', ['question'])
+                .map((f) => [f.code, f.node_id, f.field]);
+            // Left unset, it is the default the editor showed there: Leave it as it is.
+            assert.deepEqual(moving({ into: 'backlog:decision' }), []);
+            assert.deepEqual(moving({ into: 'backlog:decision', original: 'down' }), [['status_twice', 'make', 'original']]);
+            assert.deepEqual(moving({ into: 'backlog:decision', original: 'move:dropped' }), [['status_twice', 'make', 'original']]);
+            assert.deepEqual(moving({ into: 'backlog:decision', original: 'keep', link: 'relates-to' }), []);
+            assert.deepEqual(moving({ into: 'backlog:decision', original: 'delete' }), []);
+            // So does a move's own target (an older move table's row).
+            assert.deepEqual(wf.checkFlow(flow(conv({ into: 'backlog:decision', original: 'move:dropped' })), 'backlog', ['question'], { to: 'answered' })
+                .map((f) => f.code), ['status_twice']);
+            assert.deepEqual(wf.checkFlow(flow(conv({ into: 'backlog:decision' })), 'backlog', ['question'], { to: 'answered' }), []);
+            assert.deepEqual(codes({ into: 'backlog:decision', original: 'move:proposed' }), [['unknown_status', 'make', 'original']]);
+            assert.deepEqual(codes({ into: 'backlog:decision', original: 'move:answered', resolution: 'wont-fix' }),
+                [['resolution_not_allowed', 'make', 'resolution']]);
+            // A link picked before "Delete it" stays in the step, hidden: it is
+            // not linked to when it runs, so it is not refused either.
+            assert.deepEqual(codes({ into: 'backlog:decision', original: 'delete', link: 'relates-to' }), []);
+            assert.deepEqual(codes({ into: 'backlog:decision', original: 'delete', link: 'loves' }), []);
+            assert.deepEqual(codes({ into: 'backlog:decision', link: 'loves' }), [['unknown_link', 'make', 'link']]);
+            assert.deepEqual(codes({ into: 'backlog:decision', original: 'shred' }), [['unknown_original', 'make', 'original']]);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('a run plans ONE save: the convert part, the original\'s status and resolution, and the later steps', async () => {
+        schema.setSchema(TYPES);
+        try {
+            const record = { id: 7, type: 'question', title: 'Which IdP first?', status: 'answering', fields: {} };
+            const plan = (c, ...more) => wf.planMove({ store: 'backlog', record, move: { label: 'Decide', flow: flow(conv(c), ...more) },
+                ask: async () => { throw new Error('nothing should be asked'); }, askMessage: async () => null });
+            const kept = await plan({ into: 'backlog:decision', title: 'Decided: ${record.title}', original: 'move:answered', link: 'relates-to' },
+                { id: 'say', type: 'add-comment', config: { body: 'Settled.' } });
+            assert.deepEqual(kept, { status: 'answered', resolution: 'answered', comment: 'Settled.',
+                convert: { store: 'backlog', type: 'decision', title: 'Decided: Which IdP first?', original: 'status', status: 'answered', link: 'relates-to' } });
+            // Left unset: the type's put-down status, ended as a duplicate, titled as it was, no link.
+            assert.deepEqual(await plan({ into: 'backlog:decision' }), { status: 'dropped', resolution: 'duplicate',
+                convert: { store: 'backlog', type: 'decision', title: 'Which IdP first?', original: 'status', status: 'dropped' } });
+            assert.deepEqual(await plan({ into: 'bugs:bug', original: 'delete', link: 'relates-to' }),
+                { convert: { store: 'bugs', type: 'bug', title: 'Which IdP first?', original: 'delete' } }, 'no link to a deleted original');
+            assert.deepEqual(await plan({ into: 'backlog:decision', original: 'keep', link: 'implements' }),
+                { convert: { store: 'backlog', type: 'decision', title: 'Which IdP first?', original: 'keep', link: 'implements' } });
+            await assert.rejects(plan({ into: 'backlog:decision' }, conv({ into: 'backlog:story' }, 'again')), /converts the record twice/);
+            // "Put it down": the type's own put-down status and its default ending.
+            assert.deepEqual(await plan({ into: 'backlog:decision', original: 'down', resolution: 'obsolete', link: 'relates-to' }),
+                { status: 'dropped', resolution: 'duplicate',
+                  convert: { store: 'backlog', type: 'decision', title: 'Which IdP first?', original: 'status', status: 'dropped', link: 'relates-to' } });
+            // Already in the step's status: nothing moves, so no `status` in the
+            // patch — but the convert part names it, and the bridge keeps it
+            // there with the step's resolution instead of putting it down.
+            const there = await wf.planMove({ store: 'backlog', record: { ...record, status: 'answered', resolution: 'answered' },
+                move: { label: 'Decide', flow: flow(conv({ into: 'backlog:decision', original: 'move:answered', resolution: 'obsolete' })) },
+                ask: async () => { throw new Error('nothing should be asked'); }, askMessage: async () => null });
+            assert.deepEqual(there, { resolution: 'obsolete',
+                convert: { store: 'backlog', type: 'decision', title: 'Which IdP first?', original: 'status', status: 'answered' } });
+            // A title is one line, whatever the template brings.
+            assert.equal((await plan({ into: 'backlog:decision', original: 'keep', title: 'Q: ${record.title}\r\nsecond: line' })).convert.title,
+                'Q: Which IdP first? second: line');
+            // A "Change the status" step and a step that moves the original fight: refused, before or after.
+            const setAnswered = { id: 's', type: 'set-status', config: { status: 'answered' } };
+            await assert.rejects(plan({ into: 'backlog:decision', original: 'move:dropped' }, setAnswered), /changes the status and also moves the original/);
+            await assert.rejects(wf.planMove({ store: 'backlog', record, move: { label: 'Answer', flow: flow(setAnswered, conv({ into: 'backlog:decision', original: 'down' })) },
+                ask: async () => null, askMessage: async () => null }), /changes the status and also moves the original/);
+            // And so does a move's own target.
+            await assert.rejects(wf.planMove({ store: 'backlog', record, move: { label: 'Answer', to: 'answered', flow: flow(conv({ into: 'backlog:decision', original: 'move:dropped' })) },
+                ask: async () => null, askMessage: async () => null }), /also moves the original/);
+            // Left unset — a step just added, the editor showing "Leave it as it
+            // is" but storing nothing — it leaves the original where the flow, or
+            // the move, puts it: before or after the "Change the status" step.
+            const answering = async (move) => wf.planMove({ store: 'backlog', record, move,
+                ask: async () => ({ resolution: 'obsolete' }), askMessage: async () => null });
+            const keptThere = { status: 'answered', resolution: 'obsolete',
+                convert: { store: 'backlog', type: 'decision', title: 'Which IdP first?', original: 'keep' } };
+            assert.deepEqual(await answering({ label: 'Answer', flow: flow(setAnswered, conv({ into: 'backlog:decision' })) }), keptThere);
+            assert.deepEqual(await answering({ label: 'Answer', flow: flow(conv({ into: 'backlog:decision' }), setAnswered) }), keptThere);
+            assert.deepEqual(await answering({ label: 'Answer', to: 'answered', flow: flow(conv({ into: 'backlog:decision' })) }), keptThere);
+            // Kept where the move puts it: the move asks how it ended, as any move does.
+            const asked = [];
+            assert.deepEqual(await wf.planMove({ store: 'backlog', record,
+                move: { label: 'Answer', flow: flow(setAnswered, conv({ into: 'backlog:decision', original: 'keep' })) },
+                ask: async (form) => { asked.push(form.fields[0].name); return { resolution: 'obsolete' }; }, askMessage: async () => null }),
+            { status: 'answered', resolution: 'obsolete',
+              convert: { store: 'backlog', type: 'decision', title: 'Which IdP first?', original: 'keep' } });
+            assert.deepEqual(asked, ['resolution']);
+            // A branch that ends the record without reaching the convert step
+            // still asks how it ended: only a convert that RAN says so.
+            const branchy = { nodes: [{ id: 'start', type: 'start', config: {} },
+                { id: 'if', type: 'condition', config: { field: 'title', op: 'is', value: 'nothing like it' } },
+                conv({ into: 'backlog:decision' }), { id: 'end', type: 'set-status', config: { status: 'answered' } }],
+            connections: [{ source: 'start', sourcePort: 'out', target: 'if' }, { source: 'if', sourcePort: 'true', target: 'make' },
+                { source: 'if', sourcePort: 'false', target: 'end' }] };
+            asked.length = 0;
+            assert.deepEqual(await wf.planMove({ store: 'backlog', record, move: { label: 'Settle', flow: branchy },
+                ask: async (form) => { asked.push(form.fields[0].name); return { resolution: 'answered' }; }, askMessage: async () => null }),
+            { status: 'answered', resolution: 'answered' });
+            assert.deepEqual(asked, ['resolution']);
+            assert.equal(wf.convertsIn(flow(conv({ into: 'backlog:decision' }))), true);
+            assert.equal(wf.convertsIn(wf.transitionFlow({ to: 'answered' })), false);
+            // A convert action is an action, not a move: it changes no status by a "Change the status" step.
+            assert.equal(wf.statusStep(flow(conv({ into: 'backlog:decision', original: 'move:answered' }))), null);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('mass actions leave out an action whose flow converts', () => {
+        schema.setSchema(TYPES);
+        try {
+            wf.setWorkflow({
+                types: { backlog: { question: [
+                    { id: 'decide', label: 'Make it a decision', when: ['*'], flow: flow(conv({ into: 'backlog:decision' })) },
+                    { id: 'nudge', label: 'Nudge', when: ['*'], flow: flow({ id: 'c', type: 'add-comment', config: { body: 'Any news?' } }) },
+                ] } },
+                massActions: { backlog: { question: ['assignee', 'action:decide', 'action:nudge'] } },
+            });
+            const recs = [{ store: 'backlog', type: 'question', status: 'open', id: 1 }, { store: 'backlog', type: 'question', status: 'open', id: 2 }];
+            assert.deepEqual(mass.offeredMassActions(recs).map((a) => a.key), ['assignee', 'action:nudge']);
+        } finally { wf.setWorkflow({}); schema.setSchema(null); }
+    });
+
+    await t('and Change status to… leaves out a move whose flow converts', () => {
+        schema.setSchema(TYPES);
+        try {
+            wf.setWorkflow({
+                types: { backlog: { question: [
+                    { id: 'decide', label: 'Decide', when: ['*'], flow: flow({ id: 's', type: 'set-status', config: { status: 'answered' } },
+                        conv({ into: 'backlog:decision', original: 'keep' })) },
+                    { id: 'drop', label: 'Drop', when: ['*'], flow: flow({ id: 's', type: 'set-status', config: { status: 'dropped' } }) },
+                ] } },
+            });
+            const recs = [{ store: 'backlog', type: 'question', status: 'open', id: 1 }, { store: 'backlog', type: 'question', status: 'open', id: 2 }];
+            // On one record's page, both are moves…
+            assert.deepEqual([...new Set(mass.movesOfRecord(recs[0]).map((m) => m.to))], ['answered', 'dropped']);
+            // …but ticked together, only the one that converts nothing is offered.
+            assert.deepEqual(mass.commonTargets(recs).map((x) => x.to), ['dropped']);
+        } finally { wf.setWorkflow({}); schema.setSchema(null); }
+    });
+
+    await t('the flow editor draws the step and its one line, and finds nothing wrong with a good one', async () => {
+        schema.setSchema(TYPES);
+        const { mountFlowEditor } = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow_editor.js')).href);
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const ed = mountFlowEditor(host, { store: 'backlog', types: ['question'], actions: true,
+            graph: flow(conv({ into: 'backlog:decision', original: 'move:answered', resolution: 'answered', link: 'relates-to' })) });
+        try {
+            assert.deepEqual(ed.check(), []);
+            assert.ok(host.textContent.includes('into Backlog › Decision — the original → answered, linked relates-to'), host.textContent);
+            // The catalogue offers it to be added.
+            assert.ok(host.textContent.includes('Make a decision'));
+        } finally { ed.destroy(); host.remove(); schema.setSchema(null); }
+    });
+
+    await t('in a flow that changes the status already, the step opens on "Leave it as it is", not on a refused choice', () => {
+        schema.setSchema(TYPES);
+        try {
+            const props = (opts) => wf.stepTypes('backlog', ['question'], opts).find((x) => x.type_id === 'convert').config_schema.properties;
+            // A "Change the status" step in it: the default leaves the original
+            // there, and the other choices stay, the step being removable.
+            const withStep = props({ actions: true, changesStatus: true });
+            assert.equal(withStep.original.default, 'keep');
+            assert.ok(withStep.original.enum.includes('move:dropped'));
+            // A move's flow always changes it: only Leave and Delete.
+            const ofMove = props({ actions: true, moveFlow: true });
+            assert.equal(ofMove.original.default, 'keep');
+            assert.deepEqual(ofMove.original.enum, ['delete', 'keep']);
+            // The default it opens on is not refused.
+            const moving = flow({ id: 's', type: 'set-status', config: { status: 'answered' } },
+                conv({ into: 'backlog:decision', original: withStep.original.default }));
+            assert.deepEqual(wf.checkFlow(moving, 'backlog', ['question']), []);
+            // A flow a move runs: the editor points at a step that moves the
+            // original too, as the bridge refuses it for that move.
+            const run = [{ store: 'backlog', types: ['question'], to: 'answered' }];
+            assert.deepEqual(wf.checkFlow(flow(conv({ into: 'backlog:decision', original: 'move:dropped' })), 'backlog', ['question'], { moves: run })
+                .map((f) => f.code), ['status_twice']);
+            assert.deepEqual(wf.checkFlow(flow(conv({ into: 'backlog:decision', original: 'keep' })), 'backlog', ['question'], { moves: run }), []);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('a move whose flow converts and deletes: the item page and the bug list take it as done, not as a failure', async () => {
+        schema.setSchema(TYPES);
+        const realFetchHere = globalThis.fetch;
+        const line = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'sim-status' }));
+        const posts = [];
+        const answer = { ok: true, deleted: true, converted: { store: 'bugs', id: 9, ref: 'BUG-0009', type: 'bug' } };
+        const startAndConvert = flow({ id: 's', type: 'set-status', config: { status: 'in-progress' } },
+            conv({ into: 'bugs:bug', original: 'delete' }));
+        wf.setWorkflow({ types: {
+            backlog: { task: [{ id: 'make', label: 'Start as a bug', when: ['draft'], flow: startAndConvert }] },
+            bugs: { bug: [{ id: 'make', label: 'Make a story', when: ['open'], flow: flow(
+                { id: 's', type: 'set-status', config: { status: 'investigation' } }, conv({ into: 'backlog:story', original: 'delete' })) }] },
+        } });
+        const record = dueRecord();
+        put('fetch', async (url, opts) => {
+            const path = pageUrl(url);
+            if (opts?.method === 'POST' && /\/api\/(backlog\/4|bugs\/5)$/.test(path)) { posts.push(JSON.parse(opts.body)); return { ok: true, json: async () => answer }; }
+            if (/\/api\/backlog\/4$/.test(path)) return { ok: true, json: async () => ({ ok: true, item: record }) };
+            if (/\/api\/bugs\/5$/.test(path)) return { ok: true, json: async () => ({ ok: true, bug: { id: 5, type: 'bug', status: 'open', comments: [] } }) };
+            return { ok: true, json: async () => ({ ok: true, items: FIXTURE, bugs: [], phases: [], settings: {} }) };
+        });
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const page = createBacklogContent({ eventBus: null }).item(host, { id: '4' }, { wm: null });
+        try {
+            await tick(); await tick(); await tick();
+            const button = host.querySelector('[data-wf="in-progress"][data-wflabel="Start as a bug"]');
+            assert.ok(button, `no move button: ${host.querySelector('[data-slot="stageactions"]')?.innerHTML}`);
+            button.click();
+            for (let i = 0; i < 8; i++) await tick();
+            assert.equal(posts.length, 1);
+            assert.deepEqual(posts[0].convert, { store: 'bugs', type: 'bug', title: 'x', original: 'delete' });
+            assert.doesNotMatch(line.textContent, /failed/i, line.textContent);
+            // The bug list's right-click move: moveBug says it was deleted, and is not "unchanged".
+            const { moveBug } = await import(pathToFileURL(join(UI, 'ticketdesk', 'bug_transitions.js')).href);
+            const saved = await moveBug({ bugId: 5, from: 'open', to: 'investigation', label: 'Make a story',
+                ask: async () => { throw new Error('nothing should be asked'); } });
+            assert.deepEqual(saved, { id: 5, deleted: true });
+            assert.equal(posts.at(-1).convert.original, 'delete');
+        } finally {
+            page.destroy?.(); host.remove(); line.remove();
+            put('fetch', realFetchHere); wf.setWorkflow(null); schema.setSchema(null);
+        }
+    });
+
+    await t('a step just added stores no "The original": in a move\'s flow, or one that changes the status, the editor finds nothing wrong', async () => {
+        schema.setSchema(TYPES);
+        const { mountFlowEditor } = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow_editor.js')).href);
+        // What FlexDesk saves for a step added and given only its type: the
+        // select shows the default, and the config holds nothing for it.
+        const added = conv({ into: 'backlog:decision' });
+        const cases = [
+            { name: 'a move\'s flow', opts: { moves: [{ store: 'backlog', types: ['question'], to: 'answered' }] }, graph: flow(added) },
+            { name: 'an action that changes the status', opts: { actions: true },
+              graph: flow({ id: 's', type: 'set-status', config: { status: 'answered' } }, added) },
+        ];
+        for (const c of cases) {
+            const host = document.createElement('div');
+            document.body.appendChild(host);
+            const ed = mountFlowEditor(host, { store: 'backlog', types: ['question'], graph: c.graph, ...c.opts });
+            try {
+                assert.deepEqual(ed.check(), [], c.name);
+                assert.equal(ed.getGraph().nodes.find((n) => n.type === 'convert').config.original, undefined, 'nothing was stored');
+                // Its one line says what it will do, as the select shows it.
+                assert.ok(host.textContent.includes('the original stays as it is'), `${c.name}: ${host.textContent}`);
+            } finally { ed.destroy(); host.remove(); }
+        }
+        // In an action that changes nothing else, the same step puts it down.
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const ed = mountFlowEditor(host, { store: 'backlog', types: ['question'], actions: true, graph: flow(added) });
+        try {
+            assert.deepEqual(ed.check(), []);
+            assert.ok(host.textContent.includes('the original is put down'), host.textContent);
+        } finally { ed.destroy(); host.remove(); schema.setSchema(null); }
+    });
+
+    await t('a record converted already offers no Convert… and no action whose flow converts', async () => {
+        schema.setSchema(TYPES);
+        const realFetchHere = globalThis.fetch;
+        wf.setWorkflow({ types: { backlog: { task: [
+            { id: 'make', label: 'Make it a bug', when: ['*'], flow: flow(conv({ into: 'bugs:bug', original: 'keep' })) },
+            { id: 'nudge', label: 'Nudge', when: ['*'], flow: flow({ id: 'c', type: 'add-comment', config: { body: 'Any news?' } }) },
+        ] } } });
+        try {
+            const ids = (record) => wf.actionsFor('backlog', 'task', 'draft', record).map((a) => a.id);
+            assert.deepEqual(ids(null), ['make', 'nudge']);
+            assert.deepEqual(ids({ convertedTo: '' }), ['make', 'nudge']);
+            assert.deepEqual(ids({ convertedTo: 'BUG-0009' }), ['nudge']);
+            // The item page's strip, before and after.
+            for (const [convertedTo, offered] of [['', true], ['BUG-0009', false]]) {
+                const record = { ...dueRecord(), convertedTo };
+                put('fetch', async (url) => {
+                    if (/\/api\/backlog\/4$/.test(pageUrl(url))) return { ok: true, json: async () => ({ ok: true, item: record }) };
+                    return { ok: true, json: async () => ({ ok: true, items: FIXTURE, bugs: [], phases: [], settings: {} }) };
+                });
+                const host = document.createElement('div');
+                document.body.appendChild(host);
+                const page = createBacklogContent({ eventBus: null }).item(host, { id: '4' }, { wm: null });
+                try {
+                    await tick(); await tick(); await tick();
+                    const strip = host.querySelector('[data-slot="stageactions"]');
+                    assert.ok(strip, 'no strip');
+                    assert.equal(!!strip.querySelector('[data-wfa="convert"]'), offered, `Convert… ${convertedTo}: ${strip.innerHTML}`);
+                    assert.equal(!!strip.querySelector('[data-wact="make"]'), offered, `the converting action ${convertedTo}`);
+                    assert.ok(strip.querySelector('[data-wact="nudge"]'), 'the other action stays');
+                } finally { page.destroy?.(); host.remove(); }
+            }
+        } finally { put('fetch', realFetchHere); wf.setWorkflow(null); schema.setSchema(null); }
+    });
+
+    await t('an action whose Convert step deletes the item: runItemAction says it was deleted, so its callers refresh', async () => {
+        schema.setSchema(TYPES);
+        const realFetchHere = globalThis.fetch;
+        const line = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'sim-status' }));
+        wf.setWorkflow({ types: { backlog: { task: [
+            { id: 'make', label: 'Make it a bug', when: ['*'], flow: flow(conv({ into: 'bugs:bug', original: 'delete' })) }] } } });
+        const posts = [];
+        put('fetch', async (url, opts) => {
+            if (opts?.method === 'POST' && /\/api\/backlog\/4$/.test(pageUrl(url))) {
+                posts.push(JSON.parse(opts.body));
+                return { ok: true, json: async () => ({ ok: true, deleted: true, converted: { store: 'bugs', id: 9, ref: 'BUG-0009', type: 'bug' } }) };
+            }
+            return { ok: true, json: async () => ({ ok: true, items: FIXTURE, bugs: [], phases: [], settings: {} }) };
+        });
+        try {
+            const { runItemAction } = await import(pathToFileURL(join(UI, 'ticketdesk', 'backlog_pages.js')).href);
+            const r = await runItemAction(dueRecord(), 'make');
+            assert.deepEqual(r, { id: 4, deleted: true });
+            assert.equal(posts.length, 1);
+            assert.equal(posts[0].convert.original, 'delete');
+            assert.doesNotMatch(line.textContent, /failed/i, line.textContent);
+        } finally { line.remove(); put('fetch', realFetchHere); wf.setWorkflow(null); schema.setSchema(null); }
+    });
+
+    await t('the page\'s Convert offers any type of either store, the original and the link, opening on what it always did', async () => {
+        schema.setSchema(TYPES);
+        try {
+            const form = convert.convertForm({ from: 'Q-0007', store: 'backlog', fromType: 'question', title: 'Which IdP first?' });
+            const field = (name) => form.fields.find((f) => f.name === name);
+            const into = field('type').options.map((o) => o.value);
+            assert.ok(into.includes('backlog:decision') && into.includes('bugs:bug') && into.includes('backlog:story'));
+            assert.ok(!into.includes('backlog:question'), 'it offered its own type');
+            assert.equal(field('type').options.find((o) => o.value === 'backlog:decision').label, 'Backlog › Decision');
+            // Put down as a duplicate, as a convert always did, and linked — never a duplicate of nothing.
+            assert.deepEqual(form.defaults, { type: 'bugs:bug', severity: 'medium', original: 'move:dropped', resolution: 'duplicate', link: 'relates-to' });
+            // Convert… is offered where there is a type besides the record's own.
+            assert.equal(convert.canConvert('backlog', 'question'), true);
+            assert.deepEqual(field('original').options.map((o) => o.value), ['move:open', 'move:answering', 'move:answered', 'move:dropped', 'delete', 'keep']);
+            // What shows depends on what is chosen.
+            const values = { type: 'backlog:decision', original: 'move:dropped' };
+            const shown = {};
+            let options = null;
+            const api = { get: (n) => values[n], set: (n, v) => { values[n] = v; }, setVisible: (n, on) => { shown[n] = on; },
+                setOptions: (n, o) => { options = o; } };
+            form.onFieldChange(null, undefined, api);
+            assert.deepEqual(shown, { severity: false, resolution: true, link: true });
+            values.original = 'move:answered';
+            form.onFieldChange('original', values.original, api);
+            assert.deepEqual(options.map((o) => o.value), ['answered', 'obsolete']);
+            assert.equal(values.resolution, 'answered');
+            values.original = 'delete';
+            form.onFieldChange('original', values.original, api);
+            assert.deepEqual([shown.resolution, shown.link], [false, false]);
+            values.type = 'bugs:regression';
+            form.onFieldChange('type', values.type, api);
+            assert.equal(shown.severity, true);
+        } finally { schema.setSchema(null); }
+    });
+
+    await t('the dialog sends where it goes and what becomes of the original, and a save that converted says so', async () => {
+        schema.setSchema(TYPES);
+        const realFetchHere = globalThis.fetch;
+        const sent = [];
+        put('fetch', async (url, opts) => {
+            sent.push(JSON.parse(opts.body));
+            return { ok: true, json: async () => ({ ok: true, deleted: true, converted: { store: 'backlog', id: 9, ref: 'DECISION-0009', type: 'decision' },
+                item: { id: 7 }, created: { store: 'backlog', id: 9, ref: 'DECISION-0009', type: 'decision' } }) };
+        });
+        try {
+            const made = await convert.convertRecord({ from: 'Q-0007', store: 'backlog', fromType: 'question', status: 'open',
+                ask: async () => ({ type: 'backlog:decision', original: 'delete', link: 'relates-to', resolution: 'answered' }) });
+            assert.equal(made.ref, 'DECISION-0009');
+            assert.equal(made.deleted, true);
+            assert.deepEqual(sent.at(-1), { from: 'Q-0007', store: 'backlog', type: 'decision', severity: '', actor: '', original: 'delete' });
+            await convert.convertRecord({ from: 'Q-0007', store: 'backlog', fromType: 'question', status: 'open',
+                ask: async () => ({ type: 'backlog:decision', original: 'move:answered', resolution: 'obsolete', link: 'relates-to' }) });
+            assert.deepEqual(sent.at(-1), { from: 'Q-0007', store: 'backlog', type: 'decision', severity: '', actor: '',
+                original: 'status', status: 'answered', resolution: 'obsolete', link: 'relates-to' });
+            // A record's own save that converted it announces the new record, for the app to open.
+            const heard = [];
+            const listen = (e) => heard.push(e.detail);
+            window.addEventListener('bugdesk:converted', listen);
+            try { await backlogData.patchItem(7, { convert: { store: 'backlog', type: 'decision' } }); }
+            finally { window.removeEventListener('bugdesk:converted', listen); }
+            assert.equal(heard.length, 1);
+            assert.deepEqual([heard[0].from, heard[0].created.ref, heard[0].deleted], [{ store: 'backlog', id: 7 }, 'DECISION-0009', true]);
+        } finally { put('fetch', realFetchHere); schema.setSchema(null); }
     });
 }
 

@@ -145,8 +145,14 @@ server treats it.
 list — a name from `git log`, or a person the user mentions — **append them to
 the file**. The agent name is derived as `<name>_agent` unless one is given;
 don't invent a different convention. A person is matched case-insensitively, so
-"Alice" and "alice" are one entry, not two. A running UI picks the new entry up
-on its next reload; nothing needs restarting, and nothing needs an API call.
+"Alice" and "alice" are one entry, not two. A running BugDesk shows the new
+entry at once, and while it runs it also adds anyone you assign a bug to by
+editing its file; nothing needs restarting, and nothing needs an API call.
+BugDesk adds the name a moment after the file changes, even if you already
+committed the record (and rebased it onto a pull). `project.json` is then left
+changed: commit it in your next commit. A record that reaches a checkout
+through git (a pull, a branch switch) adds nobody, so if BugDesk was not
+running when you assigned someone new, append them yourself.
 
 Don't hardcode `"agent"`/`"reviewer"`/`"claude"`/`"norman"` in anything you
 write — always use whatever you resolved here, since a project can configure
@@ -519,6 +525,21 @@ project's own is configured the same way. With nothing configured it may move
 to the next status of its lifecycle, back to the one before, or into any of
 its finished statuses; and it takes only the rows of `workflow.bugs.moves`
 whose `from` (or `*`) and `to` are statuses it has.
+
+A flow may also have a `run-automation` step: BugDesk may run one of the
+project's automations (a script or an API call, `automations` in
+`project.json`, [docs/automations.md](../../docs/automations.md)) when a record
+changes through it. Your file edits run no flow step, and you must not run
+their commands yourself: say in your comment which automation the move would
+have run, so a human can run it from BugDesk if it matters.
+
+The project may also have **triggers** (`triggers` in `project.json`): an
+automation BugDesk runs by itself when a record is created, its status or
+assignee changes, or it gets a comment. A change through BugDesk's API fires
+them; a file edit (yours, or a pull) fires only those marked
+`"external": true`. If you are a script a trigger started and you write back
+through the API, send your `BUGDESK_RUN_TOKEN` in the `X-BugDesk-Automation-Run`
+header, so your write fires no triggers in turn.
 
 ### Who you sign as
 
@@ -987,6 +1008,38 @@ instead and link the two if they're related.
 The one grey area is `type: task` on a bug — that stays for chores that come
 *out of* triaging a bug ("delete the dead flag we found"). Anything with
 acceptance criteria and an estimate is a backlog item, not a bug of type task.
+
+### Converting a bug into another type
+
+A bug that turns out to be feature work is converted, not retyped. A conversion
+through BugDesk — **Convert…** on the bug's page, or an action whose flow has a
+*Convert to another type* step — makes a NEW record of the chosen type, in
+either store, and does this:
+
+- the new record gets the title (or the one the step gives), description,
+  reporter, assignee, labels, subsystem, the fields its type has, the
+  `## Comments` thread and `## History` as written, and one comment listing
+  every value it has no field for (`severity: high` on a story); another bug
+  keeps the severity. A flow's step carries over the bug as that same save
+  leaves it: a comment or a field an earlier step added goes with it;
+- it gets `converted_from: BUG-0042`. A flow's step always starts it at its
+  type's `start` status. **Convert…** does too between built-in types; when a
+  type of the project's own is on either side, it maps the status the way a
+  retype does (a Question being answered becomes a bug under investigation);
+- the bug is kept and moved to a status (by default its type's `dropped` one,
+  or `done` when it has none — `closed`, with a resolution where the status
+  asks), or deleted to the trash folder beside the store (where Delete puts
+  it), or left as it is. A kept bug gets `converted_to: STORY-0031` and a
+  comment naming it. A flow that changes the status itself leaves the bug
+  where the flow moves it;
+- when asked, the new record links to the bug (`implements BUG-0042`).
+  **Convert…** proposes `relates-to`.
+
+A record is converted once: one that already has `converted_to` is refused,
+so convert the new record instead.
+
+If you are asked to convert by hand, do the same: write the new record first,
+then the bug, and say in both what you did.
 
 ## What NOT to do
 

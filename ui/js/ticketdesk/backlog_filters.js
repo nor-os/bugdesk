@@ -124,14 +124,16 @@ export const FILTER_FIELDS = [
     { key: 'depth', label: 'Depth', type: 'number', get: (i) => i.depth || 0 },
     {
         key: 'assignee', label: 'Assignee', type: 'enum',
-        options: [...ASSIGNEES, 'none'],
+        // Read when used: the roster grows while the page is open (STORY-0076).
+        get options() { return [...ASSIGNEES, 'none']; },
         get: (i) => i.assignee || 'none',
     },
     {
         // Who is following it up, as opposed to who is doing it. The pair is
         // what makes "what did I hand out" a question with an answer.
         key: 'reporter', label: 'Reporter', type: 'enum',
-        options: [...ASSIGNEES, 'none'],
+        // Read when used: the roster grows while the page is open (STORY-0076).
+        get options() { return [...ASSIGNEES, 'none']; },
         get: (i) => i.reporter || 'none',
     },
     { key: 'due', label: 'Target date', type: 'date', get: (i) => i.due || '' },
@@ -163,7 +165,8 @@ export const FILTER_FIELDS = [
     { key: 'comments', label: 'Comments', type: 'number', get: (i) => i.comments || 0 },
     {
         key: 'lastCommentAuthor', label: 'Last comment by', type: 'enum',
-        options: [...ASSIGNEES, 'none'],
+        // Read when used: the roster grows while the page is open (STORY-0076).
+        get options() { return [...ASSIGNEES, 'none']; },
         get: (i) => i.lastCommentAuthor || 'none',
     },
     // The project's own fields — see ./schema.js.

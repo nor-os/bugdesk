@@ -217,7 +217,9 @@ export async function resolveMoveMessage({ bugId, from, to, label, title = '', a
 
 /**
  * Move a bug from wherever it is, with its message: the right-click menu's
- * path. Returns the saved bug, or null when the user cancelled.
+ * path. Returns the saved bug, or null when the user cancelled. A move whose
+ * flow converted the bug and deleted it (STORY-0077) saved all the same, but
+ * there is no bug left to return: `{id, deleted: true}` says so.
  */
 export async function moveBug({ bugId, from, to, label, title = '', author = HUMAN_AUTHOR, ask = null }) {
     const bug = await fetchBug(bugId).catch(() => null);
@@ -227,7 +229,8 @@ export async function moveBug({ bugId, from, to, label, title = '', author = HUM
         || { to, label, message: needsMessage(from, to, type), flow: null };
     const patch = await planBugMove({ bugId, bug: bug || { id: bugId, status: from, comments: [] }, move, from, title, author, ask });
     if (!patch) return null;
-    return patchBug(bugId, patch, author);
+    const saved = await patchBug(bugId, patch, author);
+    return saved || (patch.convert ? { id: bugId, deleted: true } : saved);
 }
 
 /**

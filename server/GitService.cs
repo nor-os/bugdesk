@@ -56,6 +56,157 @@ sealed class GitService
 
     public bool Enabled => Root is not null;
 
+    /// <summary>
+    /// Is git in the middle of an operation that rewrites the working tree — a
+    /// merge, rebase, cherry-pick or revert stopped or under way? Files that
+    /// change now are git's doing, not anybody's edit (TeamGrowth, STORY-0076).
+    /// An index.lock alone is NOT that: every <c>git status</c> (an IDE's, a
+    /// shell prompt's) and every commit takes it for a moment. See <see cref="Locked"/>.
+    /// </summary>
+    public bool Busy()
+    {
+        if (GitDir() is not { } d) return false;
+        return File.Exists(Path.Combine(d, "MERGE_HEAD"))
+            || File.Exists(Path.Combine(d, "REBASE_HEAD")) || File.Exists(Path.Combine(d, "CHERRY_PICK_HEAD"))
+            || File.Exists(Path.Combine(d, "REVERT_HEAD"))
+            // A `git merge --squash` waiting for its commit: the files it
+            // wrote match no commit yet, so nothing else marks them as git's.
+            || File.Exists(Path.Combine(d, "SQUASH_MSG"))
+            || Directory.Exists(Path.Combine(d, "rebase-merge")) || Directory.Exists(Path.Combine(d, "rebase-apply"));
+    }
+
+    /// <summary>Is the index locked right now? A checkout or pull holds the lock
+    /// while it writes files, but so does a plain status or commit, so a caller
+    /// that wants to know which one asks again once it is gone.</summary>
+    public bool Locked() => GitDir() is { } d && File.Exists(Path.Combine(d, "index.lock"));
+
+    string? GitDir()
+    {
+        if (Root is null) return null;
+        if (_gitDir is null)
+        {
+            var (ok, output, _) = Run(Root, Timeout, "rev-parse", "--absolute-git-dir");
+            if (!ok || output.Trim().Length == 0) return null;
+            _gitDir = output.Trim();
+        }
+        return _gitDir;
+    }
+    string? _gitDir;
+
+    /// <summary>
+    /// Does this file now hold exactly what HEAD has for it? Then the change that
+    /// put it there came through git (a pull, a checkout, a finished rebase) —
+    /// unless it was committed here a moment ago (<see cref="CommittedHereSince"/>).
+    /// Line endings are ignored: autocrlf may differ.
+    /// </summary>
+    public bool AsCommitted(string path, string text) =>
+        AtHead(path) is { } head && Norm(head) == Norm(text);
+
+    static string Norm(string s) => s.Replace("\r\n", "\n").TrimEnd();
+
+    /// <summary>The file's text in HEAD, or null when HEAD does not have it (or
+    /// it is outside the repository, or git could not say).</summary>
+    public string? AtHead(string path)
+    {
+        if (Root is null) return null;
+        var full = Path.GetFullPath(path);
+        if (!Inside(Root, full)) return null;
+        var rel = Path.GetRelativePath(Root, full).Replace('\\', '/');
+        var (ok, output, _) = Run(Root, Timeout, "show", $"HEAD:{rel}");
+        return ok ? output : null;
+    }
+
+    /// <summary>
+    /// Was the file's current content committed HERE, by a plain
+    /// <c>git commit</c>, at or after <paramref name="since"/>, with nothing but
+    /// more commits, a rebase, a pull or a merge since? Then a file that matches HEAD is
+    /// somebody's edit that was committed straight away (an agent's
+    /// <c>git commit -- BUG-0042.md</c> inside the watcher's quiet time), not a
+    /// pull or a checkout.
+    /// <para>
+    /// HEAD's reflog says how HEAD moved, newest first: "commit: …" for a
+    /// commit made here, "pull: …", "checkout: …", "merge …", "reset: …" for
+    /// the rest. A commit only fetched from elsewhere is not in it at all.
+    /// </para>
+    /// <para>
+    /// The commit is found by what it put in the file, not by being the last
+    /// commit to touch it: a <c>git pull --rebase</c> after the commit rewrites
+    /// it under a new name ("rebase (pick)"), and the file still holds what the
+    /// agent committed. A checkout or reset newer than the commit rules it
+    /// out: the reflog keeps whole seconds, so <paramref name="since"/> is
+    /// taken a second early, and switching branches away and back within that
+    /// second must not make an old commit look like a fresh edit.
+    /// </para>
+    /// </summary>
+    public bool CommittedHereSince(string path, DateTime since)
+    {
+        if (Root is null) return false;
+        var full = Path.GetFullPath(path);
+        if (!Inside(Root, full)) return false;
+        var rel = Path.GetRelativePath(Root, full).Replace('\\', '/');
+        if (BlobAt("HEAD", rel) is not { } now) return false;
+        var (rok, reflog, _) = Run(Root, Timeout, "reflog", "-n", "50", "--date=unix", "--format=%H%x09%gd%x09%gs", "HEAD");
+        if (!rok) return false;
+        var floor = new DateTimeOffset(since.ToUniversalTime()).ToUnixTimeSeconds() - 1;
+        foreach (var line in reflog.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var f = line.Split('\t');
+            if (f.Length < 3) continue;
+            // "HEAD@{1734300000}"
+            var at = f[1];
+            var open = at.IndexOf('{');
+            if (open < 0 || !long.TryParse(at[(open + 1)..].TrimEnd('}'), out var when)) continue;
+            if (when < floor) break;
+            var action = f[2];
+            var sha = f[0].Trim();
+            if (action.StartsWith("commit:", StringComparison.Ordinal) || action.StartsWith("commit (initial):", StringComparison.Ordinal)
+                || action.StartsWith("commit (amend):", StringComparison.Ordinal))
+            {
+                // This commit put the file's current content there, and did
+                // not merely leave it as it was.
+                if (BlobAt(sha, rel) == now && BlobAt(sha + "^", rel) != now) return true;
+                continue;
+            }
+            // A rebase replays the local commits, and a pull or merge adds
+            // others' to them, so what was committed here stays. (Were the
+            // file changed by them, it would not hold that commit's content.)
+            if (action.Contains("rebase", StringComparison.Ordinal) || action.StartsWith("pull", StringComparison.Ordinal)
+                || action.StartsWith("merge", StringComparison.Ordinal)) continue;
+            // A checkout, a reset, a revert: HEAD went somewhere else, and may
+            // have come back to an old commit, which is no fresh edit.
+            return false;
+        }
+        return false;
+    }
+
+    /// <summary>The blob id of a file in a commit, or null when it has none.</summary>
+    string? BlobAt(string rev, string rel)
+    {
+        var (ok, output, _) = Run(Root!, Timeout, "rev-parse", "--verify", "-q", $"{rev}:{rel}");
+        return ok && output.Trim().Length > 0 ? output.Trim() : null;
+    }
+
+    /// <summary>Does git track this file (any file in the repository)? Not when
+    /// it is new, and not when it is ignored.</summary>
+    public bool Tracked(string path)
+    {
+        if (Root is null) return false;
+        var full = Path.GetFullPath(path);
+        if (!Inside(Root, full)) return false;
+        var (ok, output, _) = Run(Root, Timeout, "ls-files", "--", Path.GetRelativePath(Root, full));
+        return ok && output.Trim().Length > 0;
+    }
+
+    /// <summary>Has this file (any file in the repository) uncommitted changes?</summary>
+    public bool Dirty(string path)
+    {
+        if (Root is null) return false;
+        var full = Path.GetFullPath(path);
+        if (!Inside(Root, full)) return false;
+        var (ok, output, _) = Run(Root, Timeout, "status", "--porcelain=v1", "--", Path.GetRelativePath(Root, full));
+        return !ok || output.Trim().Length > 0;
+    }
+
     /// <summary>Is this a record file in one of the store's folders?</summary>
     public bool IsRecord(string path)
     {
@@ -175,7 +326,7 @@ sealed class GitService
     /// Commit these record files, and only these. Returns null on success, else
     /// git's message. Nothing to commit (the file is unchanged) is not an error.
     /// </summary>
-    public string? Commit(IEnumerable<string> paths, string message)
+    public string? Commit(IEnumerable<string> paths, string message, string? roster = null)
     {
         if (Root is null) return "the store is not in a git repository";
         var rels = new List<string>();
@@ -185,6 +336,11 @@ sealed class GitService
             if (!IsRecord(full)) return $"'{p}' is not a record file of this store; BugDesk only commits records.";
             rels.Add(System.IO.Path.GetRelativePath(Root, full).Replace('\\', '/'));
         }
+        // The one other file a record's commit may carry: project.json, when the
+        // save just added the record's assignee to the team (TeamGrowth.cs), so
+        // the new name travels with the record that named them.
+        if (rels.Count > 0 && roster is { Length: > 0 } && Inside(Root, System.IO.Path.GetFullPath(roster)))
+            rels.Add(System.IO.Path.GetRelativePath(Root, System.IO.Path.GetFullPath(roster)).Replace('\\', '/'));
         if (rels.Count == 0) return "nothing to commit";
         lock (_gate)
         {
@@ -311,6 +467,10 @@ sealed class GitService
             };
             // Never stop and ask: a credential prompt nobody can see would hang the push.
             psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
+            // BugDesk's own status calls must not take index.lock just to refresh
+            // the index: another process (an agent's commit) would fail on it, and
+            // the roster would read the lock as git rewriting the tree.
+            psi.Environment["GIT_OPTIONAL_LOCKS"] = "0";
             foreach (var a in args) psi.ArgumentList.Add(a);
             using var git = Process.Start(psi);
             if (git is null) return (false, "", "git could not be started");

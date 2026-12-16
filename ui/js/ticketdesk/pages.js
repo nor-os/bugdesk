@@ -69,7 +69,7 @@ import {
     sortValue as schemaSortValue, startStatus, statusKnown, statusesOf, storeFields as customColumns, typeInfo,
 } from './schema.js';
 import { actionsFor, defaultActions, duplicateAllowed, typeActions } from './workflow.js';
-import { convertRecord, convertedBanner } from './convert.js';
+import { canConvert, convertRecord, convertedBanner } from './convert.js';
 import { landingStatus } from './retype.js';
 import { attachAutosave, autosaveMode } from './autosave.js';
 import { attachTagInput } from './tag_input.js';
@@ -655,7 +655,7 @@ function stageIndexOf(status, type = 'bug') {
 function statusMenuItems(bug) {
     const moves = bug ? bugMovesFor(bug.rawStatus, bug.rawType) : [];
     // The project's own actions (Settings › Workflow), beside the moves.
-    const acts = bug ? actionsFor('bugs', bug.rawType || 'bug', bug.rawStatus) : [];
+    const acts = bug ? actionsFor('bugs', bug.rawType || 'bug', bug.rawStatus, bug) : [];
     if (!moves.length && !acts.length) return [];
     // The icon says what the move does to it, by the target's role: closes it
     // (done), sends it back to the start (start), or moves it on.
@@ -679,7 +679,9 @@ async function runStatusMenuAction(action, bug) {
     try {
         const saved = await moveBug({ bugId: bug.bugId, from: bug.rawStatus, to: target, label, title: bug.summary });
         if (!saved) { statusLine('Status unchanged.'); return; }
-        statusLine(`Bug ${bug.id}: ${humanizeStatus(bug.rawStatus, bug.rawType)} → ${humanizeStatus(target, bug.rawType)}.`);
+        // Its flow converted the bug and deleted it (STORY-0077): the move
+        // worked, and followConversions (ref_autolink.js) says where it went.
+        if (!saved.deleted) statusLine(`Bug ${bug.id}: ${humanizeStatus(bug.rawStatus, bug.rawType)} → ${humanizeStatus(target, bug.rawType)}.`);
         await loadData();
         _eventBus?.emit?.(busEvent('bugs:changed'), { store: 'bugs', id: bug.bugId });
     } catch (err) {
@@ -690,7 +692,7 @@ async function runStatusMenuAction(action, bug) {
 /** Run one of the project's actions (Settings › Workflow) on a bug from a list:
  *  its flow, then ONE save — or nothing, when a question was cancelled. */
 async function runBugAction(bug, id) {
-    const act = actionsFor('bugs', bug.rawType || 'bug', bug.rawStatus).find((a) => a.id === id);
+    const act = actionsFor('bugs', bug.rawType || 'bug', bug.rawStatus, bug).find((a) => a.id === id);
     if (!act) return;
     try {
         const full = await fetchBug(bug.bugId);
@@ -731,9 +733,10 @@ const WORKFLOW_ACTIONS = [
       title: (type) => `Pick the record this duplicates, link it, and ${
           roleOf('bugs', type, putDownStatus('bugs', type)) === 'dropped' ? 'drop' : 'close'} this one`,
       when: (closed, type) => !closed && !typeActions('bugs', type) && duplicateAllowed('bugs', type) },
-    { id: 'convert', label: 'Convert to backlog item…', icon: 'swap_horiz',
-      title: 'It is feature work: move it to the backlog, with its comments and history',
-      when: (closed) => !closed && storesAvailable().includes('backlog') },
+    // Into any type of either store (STORY-0077) — where there is one besides its own.
+    { id: 'convert', label: 'Convert…', icon: 'swap_horiz',
+      title: 'It is something else: make a new record of another type, with its comments and history',
+      when: (closed, type, rec) => !closed && !rec?.convertedTo && canConvert('bugs', type) },
     { id: 'delete', label: 'Delete…', icon: 'delete',
       title: 'Delete this bug — it is moved to the store\'s trash',
       when: () => true },
@@ -889,6 +892,7 @@ function mountTicket(host, props, ctx) {
     // `status` is the raw status, which may be a custom one (Settings › Record
     // types); `stage` is only where the chevrons stand.
     const state = { stage: t.stage ?? 0, status: t.rawStatus || startStatus('bugs', t.rawType || 'bug'), dirty: false,
+        convertedTo: t.convertedTo || '',
         // The type and status the bug has on disk, and where a retype lands a
         // status the new type has no match for, as the user chose it
         // (STORY-0071). `asking` is true while that question is open.
@@ -1450,9 +1454,9 @@ function mountTicket(host, props, ctx) {
         // until the first time the user moves the bug and then silently disappears.
         strip.innerHTML = bugMovesFor(state.status, type)
             .map(({ label, to: target }, i) => `<button class="ea-btn td-stageaction ${i === 0 ? 'ea-btn--primary td-stageaction--primary' : ''}" data-wf="${esc(target)}">${esc(label)}</button>`).join('')
-            + actionsFor('bugs', type, state.status).map((a) =>
+            + actionsFor('bugs', type, state.status, state).map((a) =>
                 `<button class="ea-btn td-stageaction td-stageaction--custom" data-wact="${esc(a.id)}">${icon('bolt')} ${esc(a.label)}</button>`).join('')
-            + WORKFLOW_ACTIONS.filter((a) => a.when(closed, type)).map((a) =>
+            + WORKFLOW_ACTIONS.filter((a) => a.when(closed, type, state)).map((a) =>
                 `<button class="ea-btn td-stageaction td-stageaction--alt" data-wfa="${esc(a.id)}"
                          title="${esc(textOf(a.title, type))}">${icon(a.icon)} ${esc(textOf(a.label, type))}</button>`).join('');
     };
@@ -1608,6 +1612,8 @@ function mountTicket(host, props, ctx) {
         syncTypeRows();
         const conv = host.querySelector('[data-slot="converted"]');
         if (conv) conv.innerHTML = convertedBanner(bug);
+        // Converted already: the strip offers no Convert… and no converting action (renderStages).
+        state.convertedTo = String(bug.convertedTo || '').trim();
         state.status = bug.status || startStatus('bugs', bug.type || 'bug');
         state.savedType = bug.type || 'bug';
         state.savedStatus = state.status;
@@ -1756,6 +1762,11 @@ function mountTicket(host, props, ctx) {
             if (auto) { patch.autosave = true; if (state.updated) patch.expectUpdated = state.updated; }
             state.moveMessage = null;
             const updated = await patchBug(t.bugId, patch);
+            // An action's Convert step deleted the bug (STORY-0077): there is
+            // nothing to show; onConverted below has left the page. `live` is
+            // set up further down, long before any save can run.
+            // eslint-disable-next-line no-use-before-define
+            if (!updated) { state.dirty = false; live.clear(); return; }
             if (auto) {
                 state.updated = updated.updated || state.updated;
                 // A retype may have moved the status (mapped by the bridge, or
@@ -1859,7 +1870,7 @@ function mountTicket(host, props, ctx) {
     // page's ONE save, as a move is — and a cancelled question saves nothing.
     const applyAction = async (id, given = null) => {
         const type = machineType(fval('type')) || t.rawType || 'bug';
-        const act = given || actionsFor('bugs', type, state.status).find((a) => a.id === id);
+        const act = given || actionsFor('bugs', type, state.status, state).find((a) => a.id === id);
         if (!act || !t.bugId) return;
         let bug = null;
         try { bug = await fetchBug(t.bugId); } catch { /* the plan asks rather than guesses */ }
@@ -1917,6 +1928,25 @@ function mountTicket(host, props, ctx) {
         },
     });
 
+    // The roster can grow while this page is open (STORY-0076): a record was
+    // just assigned to somebody new, here or anywhere else. The two pickers are
+    // drawn once, so they are refilled in place, each keeping what it shows now
+    // — an unsaved pick included — rather than redrawn with the record's value.
+    const teamSub = mode === 'search' ? null : _eventBus?.on?.(ev('team:changed'), () => {
+        for (const f of ['assignee', 'reporter']) {
+            const s = $(`[data-f="${f}"]`);
+            if (!s) continue;
+            const cur = s.value;
+            s.replaceChildren(...assigneeOptions(true, cur).map((n) => {
+                const o = document.createElement('option');
+                o.value = n;
+                o.textContent = n;
+                return o;
+            }));
+            s.value = cur;
+        }
+    });
+
     /* Marking a duplicate is ONE act with four consequences — a link, a closed status,
      * a history line, and a comment on each side — so it is one save: the type's
      * default Duplicate action (STORY-0050), whose flow picks the master, adds the
@@ -1938,23 +1968,37 @@ function mountTicket(host, props, ctx) {
         // list it was opened from.
         ctx.wm?.navigateBack?.();
     };
-    // Feature work filed as a bug: it moves to the backlog, and this page follows it.
+    // A bug that is something else — feature work, an incident — becomes a new
+    // record of that type (STORY-0077), and this page follows it.
     const convertThis = async () => {
         if (state.dirty) { statusLine('Save or cancel your edits first — the conversion copies what is on disk.'); return; }
         try {
             const made = await convertRecord({ from: formatRef(bugRef(t.bugId, t.rawType), 'backlog'), store: 'bugs', title: t.summary || '',
-                fromType: state.savedType, status: state.status });
+                fromType: state.savedType, status: state.status, severity: fval('severity') });
             if (!made) { statusLine('Not converted.'); return; }
             await loadData();
-            await loadBacklog();
+            if (storesAvailable().includes('backlog')) await loadBacklog();
             _eventBus?.emit?.(busEvent('bugs:changed'), { store: 'bugs', id: t.bugId });
-            _eventBus?.emit?.(ev('backlog:changed'), { id: made.id });
+            if (made.store === 'backlog') _eventBus?.emit?.(ev('backlog:changed'), { id: made.id });
             live.clear();
-            statusLine(`#${t.bugId} converted to ${made.ref}.`);
-            openRow(ctx.wm, ctx, { store: 'backlog', id: made.id });
+            statusLine(`#${t.bugId} converted to ${made.ref}${made.deleted ? '; the original went to the trash' : ''}.`);
+            openRow(ctx.wm, ctx, { store: made.store, id: made.id });
         } catch (err) { statusLine(`Could not convert: ${err?.message || err}`); }
     };
     const WF_ACTIONS = { duplicate: markDuplicate, delete: deleteThis, convert: convertThis };
+    // An action's Convert step that deleted this bug (STORY-0077): the page
+    // leaves, as Delete leaves it, and the new record opens
+    // (ref_autolink.js followConversions). Left open, its next save would go
+    // to a file that is in the trash.
+    const onConverted = (e) => {
+        const d = e?.detail;
+        if (!d?.deleted || d.from?.store !== 'bugs' || Number(d.from?.id) !== Number(t.bugId) || !host.isConnected) return;
+        state.dirty = false;
+        live.clear();
+        ctx.wm?.navigateBack?.();
+    };
+    const win = globalThis.window || globalThis;
+    win.addEventListener?.('bugdesk:converted', onConverted);
     host.addEventListener('click', (e) => {
         const a = e.target.closest('[data-wfa]');
         if (a) { WF_ACTIONS[a.dataset.wfa]?.(); }
@@ -1992,6 +2036,8 @@ function mountTicket(host, props, ctx) {
         title: ticketLabel(t),
         destroy: () => {
             live.dispose();
+            win.removeEventListener?.('bugdesk:converted', onConverted);
+            if (typeof teamSub === 'function') teamSub(); else teamSub?.dispose?.();
             destroyWidgets();
             // `actionsEl` is the SHELL's slot, not this mount's DOM, so it outlives the
             // tile and the handler would otherwise pile up one per ticket opened.
@@ -2441,9 +2487,12 @@ function mountTicketInspector(host, props, ctx) {
     const trackerSub = MERGED_TRACKER
         ? _eventBus?.on?.(busEvent('tracker/backlog:changed'), () => render({ force: true })) : null;
     const bugSub = _eventBus?.on?.(busEvent('bugs:changed'), () => render({ force: true }));
+    // Somebody joined the team (STORY-0076): a row for them, carrying nothing yet.
+    const teamSub = _eventBus?.on?.(ev('team:changed'), () => render({ force: true }));
     return {
         title: 'Inspector',
         destroy: () => {
+            teamSub?.dispose?.();
             sub?.dispose?.();
             backlogSub?.dispose?.();
             trackerSub?.dispose?.();

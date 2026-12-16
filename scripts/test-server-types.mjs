@@ -76,13 +76,19 @@
  *                 resolution), an Incident (INC) and a retired Idea. The files
  *                 are written the way skills/*\/SKILL.md say, and each must
  *                 read as meant and pass the UI's next ordinary save.
+ *   converting  — STORY-0077: a flow's "Convert to another type" step, saved
+ *                 with the record. A Question (Q) whose `answered` ends only as
+ *                 answered or obsolete, a Decision (DEC) with no dropped status,
+ *                 a bug with a comment thread, and a Question with an item under
+ *                 it: the original kept and moved, left, or deleted to the trash,
+ *                 the link, and a refused convert that writes nothing.
  *   the tracker — the server's [tracker], with a Decision of its own in its
  *                 own project.json: the schema read an agent makes there.
  */
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -582,6 +588,59 @@ const wfpage = checkout('wfpage', {
     },
 });
 
+// STORY-0077: a flow converts a Question into a Decision, a bug into a story.
+// The Question's `answered` ends only as answered or obsolete; a Decision has
+// no dropped status and a `decided` that asks for no resolution.
+const CV_QUESTION = {
+    custom: true, label: 'Question', plural: 'Questions', icon: 'help', parents: ['epic', 'story'], retired: false, fields: [], hidden: [],
+    statuses: [
+        { name: 'open', label: 'Open', category: 'active', role: 'start' },
+        { name: 'answering', label: 'Answering', category: 'active', role: 'work' },
+        { name: 'answered', label: 'Answered', category: 'finished', role: 'done', resolutions: ['answered', 'obsolete'], resolution: 'answered' },
+        { name: 'dropped', label: 'Dropped', category: 'finished', role: 'dropped' },
+    ],
+};
+const CV_DECISION = {
+    custom: true, label: 'Decision', plural: 'Decisions', icon: 'gavel', parents: ['epic'], retired: false, fields: [], hidden: [],
+    statuses: [
+        { name: 'proposed', label: 'Proposed', category: 'active', role: 'start' },
+        { name: 'decided', label: 'Decided', category: 'finished', role: 'done', resolutions: [] },
+    ],
+};
+const converting = checkout('converting', {
+    project: {
+        collaborators: [],
+        schema: { backlog: { question: CV_QUESTION, decision: CV_DECISION } },
+        resolutions: { backlog: [{ name: 'answered', label: 'Answered' }, { name: 'obsolete', label: 'Obsolete' }] },
+        numbering: { backlog: { prefix: { question: 'Q', decision: 'DEC' } } },
+    },
+    bugs: {
+        'BUG-0001.md': `${record({ id: 1, title: '"Export as PDF"', status: 'investigation', type: 'bug', severity: 'high', assignee: 'alice' },
+            'It is a feature.')}\n## Comments\n\n### 2026-12-01T10:00Z · bob\n\nThis is feature work.\n`,
+    },
+    backlog: {
+        'EPIC-0001.md': record({ id: 1, type: 'epic', title: '"Identity"', status: 'in-progress' }),
+        'Q-0002.md': record({ id: 2, type: 'question', title: '"Which IdP first?"', status: 'answering', parent: 1, assignee: 'alice' }),
+        'Q-0003.md': record({ id: 3, type: 'question', title: '"Do we need SAML?"', status: 'open', parent: 1 }),
+        'Q-0004.md': record({ id: 4, type: 'question', title: '"Keep the old login?"', status: 'open' }),
+        'Q-0005.md': record({ id: 5, type: 'question', title: '"Who owns the IdP?"', status: 'open' }),
+        'Q-0006.md': record({ id: 6, type: 'question', title: '"A question with a child"', status: 'open' }),
+        'STORY-0007.md': record({ id: 7, type: 'story', title: '"Under the question"', status: 'draft', parent: 6 }),
+        'Q-0008.md': record({ id: 8, type: 'question', title: '"Okta or Entra?"', status: 'answering' }),
+        'Q-0009.md': record({ id: 9, type: 'question', title: '"Left to the step"', status: 'open' }),
+        'Q-0010.md': record({ id: 10, type: 'question', title: '"Cannot be written"', status: 'open' }),
+        'Q-0011.md': record({ id: 11, type: 'question', title: '"Answered already"', status: 'answered', resolution: 'answered' }),
+        'Q-0012.md': record({ id: 12, type: 'question', title: '"Retyped and converted"', status: 'open' }),
+        'Q-0013.md': record({ id: 13, type: 'question', title: '"Converted twice"', status: 'open' }),
+        'Q-0014.md': record({ id: 14, type: 'question', title: '"Reopened by Convert"', status: 'answered', resolution: 'obsolete' }),
+        'Q-0015.md': record({ id: 15, type: 'question', title: '"Read-only"', status: 'open' }),
+        'Q-0016.md': record({ id: 16, type: 'question', title: '"The old Convert"', status: 'open' }),
+        'Q-0017.md': record({ id: 17, type: 'question', title: '"Retyped, read-only"', status: 'open' }),
+        'Q-0018.md': record({ id: 18, type: 'question', title: '"Deleted, read-only"', status: 'open' }),
+        'Q-0019.md': record({ id: 19, type: 'question', title: '"Converted at once, twice"', status: 'open' }),
+    },
+});
+
 // The tracker of the same server: its own project.json, beside its tickets,
 // with a Decision of its own (STORY-0072: the schema read in tracker mode).
 const trackerBase = join(TMP, 'tracker');
@@ -618,6 +677,7 @@ writeFileSync(toml, [
     '[projects.handedits]', `bugs = '${join(handedits, 'bugs')}'`, `backlog = '${join(handedits, 'backlog')}'`, '',
     '[projects.gone]', `bugs = '${join(gone, 'bugs')}'`, `backlog = '${join(gone, 'backlog')}'`, '',
     '[projects.wfpage]', `bugs = '${join(wfpage, 'bugs')}'`, `backlog = '${join(wfpage, 'backlog')}'`, '',
+    '[projects.converting]', `bugs = '${join(converting, 'bugs')}'`, `backlog = '${join(converting, 'backlog')}'`, '',
 ].join('\n'));
 
 const freePort = () => new Promise((resolve, reject) => {
@@ -2863,6 +2923,353 @@ try {
             const closed = await post(`${W}/bugs/${id}`, { status: 'closed', resolution: 'fixed', actor: 'alice' });
             assert.equal(closed.status, 200, JSON.stringify(closed.body));
         }
+    });
+
+    /* ── STORY-0077: a flow converts its record into another type ─────── */
+
+    const CV = '/p/converting/api';
+    const cvFile = (store, name) => join(converting, store, name);
+    const cvText = (store, name) => readFileSync(cvFile(store, name), 'utf8');
+    const cvFiles = (store) => readdirSync(join(converting, store)).sort();
+    const convertFlow = (config) => ({ nodes: [{ id: 'start', type: 'start', config: {} }, { id: 'make', type: 'convert', config }],
+        connections: [{ source: 'start', sourcePort: 'out', target: 'make', targetPort: 'in' }] });
+    const decide = (config) => ({ types: { backlog: { question: [{ id: 'decide', label: 'Decide', when: ['*'], flow: convertFlow(config) }] } } });
+
+    await t('a workflow with a Convert step saves, and one the step cannot run is refused at the step', async () => {
+        const ok = await post(`${CV}/project/workflow`, { workflow: decide({ into: 'backlog:decision', original: 'move:answered',
+            resolution: 'answered', link: 'relates-to', title: 'Decided: ${record.title}' }) });
+        assert.equal(ok.status, 200, JSON.stringify(ok.body));
+        assert.equal((await post(`${CV}/project/workflow`, { workflow: decide({ into: 'bugs:bug', original: 'delete' }) })).status, 200);
+        const refused = async (config, pattern) => {
+            const r = await post(`${CV}/project/workflow`, { workflow: decide(config) });
+            assert.equal(r.status, 400, JSON.stringify(r.body));
+            assert.ok(r.body.problems.some((p) => p.node_id === 'make' && pattern.test(p.message)), JSON.stringify(r.body.problems));
+        };
+        await refused({}, /converts into nothing/);
+        await refused({ into: 'backlog:nope' }, /'backlog:nope', which is not a type here/);
+        await refused({ into: 'backlog:question' }, /converts a question into a question/);
+        await refused({ into: 'backlog:decision', original: 'move:proposed' }, /moves the original to 'proposed', which is not a status of a question/);
+        await refused({ into: 'backlog:decision', original: 'move:answered', resolution: 'wont-fix' }, /'wont-fix', which Answered does not allow/);
+        await refused({ into: 'backlog:decision', link: 'loves' }, /'loves' link, which is not a link/);
+        // A link picked before "Delete it" stays in the step, hidden; it is not
+        // linked to when it runs, so it is not refused.
+        assert.equal((await post(`${CV}/project/workflow`, { workflow: decide({ into: 'backlog:decision', original: 'delete', link: 'relates-to' }) })).status, 200);
+        // A word left from another choice where the status asks for none is
+        // ignored when the step runs, so it is not refused here either.
+        const stale = await post(`${CV}/project/workflow`, { workflow: { types: { backlog: { decision: [{ id: 'redo', label: 'Redo', when: ['*'],
+            flow: convertFlow({ into: 'backlog:story', original: 'move:decided', resolution: 'answered' }) }] } } } });
+        assert.equal(stale.status, 200, JSON.stringify(stale.body));
+        // A flow that changes the status itself only leaves the original there, or deletes it.
+        const withStatus = (config) => ({ types: { backlog: { question: [{ id: 'decide', label: 'Decide', when: ['*'], flow: {
+            nodes: [{ id: 'start', type: 'start', config: {} }, { id: 'st', type: 'set-status', config: { status: 'answered' } },
+                { id: 'make', type: 'convert', config }],
+            connections: [{ source: 'start', sourcePort: 'out', target: 'st' }, { source: 'st', sourcePort: 'out', target: 'make' }] } }] } } });
+        const twice = await post(`${CV}/project/workflow`, { workflow: withStatus({ into: 'backlog:decision', original: 'move:dropped' }) });
+        assert.equal(twice.status, 400, JSON.stringify(twice.body));
+        assert.ok(twice.body.problems.some((p) => p.node_id === 'make' && /moves the original, but the flow changes its status too/.test(p.message)),
+            JSON.stringify(twice.body.problems));
+        assert.equal((await post(`${CV}/project/workflow`, { workflow: withStatus({ into: 'backlog:decision', original: 'keep' }) })).status, 200);
+        // Left unset — a step just added, which the editor shows as "Leave it as
+        // it is" and stores nothing for — it is that default, and saves.
+        const unset = await post(`${CV}/project/workflow`, { workflow: withStatus({ into: 'backlog:decision' }) });
+        assert.equal(unset.status, 200, JSON.stringify(unset.body));
+        // So does a move's flow, whose move changes the status.
+        const runByMove = (config) => ({
+            flows: [{ id: 'mk', label: 'Make', store: 'backlog', types: ['question'], flow: convertFlow(config) }],
+            backlog: { question: { moves: [{ from: 'open', to: 'answered', label: 'Answer', flow: 'mk' }] } } });
+        const moveFlow = await post(`${CV}/project/workflow`, { workflow: runByMove({ into: 'backlog:decision' }) });
+        assert.equal(moveFlow.status, 200, JSON.stringify(moveFlow.body));
+        const moveDown = await post(`${CV}/project/workflow`, { workflow: runByMove({ into: 'backlog:decision', original: 'down' }) });
+        assert.equal(moveDown.status, 400, JSON.stringify(moveDown.body));
+        assert.ok(moveDown.body.problems.some((p) => /moves the original, but the flow changes its status too/.test(p.message)),
+            JSON.stringify(moveDown.body.problems));
+        // A flow for several types converts into none of them.
+        const shared = await post(`${CV}/project/workflow`, { workflow: { flows: [{ id: 'mk', label: 'Make', store: 'backlog', types: ['question', 'story'],
+            flow: convertFlow({ into: 'backlog:story' }) }] } });
+        assert.equal(shared.status, 400, JSON.stringify(shared.body));
+        assert.ok(shared.body.problems.some((p) => /converts a story into a story/.test(p.message)), JSON.stringify(shared.body.problems));
+        assert.equal((await post(`${CV}/project/workflow`, { workflow: null })).status, 200);
+    });
+
+    await t('Question → Decision: the new record first, then the original moved, ended and marked, in one request', async () => {
+        const r = await post(`${CV}/backlog/2`, { status: 'answered', resolution: 'answered', comment: 'Settled in the meeting.', actor: 'alice',
+            convert: { store: 'backlog', type: 'decision', title: 'Decided: Which IdP first?', original: 'status', link: 'relates-to' } });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        const made = r.body.converted;
+        assert.equal(made.type, 'decision');
+        assert.equal(made.ref, `DEC-${pad(made.id)}`);
+        assert.deepEqual([r.body.item.status, r.body.item.resolution, r.body.item.convertedTo], ['answered', 'answered', made.ref]);
+        const dec = (await get(`${CV}/backlog/${made.id}`)).item;
+        // At its type's start, in the same place in the plan, linked to the original.
+        assert.deepEqual([dec.type, dec.status, dec.title, dec.parent, dec.assignee, dec.convertedFrom],
+            ['decision', 'proposed', 'Decided: Which IdP first?', 1, 'alice', 'Q-0002']);
+        assert.deepEqual(dec.links, ['relates-to 2']);
+        const decText = cvText('backlog', `DEC-${pad(made.id)}.md`);
+        assert.match(decText, /Converted from Q-0002, which is now answered\./);
+        assert.match(decText, /- type: question/);
+        const q = cvText('backlog', 'Q-0002.md');
+        assert.match(q, /^converted_to: "?DEC-\d+"?$/m);
+        assert.match(q, /Settled in the meeting\./);
+        assert.match(q, new RegExp(`Converted to DEC-${pad(made.id)} — Decided: Which IdP first\\?`));
+        assert.match(q, /· alice · status: answering -> answered$/m);
+    });
+
+    await t('the original left as it is, or deleted to the trash; never linked once deleted', async () => {
+        const kept = await post(`${CV}/backlog/3`, { actor: 'alice', convert: { store: 'backlog', type: 'decision', original: 'keep', link: 'implements' } });
+        assert.equal(kept.status, 200, JSON.stringify(kept.body));
+        assert.deepEqual([kept.body.item.status, kept.body.item.resolution || '', kept.body.item.convertedTo], ['open', '', kept.body.converted.ref]);
+        assert.deepEqual((await get(`${CV}/backlog/${kept.body.converted.id}`)).item.links, ['implements 3']);
+        assert.match(cvText('backlog', `DEC-${pad(kept.body.converted.id)}.md`), /which is now open\./);
+
+        const linked = await post(`${CV}/backlog/4`, { actor: 'alice', convert: { store: 'backlog', type: 'decision', original: 'delete', link: 'relates-to' } });
+        assert.equal(linked.status, 400, JSON.stringify(linked.body));
+        const gone = await post(`${CV}/backlog/4`, { actor: 'alice', convert: { store: 'backlog', type: 'decision', original: 'delete' } });
+        assert.equal(gone.status, 200, JSON.stringify(gone.body));
+        assert.equal(gone.body.deleted, true);
+        assert.ok(!existsSync(cvFile('backlog', 'Q-0004.md')), 'the original is still in the store');
+        const trash = join(converting, '.bugdesk', 'trash');
+        const trashed = readdirSync(trash).find((f) => f.endsWith('-Q-0004.md'));
+        assert.ok(trashed, `not in the trash: ${readdirSync(trash)}`);
+        assert.match(readFileSync(join(trash, trashed), 'utf8'), new RegExp(`^converted_to: "?${gone.body.converted.ref}"?$`, 'm'));
+        const dec = (await get(`${CV}/backlog/${gone.body.converted.id}`)).item;
+        assert.deepEqual([dec.links, dec.convertedFrom], [[], 'Q-0004']);
+        assert.match(cvText('backlog', `DEC-${pad(gone.body.converted.id)}.md`), /Converted from Q-0004, which was deleted\./);
+    });
+
+    await t('a convert that cannot be done changes nothing: no new record, the original as it was', async () => {
+        const before = cvText('backlog', 'Q-0005.md');
+        const files = cvFiles('backlog');
+        for (const patch of [
+            { convert: { store: 'backlog', type: 'nope' } },
+            { convert: { store: 'backlog', type: 'question' } },
+            { convert: { store: 'backlog', type: 'decision', original: 'shred' } },
+            { convert: { store: 'backlog', type: 'decision', link: 'loves' } },
+            // The rest of the action is refused before the new record is written.
+            { status: 'answered', resolution: 'wont-fix', convert: { store: 'backlog', type: 'decision' } },
+        ]) {
+            const r = await post(`${CV}/backlog/5`, { ...patch, actor: 'alice' });
+            assert.equal(r.status, 400, `${JSON.stringify(patch)} → ${JSON.stringify(r.body)}`);
+        }
+        // A question with an item under it is not deleted by a conversion.
+        const child = await post(`${CV}/backlog/6`, { actor: 'alice', convert: { store: 'backlog', type: 'decision', original: 'delete' } });
+        assert.equal(child.status, 400, JSON.stringify(child.body));
+        assert.match(child.body.error, /Q-0006 has 1 item under it/);
+        assert.equal(cvText('backlog', 'Q-0005.md'), before);
+        assert.deepEqual(cvFiles('backlog'), files, 'a refused convert wrote a file');
+    });
+
+    await t('Bug → Story through a bug\'s save: the thread and the values with no field travel, the bug is closed', async () => {
+        const r = await post(`${CV}/bugs/1`, { status: 'closed', resolution: 'duplicate', actor: 'alice',
+            convert: { store: 'backlog', type: 'story', title: 'Export as PDF', original: 'status', link: 'implements' } });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        const made = r.body.converted;
+        assert.equal(made.ref, `STORY-${pad(made.id)}`);
+        assert.deepEqual([r.body.bug.status, r.body.bug.resolution, r.body.bug.convertedTo], ['closed', 'duplicate', made.ref]);
+        const story = (await get(`${CV}/backlog/${made.id}`)).item;
+        assert.deepEqual([story.type, story.status, story.assignee, story.convertedFrom, story.links],
+            ['story', 'draft', 'alice', 'BUG-0001', ['implements BUG-0001']]);
+        const text = cvText('backlog', `STORY-${pad(made.id)}.md`);
+        assert.match(text, /This is feature work\./);
+        assert.match(text, /- severity: high/);
+        assert.match(text, /Converted from BUG-0001, which is now closed\./);
+    });
+
+    await t('deleted by the step: the rest of the action still happens, and what it wrote goes to the new record', async () => {
+        const story7 = cvText('backlog', 'STORY-0007.md');
+        const r = await post(`${CV}/backlog/8`, { actor: 'alice', comment: 'What was decided: Okta.',
+            addLinks: [{ verb: 'relates-to', target: 'STORY-0007', note: 'Q-0008 was settled.' }],
+            convert: { store: 'backlog', type: 'decision', title: 'Okta\r\nnot Entra', original: 'delete' } });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        assert.equal(r.body.deleted, true);
+        assert.equal(r.body.item, undefined, 'the answer carries a record that is in the trash');
+        assert.ok(!existsSync(cvFile('backlog', 'Q-0008.md')));
+        // The link's comment on the other record is written, as after any save.
+        assert.notEqual(cvText('backlog', 'STORY-0007.md'), story7);
+        assert.match(cvText('backlog', 'STORY-0007.md'), /Q-0008 was settled\./);
+        // The message the user typed lives on in the new record, not only in the trash;
+        // the title is one line.
+        const made = r.body.converted;
+        const text = cvText('backlog', `DEC-${pad(made.id)}.md`);
+        assert.match(text, /What was decided: Okta\./);
+        assert.match(text, /^title: "?Okta not Entra"?$/m);
+        assert.equal((await get(`${CV}/backlog/${made.id}`)).item.title, 'Okta not Entra');
+        // Its type and status left behind are the original's own.
+        assert.match(text, /- status: answering/);
+    });
+
+    await t('"original: status" with a save that moves nothing: the original is put down, not left where it was', async () => {
+        const r = await post(`${CV}/backlog/9`, { actor: 'alice', convert: { store: 'backlog', type: 'decision', original: 'status' } });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        // Dropped takes the whole catalogue (no duplicate here): the first of it.
+        assert.deepEqual([r.body.item.status, r.body.item.convertedTo], ['dropped', r.body.converted.ref]);
+        assert.ok(r.body.item.resolution, 'no resolution on a dropped original');
+        assert.match(cvText('backlog', 'Q-0009.md'), /status: open -> dropped/);
+        assert.match(cvText('backlog', `DEC-${pad(r.body.converted.id)}.md`), /which is now dropped\./);
+    });
+
+    await t('the new record cannot be written: nothing changes, and the answer says so', async () => {
+        // The bug ids the new record could take, made directories: the write fails.
+        const blockers = [];
+        for (let id = 1; id <= 40; id++) {
+            const p = cvFile('bugs', `BUG-${pad(id)}.md`);
+            if (!existsSync(p)) { mkdirSync(p); blockers.push(p); }
+        }
+        try {
+            const before = cvText('backlog', 'Q-0010.md');
+            const bugs = cvFiles('bugs').filter((f) => !blockers.some((b) => b.endsWith(f)));
+            const r = await post(`${CV}/backlog/10`, { status: 'dropped', comment: 'Moving it.', actor: 'alice',
+                convert: { store: 'bugs', type: 'bug', original: 'status' } });
+            assert.equal(r.status, 400, JSON.stringify(r.body));
+            assert.match(r.body.error, /^the new record could not be written \(.+\); nothing was changed$/);
+            assert.equal(cvText('backlog', 'Q-0010.md'), before, 'the original changed');
+            assert.deepEqual(cvFiles('bugs').filter((f) => !blockers.some((b) => b.endsWith(f))), bugs);
+        } finally { for (const b of blockers) rmSync(b, { recursive: true, force: true }); }
+    });
+
+    await t('the page\'s Convert: any type in the same store, the original kept, its resolution defaulted, a link', async () => {
+        const r = await post(`${CV}/convert`, { from: 'Q-0005', store: 'backlog', type: 'decision', original: 'status', status: 'answered',
+            link: 'relates-to', actor: 'alice' });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        const q = (await get(`${CV}/backlog/5`)).item;
+        // Answered allows answered or obsolete: no duplicate there, so its own default.
+        assert.deepEqual([q.status, q.resolution, q.convertedTo, q.links], ['answered', 'answered', r.body.created.ref, []]);
+        assert.deepEqual((await get(`${CV}/backlog/${r.body.created.id}`)).item.links, ['relates-to 5']);
+        const bad = await post(`${CV}/convert`, { from: 'Q-0016', store: 'backlog', type: 'story', original: 'status', status: 'answered',
+            resolution: 'wont-fix', actor: 'alice' });
+        assert.equal(bad.status, 400, JSON.stringify(bad.body));
+        assert.match(bad.body.error, /wont-fix/);
+        // A caller that says nothing about the original still gets what a convert always did.
+        const old = await post(`${CV}/convert`, { from: 'Q-0016', type: 'bug', actor: 'alice' });
+        assert.equal(old.status, 200, JSON.stringify(old.body));
+        const q16 = (await get(`${CV}/backlog/16`)).item;
+        assert.equal(q16.status, 'dropped');
+        assert.ok(q16.links.includes(`duplicates ${old.body.created.ref}`), JSON.stringify(q16.links));
+        assert.equal(q16.resolution || '', '');
+    });
+
+    /* Review round 2 */
+
+    await t('a step that keeps the original in the status it already has: it stays there, with the step\'s resolution', async () => {
+        // planMove sends no `status` (nothing moves); the step names it in `convert.status`.
+        const r = await post(`${CV}/backlog/11`, { resolution: 'obsolete', actor: 'alice',
+            convert: { store: 'backlog', type: 'decision', original: 'status', status: 'answered' } });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        assert.deepEqual([r.body.item.status, r.body.item.resolution, r.body.item.convertedTo], ['answered', 'obsolete', r.body.converted.ref]);
+        assert.doesNotMatch(cvText('backlog', 'Q-0011.md'), /-> dropped/);
+        assert.match(cvText('backlog', `DEC-${pad(r.body.converted.id)}.md`), /which is now answered\./);
+        // A status named that the save does not leave it in is refused, and writes nothing.
+        const files = cvFiles('backlog');
+        const before = cvText('backlog', 'Q-0012.md');
+        const off = await post(`${CV}/backlog/12`, { actor: 'alice', convert: { store: 'backlog', type: 'decision', original: 'status', status: 'answered' } });
+        assert.equal(off.status, 400, JSON.stringify(off.body));
+        assert.match(off.body.error, /kept in 'answered', but this save leaves it in 'open'/);
+        assert.equal(cvText('backlog', 'Q-0012.md'), before);
+        assert.deepEqual(cvFiles('backlog'), files);
+    });
+
+    await t('a save that retypes a record cannot also convert it into its new type', async () => {
+        const files = cvFiles('backlog');
+        const before = cvText('backlog', 'Q-0012.md');
+        const r = await post(`${CV}/backlog/12`, { type: 'decision', actor: 'alice', convert: { store: 'backlog', type: 'decision', original: 'keep' } });
+        assert.equal(r.status, 400, JSON.stringify(r.body));
+        assert.match(r.body.error, /this save makes Q-0012 a decision already/);
+        assert.equal(cvText('backlog', 'Q-0012.md'), before);
+        assert.deepEqual(cvFiles('backlog'), files, 'a refused convert wrote a file');
+    });
+
+    await t('a record converted once is not converted again, by a flow or by Convert…', async () => {
+        const first = await post(`${CV}/backlog/13`, { actor: 'alice', convert: { store: 'backlog', type: 'decision', original: 'keep' } });
+        assert.equal(first.status, 200, JSON.stringify(first.body));
+        const files = cvFiles('backlog');
+        const before = cvText('backlog', 'Q-0013.md');
+        const again = await post(`${CV}/backlog/13`, { actor: 'alice', convert: { store: 'bugs', type: 'bug', original: 'keep' } });
+        assert.equal(again.status, 400, JSON.stringify(again.body));
+        assert.match(again.body.error, new RegExp(`Q-0013 was converted to ${first.body.converted.ref} already`));
+        const page = await post(`${CV}/convert`, { from: 'Q-0013', store: 'bugs', type: 'bug', original: 'keep', actor: 'alice' });
+        assert.equal(page.status, 400, JSON.stringify(page.body));
+        assert.equal(cvText('backlog', 'Q-0013.md'), before);
+        assert.deepEqual(cvFiles('backlog'), files);
+    });
+
+    await t('Convert… moving an ended original back to a status that is not finished clears its resolution', async () => {
+        const r = await post(`${CV}/convert`, { from: 'Q-0014', store: 'backlog', type: 'decision', original: 'status', status: 'open', actor: 'alice' });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        const q = (await get(`${CV}/backlog/14`)).item;
+        assert.deepEqual([q.status, q.resolution || ''], ['open', '']);
+        assert.doesNotMatch(cvText('backlog', 'Q-0014.md'), /^resolution:/m);
+    });
+
+    await t('the original cannot be written after the new record was: the new record is taken back, nothing changes', async () => {
+        const p = cvFile('backlog', 'Q-0015.md');
+        const before = cvText('backlog', 'Q-0015.md');
+        const files = cvFiles('backlog');
+        chmodSync(p, 0o444);
+        try {
+            const r = await post(`${CV}/backlog/15`, { actor: 'alice', comment: 'Converting.',
+                convert: { store: 'backlog', type: 'decision', original: 'keep' } });
+            // Root (or a file system with no read-only bit) writes it anyway: nothing to test there.
+            if (r.status === 200) { console.log('    (the read-only file was written; skipped)'); return; }
+            assert.equal(r.status, 500, JSON.stringify(r.body));
+            assert.match(r.body.error, /^the original could not be written \(.+\); DEC-\d+ was taken back, so nothing changed$/);
+            assert.equal(cvText('backlog', 'Q-0015.md'), before);
+            assert.deepEqual(cvFiles('backlog'), files, 'the new record is still there');
+        } finally { chmodSync(p, 0o644); }
+    });
+
+    await t('a retype and a convert in one save, the old file not deletable: the renamed copy goes too, nothing changes', async () => {
+        const p = cvFile('backlog', 'Q-0017.md');
+        const before = cvText('backlog', 'Q-0017.md');
+        const files = cvFiles('backlog');
+        chmodSync(p, 0o444);
+        try {
+            const r = await post(`${CV}/backlog/17`, { type: 'story', actor: 'alice',
+                convert: { store: 'backlog', type: 'decision', original: 'keep' } });
+            // Where a read-only file can still be deleted (POSIX: the folder decides), the rename works.
+            if (r.status === 200) { console.log('    (the read-only file was deleted; skipped)'); return; }
+            assert.equal(r.status, 500, JSON.stringify(r.body));
+            assert.match(r.body.error, /DEC-\d+ was taken back, so nothing changed$/);
+            assert.equal(cvText('backlog', 'Q-0017.md'), before);
+            assert.deepEqual(cvFiles('backlog'), files, 'a renamed copy or the new record was left');
+        } finally { chmodSync(p, 0o644); }
+    });
+
+    await t('a convert that deletes an original that cannot be deleted leaves no copy in the trash', async () => {
+        const p = cvFile('backlog', 'Q-0018.md');
+        const before = cvText('backlog', 'Q-0018.md');
+        const files = cvFiles('backlog');
+        const trash = join(converting, '.bugdesk', 'trash');
+        const inTrash = () => (existsSync(trash) ? readdirSync(trash).filter((f) => f.endsWith('-Q-0018.md')) : []);
+        chmodSync(p, 0o444);
+        try {
+            for (const [how, send] of [
+                ['a flow', () => post(`${CV}/backlog/18`, { actor: 'alice', convert: { store: 'backlog', type: 'decision', original: 'delete' } })],
+                ['Convert…', () => post(`${CV}/convert`, { from: 'Q-0018', store: 'backlog', type: 'decision', original: 'delete', actor: 'alice' })],
+            ]) {
+                const r = await send();
+                if (r.status === 200) { console.log('    (the read-only file was deleted; skipped)'); return; }
+                assert.equal(r.status, 500, `${how}: ${JSON.stringify(r.body)}`);
+                assert.match(r.body.error, /DEC-\d+ was taken back, so nothing changed$/, how);
+                assert.deepEqual(inTrash(), [], `${how}: a trash copy names a record that was taken back`);
+                assert.equal(cvText('backlog', 'Q-0018.md'), before);
+                assert.deepEqual(cvFiles('backlog'), files);
+            }
+        } finally { chmodSync(p, 0o644); }
+    });
+
+    await t('two conversions of one record at the same moment: one is made, the other refused', async () => {
+        const files = cvFiles('backlog');
+        const send = (type) => post(`${CV}/backlog/19`, { actor: 'alice', convert: { store: 'backlog', type, original: 'keep' } });
+        const both = await Promise.all([send('decision'), send('story'), post(`${CV}/convert`,
+            { from: 'Q-0019', store: 'backlog', type: 'decision', original: 'keep', actor: 'alice' })]);
+        const made = both.filter((r) => r.status === 200);
+        assert.equal(made.length, 1, JSON.stringify(both.map((r) => [r.status, r.body.error])));
+        for (const r of both.filter((x) => x.status !== 200)) {
+            assert.equal(r.status, 400, JSON.stringify(r.body));
+            assert.match(r.body.error, /Q-0019 was converted to .+ already/);
+        }
+        const ref = (made[0].body.converted || made[0].body.created).ref;
+        assert.match(cvText('backlog', 'Q-0019.md'), new RegExp(`^converted_to: "?${ref}"?$`, 'm'));
+        assert.equal(cvFiles('backlog').length, files.length + 1, 'an orphaned new record was written');
     });
 } finally {
     server.kill('SIGTERM');

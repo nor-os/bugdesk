@@ -29,7 +29,7 @@
 import { HUMAN_AUTHOR, assigneeOptions, esc, fetchBug, humanizeStatus, patchBug } from './data.js';
 import { fetchItem, humanizeItemStatus, isGated, patchItem, refinementGaps, stageActions } from './backlog_data.js';
 import { bugMovesFor, messagePrompt } from './bug_transitions.js';
-import { actionsFor, massActionsOf, movesFor, planMove, resolutionField } from './workflow.js';
+import { actionsFor, convertsIn, flowGraph, massActionsOf, movesFor, planMove, resolutionField, waitsForAutomation } from './workflow.js';
 import { isFinished, resolutionsFor, roleOf } from './schema.js';
 
 const icon = (name) => `<span class="material-symbols-outlined">${name}</span>`;
@@ -70,7 +70,12 @@ export function commonTargets(records) {
     if (!records.length) return [];
     const store = records[0].store;
     if (records.some((r) => r.store !== store)) return [];
-    const per = records.map((r) => movesOfRecord(r));
+    // A move whose flow converts the record (STORY-0077) is left out, as such
+    // an action is below: each record would become a new one, opened one by one.
+    // A target some record reaches only that way is then not common. So is a
+    // move whose flow waits for an automation (STORY-0078): it would run once
+    // per record before anything is saved, and stay run if the save stopped.
+    const per = records.map((r) => movesOfRecord(r).filter((m) => !convertsIn(flowGraph(m.flow)) && !waitsForAutomation(flowGraph(m.flow))));
     const out = [];
     for (const first of per[0]) {
         if (out.some((t) => t.to === first.to)) continue;
@@ -109,7 +114,12 @@ export function offeredMassActions(records) {
         else if (key.startsWith('action:')) {
             const id = key.slice(7);
             const acts = records.map((r) => actionsFor(r.store, r.type, r.status).find((a) => a.id === id));
-            if (acts.every(Boolean)) out.push({ key, label: acts[0].label, icon: 'bolt', action: id });
+            // An action whose flow converts the record (STORY-0077) makes a new
+            // record of each one, and opens it: one at a time, from its page.
+            // One that waits for an automation is left out too (see commonTargets).
+            if (acts.every(Boolean) && !acts.some((a) => convertsIn(flowGraph(a.flow)) || waitsForAutomation(flowGraph(a.flow)))) {
+                out.push({ key, label: acts[0].label, icon: 'bolt', action: id });
+            }
         }
     }
     return out;

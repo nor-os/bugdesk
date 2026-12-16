@@ -353,12 +353,36 @@ BugDesk also appends the `!project.json` rule to an existing `.bugdesk/.gitignor
 on startup, so the moved file is committable — without that it would be written,
 look fine locally, and silently never reach anyone else's checkout.
 
-The list maintains itself: setting your name adds you, **assigning to a name
-that is not on it adds that person**, and the `/bugs` and `/backlog` skills add
-the people they find in the git history. Edit it directly — add, rename, change
-an agent name, remove — from **Settings › Team**, the hamburger menu's
-**BugDesk › Team…**, or the change-your-name
-dialog. A project whose `projects.toml` entry names a `config` folder reads
+The list maintains itself: setting your name adds you, **assigning a record to
+a name that is not on it adds that person**, and the `/bugs` and `/backlog`
+skills add the people they find in the git history.
+
+The assignment can come from anywhere: a picker, a mass action, a flow, a
+convert, or an agent editing the file while BugDesk runs. The name is added
+once, with the day it was added. Agent names and the ways of writing "nobody"
+(empty, `-`, `none`, `null`, `~`) are never added. An agent may commit the
+record straight away, and even rebase it onto a pull; the name is still added.
+
+With commit after save on, the new name goes into the record's commit when
+git tracks project.json and it had no other uncommitted change; otherwise
+project.json is left for you to commit. A change that arrives through git (a
+pull, a merge, a branch switch, a reset, a rebase) adds nobody: whoever made
+it added the person on their side. Git changes that leave a file matching no
+commit (`git stash pop`, `git checkout other -- file`, `git restore --source`)
+look like an edit, and do add the assignee.
+
+Every assignee picker, filter and Team window offers the new name without a
+reload; a Team editor with unsaved changes keeps them, adds the new person to
+them, and says so.
+
+Removing someone leaves their records alone. They come back only when a
+record is next assigned to them: saving a record whose assignee did not change
+never adds anyone. The roster update never blocks or fails the record's own
+save.
+
+Edit the list directly (add, rename, change an agent name, remove) from
+**Settings › Team**, the hamburger menu's **BugDesk › Team…**, or the
+change-your-name dialog. A project whose `projects.toml` entry names a `config` folder reads
 `<config>/project.json` and nothing else. `GET /api/project` reports the
 resolved `path`, which is the quickest way to see which file the running UI has
 in force; an agent works it out from the same rules, in the same order.
@@ -958,6 +982,11 @@ Settings › Workflow. Both are saved in `.bugdesk/project.json`; the help
   adapting workflows: actions and flows in Settings › Workflow, a worked
   Question example, a copied type, what to fix when statuses change, mass
   actions, the `workflow` keys, and how the agents follow them.
+- [docs/automations.md](docs/automations.md) — scripts and API calls a
+  flow's *Run an automation* step runs, or a trigger runs when a record is
+  created, changes status or assignee, or gets a comment (Settings ›
+  Automations): defining them, allowing a script (or a secret) on a machine,
+  the security model, the `BUGDESK_*` variables a script gets, and examples.
 
 ## Tracker mode
 
@@ -1025,6 +1054,22 @@ tool you open when you want it, usually alongside a BugDesk already running on a
 repo, so a fixed port would collide with the thing you were already using. An
 explicit `ASPNETCORE_URLS` is still honoured — the automatic choice only fills a
 gap, it does not override a decision.
+
+**BugDesk answers only to its own names** (both modes): `localhost` and
+`*.localhost`, an IP address, and this machine's name (and that name with
+`.local`). A request for any other name is refused with 421, so a web page
+that points its own name at your machine (DNS rebinding) cannot reach it.
+**Upgrading:** if you reach BugDesk by another name — a reverse proxy, a NAS
+or Docker host name, a LAN alias — that used to work and now gets 421, add the
+name to `BUGDESK_ALLOWED_HOSTS` (comma-separated; `*` for any); the 421 page
+and the server's log say so too. Behind a host's secret (`BUGDESK_HOST_SECRET`)
+the host decides, and the name is not checked.
+
+**A request from another site cannot change anything.** Every request that is
+not a read — a record saved, the workflow, an automation — is refused (403)
+when the browser says it came from a page that is not BugDesk's own
+(`Sec-Fetch-Site`, `Origin`). Scripts and the skills send neither, and are
+not affected.
 
 ### One section, not three
 
@@ -1363,7 +1408,12 @@ at start-up the log says once that host-secret mode is on. The host's side:
   line, where other local users can read it;
 - add `X-BugDesk-Host-Secret` to every request its proxy forwards, the event
   stream included, and to its own calls (a readiness probe on `api/projects`);
-- strip any `X-BugDesk-Host-Secret` a browser sent before adding its own.
+- strip any `X-BugDesk-Host-Secret` a browser sent before adding its own;
+- keep the browser's `Host`, or set `X-Forwarded-Host` to the address the
+  browser used (`desk.example.com`): every write from a page carries an
+  `Origin`, and BugDesk refuses one whose `Origin` matches neither, with `403`
+  (a request from another site). A proxy that rewrites `Host` and does not set
+  `X-Forwarded-Host` loses every save from the embedded UI.
 
 The check runs before anything else, so a header that names the user (a
 trusted user header, STORY-0058) is only ever read from a request that proved
@@ -1508,11 +1558,11 @@ With it set, a request carrying `X-AIDesk-User: ada` is ada's:
   first save. Two people behind one host never see each other's, and neither
   changes the process user's profile or `active.json`;
 - `POST /api/config/user` is refused (409): who ada is is the host's business.
-- ada is **not** added to the project's roster (`collaborators`) on her own:
-  the header names who is asking, not who belongs to the project, and a
-  request must not rewrite the shared settings. Until someone adds her in
-  Settings, the assignee pickers do not offer her — her records are still
-  filed as `ada`.
+- the header alone does **not** add ada to the project's roster
+  (`collaborators`): it names who is asking, not who belongs to the project.
+  She is added, like anybody, once a record is assigned to her, and that
+  includes a new record she files herself, whose assignee defaults to her
+  (see [Collaborators](#collaborators)).
 
 The header's value is the user's name exactly: `oidc_x` and `oidc-x` are two
 people with two profiles, where two names typed at the name prompt that differ

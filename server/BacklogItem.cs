@@ -248,9 +248,13 @@ class BacklogItem
         lastCommentDate = Comments.Count > 0 ? Comments[^1].Date : null,
     };
 
-    public static BacklogItem? Parse(string path)
+    public static BacklogItem? Parse(string path) => ParseText(path, File.ReadAllText(path));
+
+    // The item as `text` says, for the file at `path` — a save's text before it
+    // is written, which a conversion in that save carries over (STORY-0077).
+    public static BacklogItem? ParseText(string path, string text)
     {
-        if (!Md.Split(File.ReadAllText(path), out var front, out var rest)) return null;
+        if (!Md.Split(text, out var front, out var rest)) return null;
 
         var item = new BacklogItem();
         var all = Md.Fields(front);

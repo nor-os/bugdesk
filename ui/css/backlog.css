@@ -1086,7 +1086,13 @@ tr[draggable="true"]:active { cursor: grabbing; }
 .bd-flows__search input { flex: 1 1 auto; min-width: 0; }
 .bd-flows__empty { margin: 10px; line-height: 1.6; max-width: 70ch; }
 
-.bd-wf { display: flex; flex-direction: column; gap: 8px; height: max(460px, calc(100vh - 330px)); }
+/* As tall as the Settings panel it is in (settings_page.css, the `fill`
+   pages): its panes scroll, the page does not (STORY-0075). */
+.bd-wf { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; }
+/* The problems after a refused Save: a long list scrolls rather than
+   squeezing the editor under it to nothing in a short window. */
+.bd-wf > [data-slot="problems"] { flex: none; max-height: 30%; overflow-y: auto; }
+.bd-wf > [data-slot="problems"]:empty { display: none; }
 .bd-wf__bar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .bd-wf .ea-btn { display: inline-flex; align-items: center; gap: 4px; }
 .bd-wf .ea-btn .material-symbols-outlined { font-size: 15px; }
@@ -1122,15 +1128,22 @@ tr[draggable="true"]:active { cursor: grabbing; }
 .bd-wf__panes { flex: 1 1 auto; min-height: 0; display: flex; }
 
 /* The lifecycle strip: chevrons in a grid, and each action an arrow over the
-   columns it spans — dots where it is offered, a head where it goes. */
-.bd-wf__strip { flex: none; max-height: 34%; overflow: auto; padding: 8px 10px 8px; border-bottom: 1px solid var(--border-default, #333); background: var(--surface-0, #1e1e1e); }
+   columns it spans — dots where it is offered, a head where it goes. An
+   arrow's row is two lines (BUG-0023): the label on its own line on top,
+   from the arrow's start, and the track under it, so no dot or head ever
+   lands on a label. Those rows are taller than one-line rows were, so the
+   strip's cap has a floor: in a short editor a third of it would show only
+   two rows of arrows before scrolling. The floor never takes more than half
+   the editor, so the action list and its editor below keep the other half. */
+.bd-wf__strip { flex: none; max-height: min(max(34%, 170px), 50%); overflow: auto; padding: 8px 10px 8px; border-bottom: 1px solid var(--border-default, #333); background: var(--surface-0, #1e1e1e); }
 .bd-wf__striphead { display: flex; align-items: baseline; gap: 6px; margin-bottom: 6px; font-size: 11px; }
-.bd-wf__life { display: grid; grid-auto-rows: 19px; column-gap: 0; row-gap: 2px; min-width: max-content; }
+.bd-wf__life { display: grid; grid-template-rows: 22px; grid-auto-rows: 31px; column-gap: 0; row-gap: 3px; min-width: max-content; }
 .bd-wf__chev { display: flex; align-items: center; justify-content: center; min-width: 0; padding: 0 14px; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     background: var(--surface-2, #2d2d2d); color: var(--text-primary, #ddd); clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 50%, calc(100% - 9px) 100%, 0 100%, 9px 50%); }
 .bd-wf__chev:first-child { clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 50%, calc(100% - 9px) 100%, 0 100%); }
 .bd-wf__chev.is-finished { background: var(--twm-flow-teal-bg, rgba(45,180,165,.17)); color: var(--twm-flow-teal-fg, #72d8c8); }
-.bd-wf__arrow { position: relative; min-width: 0; padding: 0; border: 0; background: none; color: var(--text-secondary, #9a9a9a); font: inherit; cursor: pointer; }
+.bd-wf__arrow { position: relative; min-width: 0; padding: 0; border: 0; border-radius: 3px; background: none; color: var(--text-secondary, #9a9a9a); font: inherit; cursor: pointer; }
+.bd-wf__arrow:focus-visible { outline: 1px solid currentColor; outline-offset: -1px; }
 .bd-wf__arrow:hover, .bd-wf__arrow.is-selected { color: var(--twm-flow-teal-fg, #72d8c8); }
 .bd-wf__arrow.is-back { color: var(--twm-flow-amber-fg, #e8b45a); opacity: .85; }
 .bd-wf__arrow.is-selected { opacity: 1; }
@@ -1141,8 +1154,14 @@ tr[draggable="true"]:active { cursor: grabbing; }
 .bd-wf__ahead--right { margin-left: -9px; border-left: 8px solid currentColor; border-right: 0; }
 .bd-wf__ahead--left { margin-left: 1px; border-right: 8px solid currentColor; border-left: 0; }
 .bd-wf__ahead--down { margin-left: -5px; border-top: 8px solid currentColor; border-bottom: 0; }
-.bd-wf__alabel { position: relative; display: inline-block; max-width: calc(100% - 24px); padding: 0 6px; border-radius: 8px; font-size: 10.5px; line-height: 16px;
-    background: var(--surface-0, #1e1e1e); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+/* The track: the lower line of the arrow's row. Line, dots and head are
+   placed in it, by the same column centres as the label above. */
+.bd-wf__track { position: absolute; left: 0; right: 0; bottom: 0; height: 14px; }
+/* The label: the upper line. `left` and `max-width` come from the page (the
+   arrow's start, and what is left of its columns from there); the negative
+   margin lines its text up with the first dot rather than its padding. */
+.bd-wf__alabel { position: absolute; top: 0; box-sizing: border-box; margin-left: -6px; padding: 0 6px; border-radius: 8px; font-size: 10.5px; line-height: 15px;
+    text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bd-wf__arrow.is-selected .bd-wf__alabel { background: var(--state-selected, rgba(0,122,204,.15)); color: var(--text-primary, #ddd); }
 .bd-wf__badges { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 6px; font-size: 11px; }
 .bd-wf__badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border: 1px solid var(--twm-flow-violet-line, rgba(167,139,250,.45)); border-radius: 10px;

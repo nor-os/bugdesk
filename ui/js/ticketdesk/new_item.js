@@ -35,7 +35,7 @@ import { attachParentPicker } from './item_picker.js';
 import { mountCustomFields } from './custom_fields.js';
 import { isCustomType, isHidden, offeredTypes, recordTypes, typeInfo } from './schema.js';
 import {
-    HUMAN_AUTHOR, TICKETS, assigneeChoices, createBug, loadData, rememberAssignee,
+    HUMAN_AUTHOR, TICKETS, assigneeChoices, createBug, loadData,
 } from './data.js';
 import {
     ITEMS, PHASES, TRACKER,
@@ -229,10 +229,10 @@ export function mountNewItem(host, props, ctx) {
     selects.assignee = attachSelect($('[data-f="assignee"]'), {
         optionsFor: assigneeChoices,
         value: '', emptyLabel: 'Unassigned', allowNew: true,
-        // Naming somebody who is not on the roster yet ADDS them to it. The
-        // alternative is an assignee nobody else's picker offers and no filter
-        // matches — a name that exists only in one file.
-        onChange: (v) => { rememberAssignee(v); },
+        // Naming somebody who is not on the roster yet ADDS them to it, when
+        // the record is created (server/TeamGrowth.cs). The alternative is an
+        // assignee nobody else's picker offers and no filter matches — a name
+        // that exists only in one file.
     });
     selects.severity = attachSelect($('[data-f="severity"]'), {
         options: ['crash', 'high', 'medium', 'low'], value: 'medium',

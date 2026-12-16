@@ -265,6 +265,7 @@ export class SettingsPage extends PageBase {
         html += this._renderBridgeGroups(categoryId);
 
         this._contentEl.innerHTML = html;
+        this._setFill(!!cat.fill && onlyPanels, onlyPanels);
         this._hydrateControls();
         this._hydrateBridgeControls(categoryId);
         this._mountPanels(settings);
@@ -299,6 +300,25 @@ export class SettingsPage extends PageBase {
         }
     }
 
+    /**
+     * A category marked `fill` (Record types, Workflow) is one editor that
+     * takes the rest of the window under the header, and scrolls its own
+     * panes; every other page is a form that scrolls as a whole. The class
+     * makes the content a flex column for the former (STORY-0075), so the
+     * editor's height comes from the window it is in rather than a guess
+     * from the viewport.
+     *
+     * `panels` marks a page made only of editors (every project page: Record
+     * types, Workflow, Team, Alerts, Git): it runs the full width, with its Save / Discard at the
+     * right edge on each of them, while a page of setting rows keeps a
+     * readable width with its Reset beside it.
+     */
+    _setFill(on, panels = on) {
+        const content = this._contentEl?.parentElement;
+        content?.classList.toggle('settings-page__content--fill', on);
+        content?.classList.toggle('settings-page__content--panels', panels);
+    }
+
     _unmountPanels() {
         for (const entry of this._panels || []) {
             entry.gone = true;
@@ -312,6 +332,7 @@ export class SettingsPage extends PageBase {
     _renderSearchResults(query) {
         if (!this._contentEl) return;
         this._controlRefs.clear();
+        this._setFill(false);
 
         const schema = getSchema();
         const categories = this._visibleCategories();

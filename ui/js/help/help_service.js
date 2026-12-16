@@ -434,11 +434,14 @@ tick as you go; a task works to its story's criteria.
 
 ## Bugs and items
 
-A bug that turns out to be feature work, or a story that is really a
-defect, can be **converted** to the other store. The new record keeps
-the title, description, reporter, comments and history, plus a comment
-listing every value the other store has no field for; the original is
-closed (or dropped) and linked to it.
+A bug that turns out to be feature work, a story that is really a
+defect, or a Question that became a Decision can be **converted**
+(**Convert…** on its page) into any type, in either store. The new
+record keeps the title, description, reporter, comments and history,
+plus a comment listing every value it has no field for. You choose what
+happens to the original: by default it is closed (or dropped); it can
+also be deleted, or left as it is, and the new record can be linked to
+it. A workflow can do the same with a *Convert to another type* step.
 `,
     },
 
@@ -768,6 +771,17 @@ back to them.
 **Settings › Team** (or the menu's **Team…**) is the project's
 roster, shared in \`.bugdesk/project.json\`: the people work can be
 assigned to. The right panel shows who is on what.
+
+Assigning a record to someone who is not on it adds them, however the
+record was assigned: a picker, a mass action, a flow, a convert, or an
+agent editing the file while BugDesk is running. Every open window offers
+the new name at once.
+
+A change that comes in through git (a pull or a branch switch) adds
+nobody: whoever made it added the person on their side.
+
+Removing someone leaves their records alone; they come back only when a
+record is next assigned to them.
 `,
     },
 
@@ -977,9 +991,9 @@ status goes, it asks first ("STORY-0012 as a Question: which status?").
 An agent does not create types, but it can retype in the files: change
 the \`type:\` line, set the status, and \`git mv\` the file to the new
 prefix, keeping its number. A record that belongs in the other store is
-**converted** instead (**Convert to bug…** or **Convert to backlog
-item…** on its page): it gets a new id there, and the original is put
-down and linked to it.
+**converted** instead (**Convert…** on its page): it gets a new id
+there, and the original is put down (or deleted, or left), and can be
+linked from it.
 
 ## Or change the built-in type
 
@@ -1111,7 +1125,7 @@ way is saved.
 - **The lifecycle** above the actions shows the type's statuses in
   order. Each action that moves a record is an arrow from the statuses
   it is offered in to the one it goes to. An action offered in any
-  status, or that changes no status, is a badge beside it. Click one to
+  status, or that changes no status, is a badge in the row below. Click one to
   select its action.
 - **Add action** adds one. Type its **Name**; its id is fixed once saved.
 - Right-click an action to **Move up**, **Move down**, **Duplicate**,
@@ -1144,6 +1158,8 @@ There is no message switch on an action. To ask for a comment, put an
 | **Add a comment** | adds a comment to the record |
 | **Add a link** | links the record to another, and may comment there |
 | **Change the status** | moves the record when the flow is done |
+| **Convert to another type** | makes a new record of another type from this one: a Question becomes a Decision |
+| **Run an automation** | runs a script or an API call from Settings › Automations: after the save, or waiting for it (see **Automations**) |
 | **Stop here** | ends the flow |
 
 The **{ }** button beside a text setting inserts an earlier answer or a
@@ -1151,6 +1167,40 @@ field of the record. A flow cannot change a record's status with *Set a
 field* (that is *Change the status*), nor its type. It runs all or
 nothing: the move is one save, and cancelling any question leaves the
 record as it was.
+
+## Converting in a flow
+
+**Convert to another type** makes a new record of any type, in either
+store (**Into**, shown as *Backlog › Decision*). It gets the title (or
+the **Title** you give), the description, comments and history, the
+fields its type has, and one comment listing every value it has no
+field for. Anything earlier steps added (a comment, an answer put in a
+field) goes with it. It starts at its type's start status. **The
+original** is one of:
+
+- *Keep it, and move it to …* one of its statuses (by default its
+  dropped status, or done when it has none), with **How it ended** when
+  that status asks; *Keep it, and put it down* where the flow's types
+  put a record down in different statuses;
+- *Delete it*: it goes to the trash folder;
+- *Leave it as it is*.
+
+In a flow that also changes the status (a move's flow, or one with a
+*Change the status* step), choose *Leave it as it is* or *Delete it*:
+the original goes where the flow moves it. There the step opens on
+*Leave it as it is*.
+
+**Link the two** adds a link from the new record to the original (none
+by default, and none when it is deleted). Later steps still apply to the
+original. The new record is written first, then the original, in one
+save: if either cannot be written, nothing changes. A record is
+converted once: one that was converted already is refused. The new
+record then opens; when the original was deleted, its page closes. A
+mass action never offers an action or a move that converts.
+
+The **Convert…** command on a record page offers the same choices. It
+proposes a *relates to* link, and when a type of the project's own is
+involved it maps the new record's status the way a retype does.
 
 A move from an unfinished status into a finished one asks how the record
 ended, offering what that status allows, its default preselected. It does not ask when the
@@ -1231,6 +1281,160 @@ BugDesk for every page to use it.* Commit \`.bugdesk/project.json\` to
 share it. You may edit \`project.json\` by hand; it is checked on the
 next save of Settings › Workflow (or a Record types save that copies or
 deletes a type), and that save is refused until every problem is fixed.
+`,
+    },
+
+    // STORY-0078. Settings › Automations and the "Run an automation" step. A
+    // short, page-first version of docs/automations.md, which has the
+    // project.json shape, the variables and the examples. Keep the two saying
+    // the same thing.
+    'automations': {
+        title: 'Automations',
+        category: 'records',
+        keywords: ['automation', 'automations', 'script', 'scripts', 'api', 'webhook', 'http', 'call',
+                   'allow', 'allowed', 'not allowed', 'run', 'runs', 'test run', 'secret', 'env',
+                   'BUGDESK_SECRET', 'BUGDESK_AUTOMATIONS', 'run an automation', 'settings automations',
+                   'trigger', 'triggers', 'event', 'created', 'status changed', 'assigned', 'commented', 'external',
+                   'rate limit', 'BUGDESK_RUN_ID', 'BUGDESK_RUN_TOKEN', 'X-BugDesk-Automation-Run'],
+        markdown: `# Automations
+
+An automation is a **script** BugDesk starts, or an **API call** it
+makes, when a flow reaches a **Run an automation** step, or by itself
+when a record is created or changes (a **trigger**). They are listed
+in **Settings › Automations** and saved under \`automations\` in
+\`.bugdesk/project.json\`, so everyone who pulls the repo has the same
+list. The full account, with the file's shape and examples, is
+\`docs/automations.md\`.
+
+## A script runs only where it was allowed
+
+The list is shared, but a script is a program, and a program somebody
+else wrote should not start on your machine because you pulled. So each
+script shows its command exactly as it will run, and says
+*Not allowed on this machine* until somebody here clicks **Allow on this
+machine**. That is kept in this machine's \`projects.toml\`, which is not
+shared. If the command, an argument, or a script file of the project it
+names changes (a pull, too), it says *Changed since it was allowed* and
+does not run until it is allowed again. Files that script loads in turn
+are not checked: the card says what allowing covers.
+
+A script is started directly, never through a shell, and each argument
+is passed on its own: a record title such as \`"; rm -rf ~\` reaches it
+as one harmless argument. A \`.cmd\` or \`.bat\` file is refused, since
+Windows hands it to cmd, which would read such a title as commands. So
+is an inserted value where a program reads it as code or as what to
+run: with cmd or a program that starts another (env, wsl, ssh, npm …),
+with PowerShell before \`-File\`, and with an interpreter (node, python,
+bash …) before its script file, as in \`-c\`, \`-e\` or \`-p\` code.
+A shell or an interpreter with no script file is refused too: it would
+read its code from its input, which holds the record. A run whose
+inserted value starts with \`-\` is not started, since the program could
+read it as an option, unless an argument \`--\` comes before it.
+This check knows the common programs only, so look at the command
+before you allow it. It runs in the project's root folder. It gets
+the record and the params as JSON on its input, and these variables:
+\`BUGDESK_PROJECT\`, \`BUGDESK_STORE\`, \`BUGDESK_REF\`, \`BUGDESK_TYPE\`,
+\`BUGDESK_STATUS\`, \`BUGDESK_EVENT\`, \`BUGDESK_RUN_ID\`,
+\`BUGDESK_RUN_TOKEN\` (a secret, for writing back without firing triggers),
+\`BUGDESK_AUTOMATION\` (its id) and \`BUGDESK_PARAM_<NAME>\` for each
+param. It is stopped after its timeout (30 seconds unless set, at most
+300). Up to 64 KiB of what it prints goes back to a step that waits for
+it; Recent runs keeps the first 2000 characters.
+
+## An API call
+
+An API call sends a request (POST by default) to an http or https
+address. Its address, headers and body may insert \`\${record.ref}\`,
+\`\${record.title}\`, \`\${param.name}\` and a secret from this machine,
+\`\${env.BUGDESK_SECRET_NAME}\`. Only variables whose names start with
+\`BUGDESK_SECRET_\` can be inserted, so a project file cannot send any
+other. No inserted value may go in the address's host or port, so a
+record cannot choose where the call goes (a whole secret address,
+\`\${env.BUGDESK_SECRET_HOOK}/path\`, can). One that inserts a secret,
+and one to this machine or its local network (localhost, 192.168.…, a
+name that leads there), must be allowed on each machine, like a script:
+the shared file decides where the call goes, so a change to its
+address, headers or body asks again. Any other call needs no allowing.
+The card shows the headers and the body as written, and which secrets
+go where. Neither a secret nor the answer to a call that sends one is
+written to the run log. A call goes straight to its address, never
+through a proxy. With no body, it sends the record and the params as JSON
+(except a GET, which sends no body). An answer that is not 2xx is a
+failure, and redirects are not followed.
+
+## The step
+
+**Run an automation** has the automation, its **Params** (each a value
+or an inserted field or answer), and **Wait for it**:
+
+- Not waiting (the default), it starts after the action has saved. If
+  the action is cancelled, nothing starts. It cannot go with a Convert
+  step that deletes the record: there would be nothing to run on.
+- Waiting, it runs when the flow reaches it. If it fails, is not
+  allowed here, or times out, the action stops and nothing is saved.
+  What it printed is its answer for later steps; when that is a JSON
+  object, each field is an answer too (the **{ }** button lists them).
+  It runs before the save, so if a later question is cancelled what it
+  did is still done. A mass action does not offer a flow that waits.
+
+## Triggers
+
+A trigger runs an automation when something happens to a record: it
+is **created**, its **status changes**, it is **assigned** to somebody
+else, or somebody **comments**. Add them under **Triggers** on the same
+page, and save them with the automations. Each one can be narrowed to a
+store, to some types, and for a status change to the status it leaves
+(**From**) and the one it reaches (**To**). **Switch off** keeps it
+listed but never fires it. The save checks that the statuses belong to
+the types and that the automation exists. While a trigger names a status
+or a type, Settings › Record types will not take it away: change the
+trigger first.
+
+The run gets the event as \`\${event.name}\`, \`\${event.from}\` and
+\`\${event.to}\` (for a comment, \`to\` is who wrote it), in
+\`BUGDESK_EVENT\`, \`BUGDESK_EVENT_FROM\` and \`BUGDESK_EVENT_TO\`, and in
+the JSON on its input. Which trigger started it is \`\${event.trigger}\`
+and \`BUGDESK_TRIGGER\`.
+
+It fires after a change made through BugDesk has been saved (the page,
+an agent using the API, a flow, a mass action, a convert), once, and the
+save does not wait for it. A change made to the file outside BugDesk
+(an agent editing it, a git pull) fires only a trigger marked **Also
+when the file changes outside BugDesk**. Opening a project fires nothing.
+
+A change an automation's own run makes through the API, with its secret
+\`BUGDESK_RUN_TOKEN\` in the \`X-BugDesk-Automation-Run\` header, fires no
+triggers, so two triggers cannot set each other off. The run's id, which
+Recent runs shows, does not count. At most 30 trigger
+runs a minute start in a project; the rest are listed in Recent runs as
+*Skipped*. A script still runs only on a machine where it was allowed.
+On any other machine it does not run and raises no alert: triggers are
+shared, so that is often meant. Recent runs lists it as *Not allowed*
+at most once every 10 minutes per trigger. A file edit made while a
+script runs, rather than a write through the API, sets off no triggers
+on the record the run is about, nor triggers that run that same script;
+those on other records are listed as *Skipped* now and then.
+
+## Runs and alerts
+
+**Test run** on a card asks for a record (or none) and a value for each
+param, then really runs it; closing the question runs nothing. **Recent
+runs** shows this machine's last runs: when, which, the record, how it
+went, how long it took and the start of its output. The last 200 are
+kept, in BugDesk's state folder, not in git. A run that fails while
+nobody waits for it raises an alert in the bottom panel's Alerts tab.
+
+## Turning it off, and hosts
+
+\`BUGDESK_AUTOMATIONS=off\` in BugDesk's environment turns every
+automation off on that machine. When several people use BugDesk behind
+one host (\`BUGDESK_TRUSTED_USER_HEADER\`), automations are allowed on
+the host itself: the page shows the line to add to its \`projects.toml\`.
+BugDesk answers only to \`localhost\`, an IP address and this machine's
+own names, so a web page cannot reach it under a name of its own; add
+others in \`BUGDESK_ALLOWED_HOSTS\`. Behind a host with
+\`BUGDESK_HOST_SECRET\`, the host decides. And it refuses any change a
+page from another site asks for.
 `,
     },
 

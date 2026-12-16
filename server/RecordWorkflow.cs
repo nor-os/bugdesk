@@ -49,7 +49,7 @@ static class RecordWorkflow
     public static readonly HashSet<string> StepTypes = new()
     {
         "start", "end", "condition", "require-message", "prompt", "set-field", "clear-field", "add-comment", "set-status",
-        "add-link",
+        "add-link", "convert", "run-automation",
     };
 
     /// <summary>The verbs a link may have (ui/js/ticketdesk/links.js), and so an
@@ -501,7 +501,98 @@ static class RecordWorkflow
                         problems.Add(new(where, $"'{owner}': step '{id}' adds a link to nothing; give it the record to point at.", id));
                     break;
                 }
+                case "convert":
+                    CheckConvert(cfg, store, types, statuses, where, owner, id, table, problems, moves: reach.Count > 0);
+                    break;
+                case "run-automation":
+                {
+                    // That it names one of the project's automations is checked
+                    // where the automations are known (Automations.MissingInSteps).
+                    if (Str(cfg?["automation"]).Length == 0)
+                        problems.Add(new(where, $"'{owner}': step '{id}' runs no automation; choose one.", id));
+                    var stepIds = nodes.Select(x => Str(x?["id"])).Where(x => x.Length > 0).ToHashSet();
+                    if (Automations.ParamsProblem(cfg?["params"], stepIds) is { } why)
+                        problems.Add(new(where, $"'{owner}': step '{id}': {why}", id));
+                    if (cfg?["wait"] is JsonNode w && w.GetValueKind() is not (System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False))
+                        problems.Add(new(where, $"'{owner}': step '{id}': wait is yes or no.", id));
+                    // A run that does not wait starts once the save has worked,
+                    // on the record the flow ran on. A Convert step that deletes
+                    // that record leaves it nothing to run on, and the run would
+                    // be lost with no trace (workflow.js checkFlow, the same).
+                    if (cfg?["wait"]?.GetValueKind() != System.Text.Json.JsonValueKind.True && DeletesOriginal(nodes))
+                        problems.Add(new(where, $"'{owner}': step '{id}' runs after the save, but a Convert step deletes the record it would run on; let it wait, or keep the original.", id));
+                    break;
+                }
             }
         }
+    }
+
+    /// <summary>Does a Convert step of the flow delete the original? Only an
+    /// explicit "delete" does: unset is keep or put down (CheckConvert).</summary>
+    static bool DeletesOriginal(JsonArray nodes) =>
+        nodes.Any(n => Str(n?["type"]) == "convert" && Str(n?["config"]?["original"]) == "delete");
+
+    /// <summary>
+    /// "Convert to another type" (STORY-0077), as workflow.js <c>checkFlow</c>
+    /// checks it. <c>into</c> is <c>store:type</c>, a type the project has and
+    /// still makes, and not the very type the flow runs on alone. <c>original</c>
+    /// is <c>move:&lt;status&gt;</c> (a status of these records; left out, the
+    /// type's own put-down status when it runs), <c>delete</c> or <c>keep</c>;
+    /// a resolution, when given, must be one the status allows. <c>link</c> is
+    /// empty or a link verb; with a deleted original it is not used.
+    /// <para>
+    /// <paramref name="moves"/> says the flow changes the status itself (a
+    /// "Change the status" step, or the move that runs it). The original's
+    /// status is then the flow's: a step that moves it too would fight it, the
+    /// last one silently winning with a resolution worked out for the other —
+    /// so only "Leave it as it is" or "Delete it" go with such a flow.
+    /// </para>
+    /// </summary>
+    static void CheckConvert(JsonObject? cfg, string store, string[] types, HashSet<string> statuses, string where,
+                             string owner, string id, RecordTypes table, List<Problem> problems, bool moves = false)
+    {
+        var into = Str(cfg?["into"]);
+        var colon = into.IndexOf(':');
+        var toStore = colon > 0 ? into[..colon] : "";
+        var toType = colon > 0 ? into[(colon + 1)..] : "";
+        if (into.Length == 0)
+            problems.Add(new(where, $"'{owner}': step '{id}' converts into nothing; choose the type.", id));
+        else if (!RecordTypes.Stores.Contains(toStore) || !table.Has(toStore, toType))
+            problems.Add(new(where, $"'{owner}': step '{id}' converts into '{into}', which is not a type here.", id));
+        else if (table.CreateProblem(toStore, toType) is { } retired)
+            problems.Add(new(where, $"'{owner}': step '{id}' converts into '{into}': {retired}", id));
+        // A flow for some of a store's types that includes the target would be
+        // refused on those records when it runs. A flow for every type of the
+        // store (its move table, a flow for any record) is left to that refusal.
+        else if (toStore == store && types.Contains(toType) && (types.Length == 1 || types.Length < table.Names(store).Count()))
+            problems.Add(new(where, $"'{owner}': step '{id}' converts {A(table.For(store, toType).Word)} into {A(table.For(store, toType).Word)}.", id));
+        // Left unset, "The original" is the default the editor showed. FlexDesk
+        // stores no value until one is picked, and in a flow that changes the
+        // status that default is "Leave it as it is" (workflow.js convertOriginal).
+        var original = Str(cfg?["original"]);
+        if (original.Length == 0 && moves) original = "keep";
+        if (moves && original is not ("delete" or "keep"))
+            problems.Add(new(where, $"'{owner}': step '{id}' moves the original, but the flow changes its status too; choose 'Leave it as it is' to keep it where the flow moves it.", id));
+        if (original.StartsWith("move:"))
+        {
+            var status = original[5..];
+            if (!statuses.Contains(status))
+                problems.Add(new(where, $"'{owner}': step '{id}' moves the original to '{status}', which is not a status of {Records(table, store, types)}.", id));
+            // How it ended only where the status asks: elsewhere the step sets
+            // none when it runs (workflow.js convertResolution), so a word left
+            // over from another choice is ignored, not refused.
+            var resolution = Str(cfg?["resolution"]);
+            var asks = types.Any(t => table.For(store, t).Status(status) is { Finished: true } st && table.AllowedResolutions(store, st).Count > 0);
+            if (asks && resolution.Length > 0 && !resolution.Contains("${"))
+                CheckResolution(resolution, store, types, new List<string> { status }, where, owner, id, table, problems);
+        }
+        else if (original.Length > 0 && original is not ("delete" or "keep" or "down"))
+            problems.Add(new(where, $"'{owner}': step '{id}' does '{original}' with the original, which is not keep, delete or a status.", id));
+        var link = Str(cfg?["link"]);
+        // A link picked before "Delete it" stays in the step, hidden, as the
+        // editor keeps hidden values; a deleted original is not linked to when
+        // it runs, so that leftover is ignored rather than refused.
+        if (link.Length > 0 && original != "delete" && !LinkVerbs.Contains(link))
+            problems.Add(new(where, $"'{owner}': step '{id}' adds a '{link}' link, which is not a link ({string.Join(", ", LinkVerbs)}).", id));
     }
 }

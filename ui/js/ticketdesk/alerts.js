@@ -181,6 +181,38 @@ function raise(rule, r) {
     }
 }
 
+/**
+ * An automation run that failed (STORY-0078): the bridge announced it, live.js
+ * heard it. It goes in the same log as the rules' alerts, at the `alert`
+ * level, with a toast that leads to the record and to Settings › Automations.
+ * Not tied to a rule, so nothing asks whether it "still matches".
+ * @param {object} run  the run as the log keeps it (server/Automations.cs AutomationLog)
+ */
+export function raiseAutomationFailure(run) {
+    const label = run?.label || run?.automation || 'An automation';
+    const why = run?.error || run?.outcome || 'it failed';
+    const entry = {
+        id: `${Date.now().toString(36)}-${(_seq++).toString(36)}`, at: new Date(),
+        ruleId: 'automation', rule: 'Automation failed', level: 'alert',
+        // The log keeps an entry by its ref; a run with no record names the automation.
+        ref: run?.ref || label, title: `${label} did not work: ${why}`, store: run?.store || '', key: `run:${run?.id || ''}`, read: false,
+    };
+    ALERT_LOG.push(entry);
+    if (ALERT_LOG.length > LOG_LIMIT) ALERT_LOG.shift();
+    _bus?.emit?.('alerts:new', entry);
+    changed();
+    _bus?.emit?.('toast:show', {
+        type: 'error',
+        title: `Automation failed: ${label}`,
+        message: `${run?.ref ? `${run.ref} — ` : ''}${why}`,
+        namespace: 'alerts',
+        actions: [
+            ...(run?.ref ? [{ label: 'Open', handler: () => openRef(run.ref) }] : []),
+            { label: 'Automations', handler: () => import('./settings_content.js').then((m) => m.openSettings('automations')) },
+        ],
+    });
+}
+
 /** Open the record a ref names, in this copy's store. */
 export async function openRef(ref) {
     const [{ parseRef }, { openRow }] = await Promise.all([import('./refs.js'), import('./records.js')]);

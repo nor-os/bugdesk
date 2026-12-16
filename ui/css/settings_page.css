@@ -69,14 +69,70 @@
 .settings-page__content {
     flex: 1;
     overflow-y: auto;
+    /* A long form page scrolls and an editor page does not: without a
+       reserved gutter the content would change width, and the header's
+       buttons jump, when switching between the two. */
+    scrollbar-gutter: stable;
     padding: var(--space-3xl) 40px;
 }
 
+/* The content runs to the window's right edge, and the title sits in the
+   same place whichever page is open (STORY-0075). A page of setting rows
+   (Profile, Behaviour, search results) keeps a readable width: its groups
+   and its header stop at the cap, so Reset sits beside the rows it resets.
+   A page made only of editors (every page under This project) runs
+   the full width, and its Save / Discard sit at the right edge on each of
+   them, so they do not jump from page to page. */
 .settings-page__content-inner {
-    /* One width for every page — the Flows page's, which holds a list and
-       an editor side by side — so switching pages never moves the header. */
-    max-width: 1280px;
-    margin: 0 auto;
+    --settings-form-width: 960px;
+}
+
+.settings-page__content:not(.settings-page__content--panels) .settings-page__group,
+.settings-page__content:not(.settings-page__content--panels) .settings-page__header {
+    max-width: var(--settings-form-width);
+}
+
+/* A page that is one big editor (Record types, Workflow) fills the window
+   under its header, so the editor's height comes from the window it is in
+   and only its own panes scroll.
+   The inner content is a grid: the header's row, then the editor's row,
+   which takes what is left but never less than 320px. The editor's group is
+   size-contained, so its content (a long list of statuses or actions) cannot
+   make that row taller than the window: it only gets the row's height, and
+   its lists scroll inside it. Only in a tile too short for the header plus
+   the 320px floor does the page itself scroll.
+   Below the grid, each box down to the editor is a flex column that fills
+   its parent and may shrink to it (min-height: 0).
+   Such a page keeps the same reserved scrollbar gutter as every other page,
+   even though it rarely scrolls. Swapping the gutter for padding would have
+   to guess the scrollbar's width, which differs between browsers and is zero
+   with overlay scrollbars; and in a short tile, where the page does scroll,
+   its scrollbar would push Save / Discard left. With the same gutter
+   everywhere they sit at the same place on every project page. */
+.settings-page__content--fill {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: var(--space-xl);
+}
+
+.settings-page__content--fill > .settings-page__content-inner {
+    flex: 1 1 auto;
+    display: grid;
+    grid-template-rows: auto minmax(320px, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.settings-page__content--fill .settings-page__group,
+.settings-page__content--fill .settings-page__panel,
+.settings-page__content--fill .settings-page__panel > .bd-proj {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.settings-page__content--fill .settings-page__group {
+    contain: size;
 }
 
 /* ── Category header ──────────────────────────────────────────────────────── */
@@ -106,6 +162,8 @@
     font-size: var(--font-size-md);
     color: var(--text-muted);
     margin: 0;
+    /* The header of an editor page spans the whole window; its text does not. */
+    max-width: 80ch;
 }
 
 /* A page whose changes reach everyone who pulls the repo says so, under its title. */
@@ -565,10 +623,11 @@
 .bd-proj :is(.bd-team__roster, .bd-alerts-edit__main) > .bd-schema__shead:first-child { margin-top: 0; }
 .bd-proj .bd-schema__main section { margin-bottom: 0; }
 
-/* ── Record types: types | the type, as tall as its content, capped at the tile ── */
+/* ── Record types: types | the type, filling the page's panel (STORY-0075) ── */
 .bd-schema.bd-schema--page {
     display: flex;
-    max-height: max(420px, calc(100vh - 290px));
+    flex: 1 1 auto;
+    min-height: 0;
     background: var(--surface-1);
 }
 .bd-schema--page > .bd-schema__nav {
@@ -647,6 +706,10 @@
 .bd-team__add .ea-btn { min-height: 22px; }
 .bd-team__add .ea-btn .material-symbols-outlined { font-size: 14px; }
 .bd-team__hint { margin: 12px 0 0; font-size: 11.5px; line-height: 1.5; max-width: 80ch; }
+/* The roster changed under unsaved edits (STORY-0076): said, not applied. */
+.bd-team__notice { margin: 10px 0 0; padding: 6px 10px; font-size: 12px; line-height: 1.5; max-width: 80ch;
+    border-left: 3px solid var(--twm-flow-amber-fg, #ecb27a); color: var(--twm-flow-amber-fg, #ecb27a); }
+.bd-team__notice[hidden] { display: none; }
 
 /* ── Alerts: one row per rule ── */
 .bd-alerts-edit.bd-surface > .bd-alerts-edit__main { padding: 12px 18px 14px; overflow-x: auto; }
@@ -676,7 +739,11 @@
 .bd-git-settings { display: flex; flex-direction: column; gap: 12px; }
 .bd-git-settings__row { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
 .bd-git-settings__row input { margin-top: 3px; }
-.bd-git-settings__row > span { display: flex; flex-direction: column; gap: 2px; }
+/* Git runs the full width like the other project pages, so Save / Discard
+   would line up if it had them; its sentences keep a readable length. */
+.bd-git-settings__row > span { display: flex; flex-direction: column; gap: 2px; max-width: 80ch; }
+.bd-git-settings__remote,
+.bd-git-settings > .bd-schema__foot { max-width: 80ch; }
 .bd-git-settings__row .td-dim { font-size: var(--font-size-sm); }
 
 .bd-autosave-setting { display: flex; align-items: center; gap: 6px; }

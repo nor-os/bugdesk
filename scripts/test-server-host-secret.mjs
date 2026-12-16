@@ -149,6 +149,23 @@ try {
             assert.equal(bugFiles().length, 1);
         });
 
+        // A host in front (AI Desk) passes the browser's own address on in
+        // X-Forwarded-Host, while Host is the address it reached BugDesk at. A
+        // write from the browser carries an Origin, which must match one of the two.
+        await t('on: a browser write through the host passes when Origin is the forwarded host; a foreign Origin is refused', async () => {
+            const write = (headers) => fetch(`${srv.base}/p/alpha/api/bugs`, { method: 'POST', redirect: 'manual',
+                headers: { [HEADER]: SECRET, 'content-type': 'application/json', ...headers }, body: JSON.stringify(NEW_BUG) });
+            const before = bugFiles().length;
+            const own = await write({ Origin: 'https://desk.example.com', 'X-Forwarded-Host': 'desk.example.com', 'Sec-Fetch-Site': 'same-origin' });
+            assert.equal(own.status, 200, await own.text());
+            assert.equal(bugFiles().length, before + 1);
+            const foreign = await write({ Origin: 'https://evil.example', 'X-Forwarded-Host': 'desk.example.com' });
+            assert.equal(foreign.status, 403, await foreign.text());
+            const notForwarded = await write({ Origin: 'https://desk.example.com' });
+            assert.equal(notForwarded.status, 403, 'a host that does not pass the address on loses the write');
+            assert.equal(bugFiles().length, before + 1, 'nothing else was written');
+        });
+
         await t('on: the event stream flows with the right secret', async () => {
             const r = await events(srv, SECRET);
             assert.equal(r.status, 200, r.text);

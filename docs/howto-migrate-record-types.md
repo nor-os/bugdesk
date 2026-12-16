@@ -282,7 +282,7 @@ record is created; an edit refuses a required field only when it clears it.
 ### To the other store: convert
 
 A story that should be a bug type (an Incident, say) is **converted**, not
-retyped: Convert to bug… on its page. The new record gets a new id in the
+retyped: Convert… on its page. The new record gets a new id in the
 other store, the original is put down and linked to it, and the comments and
 history move with it. Values the new type has no field for are listed in a
 comment the convert adds at the end of the new record's thread, after the

@@ -301,6 +301,17 @@ finished is its `done` (with a resolution its status allows, or none where it
 asks none), and dropped its `dropped`. A `finished` status of any type is off
 the schedule, as `done` and `dropped` are.
 
+BugDesk may also run the tracker's automations (scripts or API calls,
+[docs/automations.md](../../docs/automations.md)) when a record changes through
+it, from a flow step or a **trigger** (`triggers` in the tracker's
+`project.json`: an automation run when a record is created, its status or
+assignee changes, or it gets a comment). Your file edits run no flow step, and
+fire only the triggers marked `"external": true`. You do not run their commands
+yourself. If you are a script a trigger started and you write back, do it
+through the API with your `BUGDESK_RUN_TOKEN` in the `X-BugDesk-Automation-Run`
+header, so your write fires no triggers in turn; how is in
+[`/bugs`](../bugs/SKILL.md).
+
 ## Target dates
 
 The date is a **commitment somebody made**, not your estimate of when the work

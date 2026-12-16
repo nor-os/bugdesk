@@ -124,7 +124,8 @@ export const FILTER_FIELDS = [
     { key: 'comments', label: 'Comments', type: 'number', get: (t) => t.comments || 0 },
     {
         key: 'lastCommentAuthor', label: 'Last comment by', type: 'enum',
-        options: [...ASSIGNEES, 'none'],
+        // Read when used: the roster grows while the page is open (STORY-0076).
+        get options() { return [...ASSIGNEES, 'none']; },
         get: (t) => t.lastCommentAuthor || 'none',
     },
     { key: 'lastCommentDate', label: 'Last comment', type: 'date', get: (t) => t.lastCommentDate || '' },

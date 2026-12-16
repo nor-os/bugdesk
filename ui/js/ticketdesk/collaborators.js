@@ -25,9 +25,8 @@
  * render as an unstyled browser input in the middle of a dark app.
  */
 
-import { AGENTS_ASSIGNABLE, HUMAN_AUTHOR, TEAM, esc, initials } from './data.js';
-import { appName } from '../core/app_identity.js';
-import { apiUrl } from './instance.js';
+import { AGENTS_ASSIGNABLE, HUMAN_AUTHOR, TEAM, applyRoster, esc, initials } from './data.js';
+import { apiUrl, ev } from './instance.js';
 import { pageBar, projectFoot } from './page_bar.js';
 
 const icon = (name) => `<span class="material-symbols-outlined">${name}</span>`;
@@ -53,8 +52,9 @@ async function fetchRoster() {
  * The roster editor, unattached: its element, and what to do with it.
  * @param {object} [o]
  * @param {() => void} [o.onChange]  after any edit, and once loaded
+ * @param {string} [o.discard]   how to get the new list when the roster changes under unsaved edits
  */
-function rosterEditor({ onChange = () => {} } = {}) {
+function rosterEditor({ onChange = () => {}, discard = 'To see the new list, discard your changes.' } = {}) {
     let rows = [];
     let loaded = '[]';
 
@@ -68,11 +68,14 @@ function rosterEditor({ onChange = () => {} } = {}) {
             <input type="text" data-slot="newname" placeholder="Add someone: type a name, then Enter" aria-label="Add someone">
             <button type="button" class="ea-btn" data-act="add">${icon('person_add')} Add person</button>
         </div>
-        <p class="td-dim bd-team__hint">Removing someone does not change records already assigned to them.${AGENTS_ASSIGNABLE
-            ? ' The agent is the name an AI agent working for them is assigned as; leave it empty for the suggested one.' : ''}</p>`;
+        <p class="td-dim bd-team__hint">Assigning a record to someone new adds them here. Removing someone does not change
+            records already assigned to them; they come back only when a record is next assigned to them.${AGENTS_ASSIGNABLE
+            ? ' The agent is the name an AI agent working for them is assigned as; leave it empty for the suggested one.' : ''}</p>
+        <div class="bd-team__notice" data-slot="notice" role="status" hidden></div>`;
 
     const rowsEl = body.querySelector('[data-slot="rows"]');
     const newEl = body.querySelector('[data-slot="newname"]');
+    const noticeEl = body.querySelector('[data-slot="notice"]');
 
     /** Their bugs, open and closed, as the Inspector counts them; null where nothing is counted. */
     const work = (name) => {
@@ -175,6 +178,7 @@ function rosterEditor({ onChange = () => {} } = {}) {
         .then((r) => {
             rows = r.collaborators.map((c) => ({ ...c }));
             newEl.value = '';
+            noticeEl.hidden = true;
             loaded = JSON.stringify(collect());
             render();
             onChange();
@@ -192,28 +196,69 @@ function rosterEditor({ onChange = () => {} } = {}) {
         });
         const j = await res.json().catch(() => null);
         if (!res.ok || !j?.ok) throw new Error(j?.error || `HTTP ${res.status}`);
+        // This window's pickers follow at once; the others hear it as a
+        // "team" event (live.js).
+        applyRoster({ collaborators: j.collaborators, assignees: j.assignees });
         return j.collaborators;
     };
 
+    const dirty = () => JSON.stringify(collect()) !== loaded;
+
+    /**
+     * The roster changed somewhere else: a record was assigned to somebody new
+     * (server/TeamGrowth.cs), or another window saved. Reload, unless this
+     * editor holds edits of its own: those are the user's work, and replacing
+     * them with the server's list would lose them without a word.
+     *
+     * A person added because a record was assigned to them (`added`, from the
+     * server) joins the unsaved list too: Save sends the whole roster, and a
+     * list without them would take them off again a moment after BugDesk added
+     * them. A Team saved in another window is not merged (it may have removed
+     * people on purpose); the notice says plainly that Save replaces it.
+     */
+    const refresh = (payload = {}) => {
+        if (!dirty()) return load();
+        const added = String(payload.added || '').trim();
+        if (added) {
+            const entry = (payload.collaborators || []).find((c) => String(c?.name || '').trim().toLowerCase() === added.toLowerCase());
+            if (!rows.some((r) => String(r.name || '').trim().toLowerCase() === added.toLowerCase())) {
+                rows.push({ ...(entry || { name: added }), agent: entry?.agent || '' });
+                render();
+                onChange();
+            }
+            noticeEl.textContent = `${added} was just added to the team, because a record was assigned to them. `
+                + 'They are in your list below too; your other unsaved changes are still here.';
+        } else {
+            noticeEl.textContent = 'The team was changed somewhere else. Your unsaved changes are still here, '
+                + `so this list was not updated. Saving now replaces the team with your list. ${discard}`;
+        }
+        noticeEl.hidden = false;
+        return Promise.resolve();
+    };
+
     render();
-    return { body, newEl, load, save, dirty: () => JSON.stringify(collect()) !== loaded };
+    return { body, newEl, load, save, refresh, dirty };
 }
 
-const savedToast = (eventBus) => eventBus?.emit?.('toast:show', {
-    type: 'info',
-    message: `Team saved. Reload ${appName()} for the assignee lists to pick it up.`,
-});
+const savedToast = (eventBus) => eventBus?.emit?.('toast:show', { type: 'info', message: 'Team saved.' });
+
+/** Follow the roster while an editor is open. Returns the unsubscribe. */
+const followTeam = (eventBus, onChange) => {
+    const sub = eventBus?.on?.(ev('team:changed'), onChange);
+    return () => (typeof sub === 'function' ? sub() : sub?.dispose?.());
+};
 
 /**
  * Open Settings › Team's editor in a window. Resolves to the saved list, or null if cancelled.
  */
 export async function openCollaborators({ eventBus } = {}) {
     const { openModal } = await import('@flexdesk/widgets');
-    const ed = rosterEditor();
+    const ed = rosterEditor({ discard: 'To see the new list, cancel and open Team again.' });
     const wrap = document.createElement('div');
     wrap.className = 'bd-proj bd-team';
     wrap.append(ed.body);
     ed.load();
+    const unfollow = followTeam(eventBus, (p) => ed.refresh(p));
 
     const choice = await openModal({
         title: 'Team',
@@ -227,6 +272,7 @@ export async function openCollaborators({ eventBus } = {}) {
         ],
         onMount: () => requestAnimationFrame(() => ed.newEl.focus()),
     });
+    unfollow();
     if (choice !== 'save') return null;
 
     try {
@@ -269,8 +315,11 @@ export function mountTeam(el, { eventBus = null, actions = null } = {}) {
         sync();
     });
     const sync = () => bar.sync({ dirty: ed.dirty(), busy: saving, note: problem });
+    // While a save is in flight its own announcement comes back; the save
+    // reloads the list itself once it lands.
+    const unfollow = followTeam(eventBus, (p) => { if (!saving) ed.refresh(p); });
     sync();
     ed.load();
     el.replaceChildren(wrap);
-    return () => bar.remove();
+    return () => { unfollow(); bar.remove(); };
 }

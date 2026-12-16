@@ -14,8 +14,16 @@ import {
 } from '@flexdesk/flow';
 
 import { CONFIG } from './instance.js';
+import { configuredAutomations } from './automation_runs.js';
 import { recordTypes, typeColor } from './schema.js';
-import { BLOCKS, CATEGORIES, checkFlow, emptyFlow, fieldChoices, stepTypes } from './workflow.js';
+import { BLOCKS, CATEGORIES, checkFlow, convertOriginal, convertTargets, emptyFlow, fieldChoices, stepTypes } from './workflow.js';
+
+/** Does this step answer — a question, the comment, or an automation the
+ *  flow waits for, whose output is its answer (STORY-0078)? */
+const answers = (n) => ['prompt', 'require-message'].includes(n.type) || (n.type === 'run-automation' && !!n.config?.wait);
+
+/** An automation by its name in Settings › Automations. */
+const automationLabel = (id) => configuredAutomations().find((a) => a?.id === id)?.label || id || 'the automation';
 
 export const stepCount = (flow) => (flow?.nodes || []).filter((n) => n.type !== 'start').length;
 export const stepsWord = (flow) => { const n = stepCount(flow); return `${n} step${n === 1 ? '' : 's'}`; };
@@ -81,7 +89,16 @@ export function flowStoresHere() {
  * @returns {{getGraph: () => object, check: () => object[], destroy: () => void}}
  */
 export function mountFlowEditor(host, { store, types, graph = null, actions = false, moves = [], serverFindings = [], onChange = null }) {
-    const catalogue = createStepCatalogue(stepTypes(store, types, { actions }), { categories: CATEGORIES });
+    // A flow that already moves the record — a move runs it, or it has a
+    // "Change the status" step — gets a Convert step that leaves the original
+    // where the flow puts it, not one refused as soon as it is added. Read once,
+    // as the catalogue is made once. A step left on that default stores nothing
+    // (FlexDesk keeps only what is picked), so the checks, the runner and the
+    // bridge read an unset "The original" by the same rule, from the flow as it
+    // is then (convertOriginal): it does what the editor showed.
+    const changesStatus = (graph?.nodes || []).some((n) => n?.type === 'set-status' && n?.config?.status);
+    const catalogue = createStepCatalogue(stepTypes(store, types, { actions, changesStatus, moveFlow: moves.length > 0 }),
+        { categories: CATEGORIES });
 
     // Insert a value: what earlier prompts answered, and the record's fields.
     const fieldGroup = {
@@ -90,11 +107,14 @@ export function mountFlowEditor(host, { store, types, graph = null, actions = fa
             .map(([n, l]) => ({ label: l, type: 'field', ref: `\${record.${n}}` })),
     };
     let editor = null;
+    // As checkFlow and runFlow read it: a move runs it, or a "Change the status" step names a status.
+    const flowChangesStatus = () => moves.length > 0
+        || (editor?.getGraph()?.nodes || graph?.nodes || []).some((n) => n?.type === 'set-status' && n?.config?.status);
     const stepsById = () => new Map((editor?.getGraph()?.nodes || []).map((n) => [n.id, n]));
     const values = async ({ before }) => {
         const byId = stepsById();
         const asked = (before || []).map((b) => (typeof b === 'string' ? byId.get(b) : b))
-            .filter((n) => n && ASKS.has(n.type));
+            .filter((n) => n && answers(n));
         return [
             { id: 'input', label: 'Answers', sub: 'from the questions asked before this step',
               empty: 'No question is asked before this step.',
@@ -118,8 +138,10 @@ export function mountFlowEditor(host, { store, types, graph = null, actions = fa
                 const n = stepsById().get(name);
                 // Before the editor has its graph, every step is still unknown.
                 if (!editor) return { label: 'Answer', tone: 'amber' };
-                if (part === 'title' && n) return { label: `Title: ${answerName(n)}`, tone: 'amber' };
-                return n && ASKS.has(n.type) ? { label: `Answer: ${answerName(n)}`, tone: 'amber' }
+                if (part === 'title' && n?.type === 'prompt') return { label: `Title: ${answerName(n)}`, tone: 'amber' };
+                // A field of what a waited automation returned (STORY-0078).
+                if (part && n?.type === 'run-automation') return { label: `${answerName(n)}: ${part}`, tone: 'amber' };
+                return n && answers(n) ? { label: `Answer: ${answerName(n)}`, tone: 'amber' }
                     : { label: `Answer: ${name}`, tone: 'amber', known: false };
             }
             if (scope === 'record') {
@@ -142,7 +164,10 @@ export function mountFlowEditor(host, { store, types, graph = null, actions = fa
         blocks: BLOCKS, values,
         valuesNote: 'Only questions asked before this step, on every path, are listed.',
         // The outline's one line reads its references as the chips do.
-        summarise: (node) => summariseStep(node).replace(references.pattern, (text, path) => {
+        // A Convert step left on its default reads as what it will do, which
+        // depends on whether the flow changes the status (convertOriginal).
+        summarise: (node) => summariseStep(node, { changesStatus: node.type === 'convert' && flowChangesStatus() })
+            .replace(references.pattern, (text, path) => {
             const d = references.describe({ text, path });
             return d ? `‹${d.label}›` : text;
         }),
@@ -158,19 +183,17 @@ export function mountFlowEditor(host, { store, types, graph = null, actions = fa
     };
 }
 
-/** The steps whose answer later steps may use: a question, and the move's comment. */
-const ASKS = new Set(['prompt', 'require-message']);
-
 /** What an answer is called in the { } list and on its chip. */
 function answerName(n) {
     const c = n.config || {};
     if (n.type === 'require-message') return c.prompt || 'the comment';
+    if (n.type === 'run-automation') return `What ${automationLabel(c.automation)} returned`;
     return c.question || n.label || n.id;
 }
 
 /** A step's one line in the outline. */
-function summariseStep(node) {
-    const c = node.config || {};
+function summariseStep(node, { changesStatus = false } = {}) {
+    const c = node.type === 'convert' ? { ...node.config, original: convertOriginal(node.config, changesStatus) } : (node.config || {});
     switch (node.type) {
         case 'condition': return `${c.field || '?'} ${String(c.op || 'is').replace(/_/g, ' ')}${c.value ? ` ${c.value}` : ''}`;
         case 'require-message': return `${c.prompt || 'Ask for a comment'} — saved as the move's comment`;
@@ -180,6 +203,14 @@ function summariseStep(node) {
         case 'add-comment': return String(c.body || '').split('\n')[0] || 'Add a comment';
         case 'set-status': return `→ ${c.status || '?'}`;
         case 'add-link': return `${c.verb || '?'} ${c.target || '?'}${c.note ? ' — and a comment there' : ''}`;
+        case 'convert': {
+            const into = convertTargets().find(([v]) => v === c.into)?.[1] || c.into || '?';
+            const how = c.original === 'delete' ? 'the original is deleted'
+                : c.original === 'keep' ? 'the original stays as it is'
+                    : String(c.original || '').startsWith('move:') ? `the original → ${c.original.slice(5)}` : 'the original is put down';
+            return `into ${into} — ${how}${c.link && c.original !== 'delete' ? `, linked ${c.link}` : ''}`;
+        }
+        case 'run-automation': return `${automationLabel(c.automation)}${c.wait ? ' — waits for it' : ' — after the save'}`;
         default: return '';
     }
 }

@@ -37,6 +37,44 @@ import { SettingsPage } from '../ui/pages/settings_page.js';
  */
 let openDialog = null;
 
+/**
+ * The top bar and the status bar: the dialog's backdrop runs between them.
+ * FlexDesk's windows keep to the same band (its TOP_BAR_HEIGHT 35 and
+ * BOTTOM_BAR_HEIGHT 22, plus a global menu row when the page has one).
+ */
+const APP_CHROME_HEIGHT = 35 + 22;
+/** Room left round the dialog so it still reads as a dialog over the workspace. */
+const DIALOG_MARGIN = 16;
+
+/**
+ * How big Settings opens: the whole area between the top bar and the status
+ * bar, less a thin margin (STORY-0075). It used to stop at 1280×860, so on a
+ * large screen Record types and Workflow sat in a box with most of the window
+ * unused round it. In a small window it gives up the margin before going
+ * under 640×480, so the editors stay usable; but it never grows past the band
+ * itself, since the window manager does not shrink a dialog that is too big
+ * and its edge, with the close button, would sit off screen.
+ *
+ * @param {number} innerWidth   the window's width
+ * @param {number} innerHeight  the window's height
+ * @param {number} [menuRow]    the height of FlexDesk's global menu row, if the page has one
+ * @returns {{width: number, height: number}}
+ */
+export function settingsDialogSize(innerWidth, innerHeight, menuRow = 0) {
+    const bandWidth = Math.round(innerWidth);
+    const bandHeight = Math.round(innerHeight - APP_CHROME_HEIGHT - menuRow);
+    return {
+        width: Math.min(bandWidth, Math.max(640, bandWidth - 2 * DIALOG_MARGIN)),
+        height: Math.min(bandHeight, Math.max(480, bandHeight - 2 * DIALOG_MARGIN)),
+    };
+}
+
+/** The global menu row FlexDesk adds under its top bar, when there is one. */
+function menuRowHeight() {
+    const row = document.querySelector('body > .twm-global-menu-bar');
+    return row ? row.getBoundingClientRect().height : 0;
+}
+
 export function openSettings(category = null, panelProps = null) {
     if (openDialog) {
         if (category) {
@@ -57,9 +95,7 @@ export function openSettings(category = null, panelProps = null) {
         category,
         panelProps,
     });
-    // Larger than Help (1000×700 at most), and never more than ~92% of the window.
-    const width = Math.max(640, Math.min(1280, Math.round(window.innerWidth * 0.92)));
-    const height = Math.max(480, Math.min(860, Math.round((window.innerHeight - 55) * 0.92)));
+    const { width, height } = settingsDialogSize(window.innerWidth, window.innerHeight, menuRowHeight());
     const done = openModal({
         title: 'Settings',
         icon: 'settings',

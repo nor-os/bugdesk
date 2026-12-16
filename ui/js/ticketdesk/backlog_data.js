@@ -23,7 +23,7 @@
  * bridge does it once; the client indents what it is handed.
  */
 
-import { AGENT_AUTHOR, HUMAN_AUTHOR, formatStamp } from './data.js';
+import { AGENT_AUTHOR, HUMAN_AUTHOR, announceConverted, formatStamp, startRuns } from './data.js';
 import { registerRecordHierarchy } from '../tiling/kind_taxonomy.js';
 import { apiUrl, CONFIG, KIND } from './instance.js';
 import {
@@ -432,7 +432,20 @@ export async function fetchItem(id) {
 /** `actor` is who is making the change — the bridge writes it into ## History,
  *  never into frontmatter. */
 export async function patchItem(id, patch, actor = HUMAN_AUTHOR) {
-    return (await apiPost(`/backlog/${id}`, { ...patch, actor })).item;
+    // Automations an action queued (STORY-0078) start once the save worked,
+    // and are not part of what is saved. An action that does nothing else
+    // saves nothing, and starts them all the same.
+    const { automations: runs, ...rest } = patch || {};
+    if (runs?.length && !Object.keys(rest).length) {
+        const item = await fetchItem(id);
+        startRuns('backlog', id, runs);
+        return item;
+    }
+    const j = await apiPost(`/backlog/${id}`, { ...rest, actor });
+    // A flow's convert step made a new record (STORY-0077): the app opens it.
+    announceConverted('backlog', id, j);
+    if (runs?.length) startRuns('backlog', id, runs);
+    return j.item;
 }
 /** Drop this item as a duplicate of another record: links it, drops it, records
  *  the transition and comments on both — one request, because it is one act.

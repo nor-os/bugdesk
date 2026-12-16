@@ -165,8 +165,9 @@ arrow is an action, from where it is offered to where it goes"):
 
 - The type's statuses are chevrons, in order and by their labels; finished
   ones are tinted.
-- Each action that moves a record is an arrow under them, labelled with the
-  action's name. A **dot** marks each status it is offered in; the **head**
+- Each action that moves a record is an arrow under them, with the
+  action's name on the line above it. A name too long for its arrow is cut;
+  hover for the whole of it. A **dot** marks each status it is offered in; the **head**
   is the status it goes to, pointing right for a move forward, left for a
   move back, and down when the action is offered on both sides of its
   target. A move back (offered only after its target, as Reopen and Back
@@ -319,6 +320,8 @@ with a way to go to the step.
 | **Add a comment** | adds a comment to the record | **Comment**; optionally a **Tag**, shown on the comment |
 | **Add a link** | links the record to another one, and may comment there | **Link** (duplicates, blocks, is blocked by, requires, is caused by, relates to, implements), **To**, optionally **Comment on that record** |
 | **Change the status** | moves the record when the flow is done | **To**: one of the type's statuses |
+| **Convert to another type** | makes a new record of another type from this one, and deals with the original | **Into** (any type of either store, shown as *Backlog › Decision*); optionally **Title**, **The original**, **How it ended**, **Link the two** (see below) |
+| **Run an automation** | runs a script or an API call from Settings › Automations, after the save or waiting for it | **Automation**; optionally **Params** (each a template) and **Wait for it**. See [automations.md](automations.md) |
 
 **Values from earlier steps.** Beside a text setting, the **{ }** button
 inserts *Answers* (from the questions asked before this step, on every path,
@@ -332,7 +335,70 @@ title, resolution and the type's own fields. On a backlog item: assignee,
 phase, target date, estimate, subsystem, labels, title, resolution and the
 type's own fields. A condition may also read status, type and reporter. A flow
 cannot set `status` with *Set a field* (that is *Change the status*), nor
-`type`: no flow changes a record's type.
+`type`: no flow changes a record's type. It can make a NEW record of another
+type, with *Convert to another type*.
+
+**Convert to another type.** A Question that was settled becomes a Decision;
+a bug that is feature work becomes a story. The new record gets the title
+(the **Title** setting, the original's own title when left empty), the
+description, reporter, assignee, labels, subsystem, the fields its type has,
+the comments and the history, and one comment listing every value it has no
+field for. It is made from the original as the same save leaves it, so what
+the steps BEFORE it added — the action's message, a comment, an answer put in
+a field — goes with it. A backlog item converted into another backlog type
+keeps its parent, phase, target date and estimate. The new record starts at
+its type's start status and records where it came from (`converted_from`).
+**The original** is one of:
+
+- *Keep it, and move it to …* a status of its own type. *Keep it, and put it
+  down* (offered, and the default, when the flow's types put a record down in
+  different statuses) is each type's dropped status, or its done status when
+  it has none (a bug is closed). When that status asks how the record ended, **How it ended** says
+  it; left unset, *duplicate* where the status allows it, else the status's
+  own default. A record that is already in that status stays there, with
+  that resolution. The original records where it went (`converted_to`), so
+  both pages show a banner.
+- *Delete it*: the file goes to the trash folder beside the store, as Delete
+  puts it, still saying where it went. An item with items under it cannot be
+  deleted this way: keep it, or move them first.
+- *Leave it as it is*: only `converted_to` and a comment are added.
+
+A flow that changes the status itself — a move's flow, or one with a *Change
+the status* step — already says where the original goes. Its Convert step
+must then *Leave it as it is* (or *Delete it*): two steps setting the status
+would fight, and the editor and the bridge both refuse the pair. Added to
+such a flow, the step opens on *Leave it as it is*; in a move's flow it offers
+only that and *Delete it*. A step left on that default is read the same way
+by the editor, the run and the bridge: in a flow that changes the status, an
+unset *The original* leaves it as it is.
+
+A record is converted once. One that has `converted_to` already is refused,
+by a flow and by Convert… alike: carry on with the new record, and convert
+that one if it has to change again. Its page no longer offers Convert…, nor
+an action whose flow converts. Two conversions of the same record at the
+same moment are taken one after the other, so the second is refused too.
+
+**Link the two** adds a link from the new record to the original (*the new
+record implements the original*, say); none by default, and none when the
+original is deleted. The steps after it still apply to the original — a
+comment, a field — and the whole action is still one save: the new record is
+written first, then the original. If the new record cannot be written,
+nothing changes; if the original then cannot be written (a read-only file,
+say), the new record is taken back out again, so nothing changes either. (In
+the rare case that a leftover file cannot be cleaned up either — a copy left
+by a rename or in the trash — the error names it, to delete by hand. Git
+keeps the new record's add and its removal as two commits.) The
+new record then opens; when the original was deleted,
+its page leaves for the list, as Delete does. Mass actions never offer an
+action, or a move, whose flow converts: each record becomes a new one, to be
+looked at one by one.
+
+The record page's **Convert…** offers the same choices. It opens on the
+original kept and put down (ended as a *duplicate* where that status allows
+it), with a *relates to* link from the new record. An original moved back to
+a status that is not finished loses its old resolution. Where a type of the
+project's own is involved, it maps the new record's status
+the way a retype does (a flow's step always starts it at the start status).
 
 **All or nothing.** The flow runs in the page and only collects what it
 would change. The move is then one save: status, fields, comments and links
@@ -599,8 +665,12 @@ default) writes nothing.
 
 There is no mass action, and no flow step, that changes a record's type.
 Retype records one by one, with the Type select on each record's page (or
-**Convert to bug…** / **Convert to backlog item…** to move one into the
-other store).
+**Convert…** to make a new record of any type, in either store, from one).
+An action whose flow has a *Convert to another type* step is not offered as
+a mass action, and is not listed in the box; nor is a move whose flow has one
+among *Change status to…*'s targets. The same goes for an action or a move
+whose flow has a *Run an automation* step that waits: it would run once per
+record before anything is saved (see [automations.md](automations.md)).
 
 ## 7. The `project.json` shape
 
@@ -749,7 +819,7 @@ The rules the bridge holds it to:
   nowhere ends the flow there.
 - **Steps.** `type` is one of `start`, `end`, `condition`,
   `require-message`, `prompt`, `set-field`, `clear-field`, `add-comment`,
-  `set-status`, `add-link`. Their `config`:
+  `set-status`, `add-link`, `convert`, `run-automation`. Their `config`:
 
   | type | config |
   |---|---|
@@ -761,11 +831,14 @@ The rules the bridge holds it to:
   | `add-comment` | `body`, `tag` |
   | `set-status` | `status` |
   | `add-link` | `verb` (`duplicates`, `blocks`, `blocked-by`, `requires`, `caused-by`, `relates-to`, `implements`), `target` (not empty), `note` |
+  | `convert` | `into` (`<store>:<type>`, e.g. `backlog:decision`; required), `title` (a template), `original` (`move:<status>`, `down` for each type's put-down status, `delete` or `keep`; unset is `down`, or `keep` in a move's flow or a flow with a `set-status` step, where only `keep` or `delete` are allowed), `resolution` (for a `move:` into a status that asks), `link` (empty, or a verb as for `add-link`; not with `delete`) |
+  | `run-automation` | `automation` (required: the `id` of one of the project's `automations`), `params` (a map of name to template, over `record`, `param` and `input`), `wait` (`true` or `false`; unset is `false`; without waiting, not in a flow whose `convert` step deletes the original). See [automations.md](automations.md), section 3 |
 
 - **Mass actions.** Each entry is `"assignee"`, `"status"` or
   `"action:<id>"` of an action in the type's list, each once. The bridge
   takes any id in the list, but only an action with no *Change the status*
-  step is ever offered.
+  step, no *Convert to another type* step and no *Run an automation* step
+  that waits is ever offered.
 - **Removed defaults.** `"removedDefaults": { "backlog": { "question":
   ["duplicate"] } }` says the type's list leaves the duplicate action out on
   purpose. The page writes it when you delete that action.
@@ -837,8 +910,12 @@ In the flow editor itself, a step may say: "Choose the field.", "Choose the
 status.", "A choice needs something to choose from.", "Say which record to
 link to.", "“severity” is not a field a flow can set on a question.",
 "“review” is not a status of a decision.", "${input.who} names a step that
-is not in this flow.", or "Answered does not allow “fixed” for a question:
-it allows answered, obsolete, duplicate."
+is not in this flow.", "Answered does not allow “fixed” for a question:
+it allows answered, obsolete, duplicate.", or, on *Convert to another type*:
+"Choose the type to convert into.", "This converts a question into a
+question. Choose another type.", "This flow changes the status already.
+Choose “Leave it as it is” to keep the original where the flow moves it, or
+delete it."
 
 **The bridge refuses the save.** `POST /api/project/workflow` checks the
 whole workflow and refuses all of it (400) on any problem. The page lists
@@ -862,6 +939,10 @@ each with a button to its action or flow. The messages, with examples:
 | … prompt 'pick' offers a choice with nothing to choose. | add **Choices** |
 | … step 'link' adds a link to nothing; give it the record to point at. | fill in **To** |
 | … step 'link' adds a 'dupes' link, which is not a link (duplicates, blocks, blocked-by, requires, caused-by, relates-to, implements). | a hand-edited verb |
+| … step 'make' converts into nothing; choose the type. / … converts into 'backlog:idea', which is not a type here. | choose **Into** |
+| … step 'make' converts a question into a question. | a flow converts into a type it is not for |
+| … step 'make' moves the original, but the flow changes its status too; choose 'Leave it as it is' to keep it where the flow moves it. | set **The original** to *Leave it as it is* or *Delete it* |
+| … step 'make' moves the original to 'proposed', which is not a status of a question. | pick one of the type's statuses under **The original** |
 | … step 'x' is a 'loop', which BugDesk cannot run. | a hand-edited step type |
 | a flow needs a name. / two flows have the id 'drop'. | name it / rename one id by hand |
 | 'Answer' is available to 'idea', which is not a type of backlog. | the flow names a type that is gone |

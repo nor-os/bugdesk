@@ -393,7 +393,11 @@ Record types writes both in one save from the user's point of view).
   status (or `done` when there is none, as bugs have) and need `duplicate` to be
   allowed there. When it is not allowed, the act is refused (400) before
   anything is written, naming the status and pointing at Settings › Record types.
-  Convert writes no resolution on the original, as before.
+  A convert that says nothing about the original (an older caller of
+  `POST /api/convert`) writes no resolution on it, as before. One that keeps
+  it in a status that asks (STORY-0077: the page's Convert…, a flow's convert
+  step) writes the resolution it sends, checked against that status, or
+  `duplicate` where the status allows it, else the status's own default.
 - **Retype** maps the status by role, then by category, then falls back to the
   start status. A client may send `statusMap` to choose (STORY-0071). The rule is
   `RecordTypes.MapStatus(from, to, status, order?)`, answering the status and
@@ -424,7 +428,8 @@ Record types writes both in one save from the user's point of view).
     type is of the project's own, and takes `statusMap` (or files at the start)
     as a retype does — read, as there, only for a status the new type lacks.
     Between built-in types it files at the start, as always, and `statusMap` is
-    ignored.
+    ignored. A flow's "Convert to another type" step (STORY-0077) always files
+    the new record at its type's start.
   - **No field value is lost.** A retype writes the fields the patch sends for
     the NEW type and leaves every other value in the file (a value for a field
     the new type lacks is still refused if sent, so the pages send only the new
@@ -811,6 +816,10 @@ a project WRITES; a project that writes none of them reads exactly as before.
   status." Only what the save REMOVES is counted, so a status removed earlier
   that a record came to hold since (a pull, a hand edit) stops no other
   change. Using a status again is never refused.
+- It also refuses (409) taking away a status or a type that a trigger names
+  (Settings › Automations, docs/automations.md section 4), naming the
+  trigger. Change or remove the trigger first. A trigger that a hand edit
+  had already broken does not block the save.
 - A record that stands in a removed status anyway still reads. A backlog
   item re-sent with the status it already holds saves (the page re-sends it
   on every save); moving any item INTO a removed status is refused as any

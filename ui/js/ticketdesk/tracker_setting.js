@@ -103,12 +103,16 @@ export function mountTrackerSetting(el, { eventBus = null, confirm = null, reloa
  */
 export async function switchTracker(next, { confirm = null, reload = null, eventBus = null, onBusy = null, onError = null } = {}) {
     const ask = confirm || (await import('@flexdesk/widgets')).openConfirm;
+    // openConfirm's message is plain text (BUG-0024): markup would show as
+    // tags, and a blank line is what separates two paragraphs. The dialog has
+    // a fixed size, so each message is kept to about four lines.
     const ok = await ask({
         title: next ? 'Switch the Tracker on' : 'Switch the Tracker off',
         message: next
-            ? '<p>BugDesk reloads to bring the Tracker back into the top bar, with its dashboards and its tickets in search.</p>'
-            : '<p>BugDesk reloads to take the Tracker out of the top bar, the F-keys, the rails and search.</p>'
-              + '<p class="td-dim">Nothing is deleted: its tickets and dashboards stay, and come back when you switch it on. Only you are affected.</p>',
+            ? 'BugDesk reloads to bring the Tracker back into the top bar, with its dashboards and its tickets in search.\n\n'
+              + 'Only you are affected.'
+            : 'BugDesk reloads to take the Tracker out of the top bar, the F-keys, the rails and search.\n\n'
+              + 'Nothing is deleted, and only you are affected.',
         confirmLabel: next ? 'Switch on and reload' : 'Switch off and reload',
         icon: 'space_dashboard',
     });

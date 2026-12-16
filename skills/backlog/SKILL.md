@@ -152,8 +152,14 @@ server treats it.
 list — a name from `git log`, or a person the user mentions — **append them to
 the file**. The agent name is derived as `<name>_agent` unless one is given;
 don't invent a different convention. A person is matched case-insensitively, so
-"Alice" and "alice" are one entry, not two. A running UI picks the new entry up
-on its next reload; nothing needs restarting, and nothing needs an API call.
+"Alice" and "alice" are one entry, not two. A running BugDesk shows the new
+entry at once, and while it runs it also adds anyone you assign an item to by
+editing its file; nothing needs restarting, and nothing needs an API call.
+BugDesk adds the name a moment after the file changes, even if you already
+committed the item (and rebased it onto a pull). `project.json` is then left
+changed: commit it in your next commit. An item that reaches a checkout
+through git (a pull, a branch switch) adds nobody, so if BugDesk was not
+running when you assigned someone new, append them yourself.
 
 Don't hardcode `"agent"` / `"reviewer"` / a person's name in anything you
 write — always use whatever you resolved here.
@@ -401,7 +407,11 @@ statuses*.
 A type may also have **configured moves with flows** (`workflow.backlog.<type>`).
 Flows run only for moves made in BugDesk. When you move an item by editing its
 file, apply the move's flow yourself; how is in [`/bugs`](../bugs/SKILL.md),
-*Configured moves and their flows*.
+*Configured moves and their flows*. BugDesk may also run the project's
+automations (scripts or API calls, [docs/automations.md](../../docs/automations.md))
+when a record changes through it, from a flow step or a trigger; your file
+edits run no flow step, and fire only the triggers marked `"external": true`
+(see `/bugs`). You do not run their commands yourself.
 
 ## Hierarchy
 
@@ -926,6 +936,40 @@ numeric targets mean the *same* store; prefixed ones cross over and are
 zero-padded to four. Only ever write the direction you're asserting — the two
 lines above are two different assertions about the same pair, not one assertion
 written twice, so a record only needs whichever one is true of it.
+
+## Converting an item into another type
+
+A Question that was settled may become a Decision, a story that is really a
+defect a bug. A conversion through BugDesk — **Convert…** on the item's page, or
+an action whose flow has a *Convert to another type* step — makes a NEW record
+of the chosen type, in either store, and does this:
+
+- the new record gets the title (or the one the step gives), description,
+  reporter, assignee, labels, subsystem, the fields its type has, the
+  `## Comments` thread and `## History` as written, and one comment listing
+  every value it has no field for; another backlog item also keeps the
+  original's `parent`, `phase`, `due` and `points`. A flow's step carries over
+  the original as that same save leaves it: a comment or a field an earlier
+  step added goes with it;
+- it gets `converted_from: <original>`. A flow's step always starts it at its
+  type's `start` status. **Convert…** does too between built-in types; when a
+  type of the project's own is on either side, it maps the status the way a
+  retype does;
+- the original is kept and moved to a status (by default its type's `dropped`
+  one, or `done` when it has none, with a resolution where the status asks), or
+  deleted to the trash folder beside the store (where Delete puts it), or left
+  as it is. A kept original gets `converted_to: <new>` and a comment naming it.
+  A flow that changes the status itself leaves the original where the flow
+  moves it;
+- when asked, the new record links to the original (`relates-to 12`,
+  `implements BUG-0042`). **Convert…** proposes `relates-to`.
+
+A record is converted once: one that already has `converted_to` is refused,
+so convert the new record instead.
+
+Retyping (changing `type:` in place) is not converting: a retype keeps the
+record and its id. If you are asked to convert by hand, do the same: write the
+new record first, then the original, and say in both what you did.
 
 ## What NOT to do
 

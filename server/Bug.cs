@@ -87,9 +87,13 @@ class Bug
         lastCommentDate = Comments.Count > 0 ? Comments[^1].Date : null
     };
 
-    public static Bug? Parse(string path)
+    public static Bug? Parse(string path) => ParseText(path, File.ReadAllText(path));
+
+    // The bug as `text` says, for the file at `path` — a save's text before it
+    // is written, which a conversion in that save carries over (STORY-0077).
+    public static Bug? ParseText(string path, string text)
     {
-        if (!Md.Split(File.ReadAllText(path), out var front, out var rest)) return null;
+        if (!Md.Split(text, out var front, out var rest)) return null;
 
         var bug = new Bug();
         var all = Md.Fields(front);

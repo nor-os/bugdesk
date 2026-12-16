@@ -1176,7 +1176,9 @@ t('no example record puts ## History below ## Comments', () => {
 
 console.log('\ndocs match the lifecycles');
 
-const skillText = (...parts) => readFileSync(join(ROOT, 'skills', ...parts), 'utf8');
+// Read with LF endings: a Windows checkout (core.autocrlf) writes the skills
+// with CRLF, and a heading matched with `$` under /m would miss before "\r".
+const skillText = (...parts) => readFileSync(join(ROOT, 'skills', ...parts), 'utf8').replace(/\r\n/g, '\n');
 
 /** Parse "STORY  draft ──▶ refined ──▶ ..." into ['draft','refined',...]. */
 const ladderFromDiagram = (text, label) => {

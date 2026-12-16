@@ -38,7 +38,7 @@ import {
     withCustomStatuses,
 } from './schema.js';
 import { actionsFor, defaultActions, duplicateAllowed, movesFor, planMove, resolutionField, typeActions, typeWithArticle } from './workflow.js';
-import { convertRecord, convertedBanner } from './convert.js';
+import { canConvert, convertRecord, convertedBanner } from './convert.js';
 import { landingStatus } from './retype.js';
 import { attachAutosave, autosaveMode } from './autosave.js';
 import { watchRecord } from './live.js';
@@ -129,9 +129,11 @@ const WORKFLOW_ACTIONS = [
       title: (type) => `Pick the record this duplicates, link it, and ${
           roleOf('backlog', type, putDownStatus('backlog', type)) === 'dropped' ? 'drop' : 'close'} this one`,
       when: (closed, type) => !closed && !typeActions('backlog', type) && duplicateAllowed('backlog', type) },
-    { id: 'convert', label: 'Convert to bug…', icon: 'swap_horiz',
-      title: 'It is a defect: move it to the bug store, with its comments and history',
-      when: (closed) => !closed && storesAvailable().includes('bugs') },
+    // Into any type of either store (STORY-0077): a Question becomes a Decision
+    // too — offered where there is a type besides the item's own.
+    { id: 'convert', label: 'Convert…', icon: 'swap_horiz',
+      title: 'It is something else: make a new record of another type, with its comments and history',
+      when: (closed, type, rec) => !closed && !rec?.convertedTo && canConvert('backlog', type) },
 ];
 
 /** "2/3" with a bar, or an italic "none" — an unrefined item having no
@@ -228,13 +230,18 @@ export async function planItemMove(it, move) {
  *  Resolves the saved item, or null when nothing was saved. `given` is an
  *  action not in the type's list — the default Duplicate (STORY-0050). */
 export async function runItemAction(it, id, given = null) {
-    const act = given || actionsFor('backlog', it.type, it.status).find((a) => a.id === id);
+    const act = given || actionsFor('backlog', it.type, it.status, it).find((a) => a.id === id);
     if (!act) return null;
     try {
         const patch = await planItemMove(it, { label: act.label, message: false, flow: act.flow || null });
         if (!patch) { statusLine(`${act.label}: cancelled, nothing changed.`); return null; }
         if (!Object.keys(patch).length) { statusLine(`${act.label}: nothing to do.`); return null; }
         const saved = await patchItem(it.id, patch);
+        // Its Convert step deleted the item (STORY-0077): the bridge answers
+        // with no item. That is a save too, so the caller still refreshes its
+        // lists — no live event comes for a deletion the bridge made itself —
+        // and followConversions (ref_autolink.js) says where it went.
+        if (!saved && patch.convert) return { id: it.id, deleted: true };
         statusLine(`${itemRef(it)}: ${act.label}.`);
         return saved;
     } catch (err) {
@@ -510,7 +517,7 @@ function mountBacklogBoard(host, props, ctx) {
                 action: `move:${m.to}:${m.label}`,
                 disabled: isGated(m.to, model?.type) && refinementGaps(model).length > 0,
             })) : [];
-            const acts = model && refs.length <= 1 ? actionsFor('backlog', model.type, model.status)
+            const acts = model && refs.length <= 1 ? actionsFor('backlog', model.type, model.status, model)
                 .map((a) => ({ label: a.label, icon: 'bolt', action: `act:${a.id}` })) : [];
             // Several items selected: what they can ALL do (STORY-0029).
             const many = refs.length > 1 ? mass.menuItems() : [];
@@ -1122,9 +1129,10 @@ function mountItem(host, props, ctx) {
         attach('assignee', {
             optionsFor: assigneeChoices,
             value: item.assignee || '', emptyLabel: 'Unassigned', allowNew: true,
-            // Naming somebody not on the roster adds them to it — see
-            // rememberAssignee in ./data.js.
-            onChange: (v) => { rememberAssignee(v); },
+            // Naming somebody not on the roster adds them to it when the item
+            // is saved: the bridge does it for every route a record is assigned
+            // by (server/TeamGrowth.cs), so picking a name and backing out adds
+            // nobody.
         });
         // Who is FOLLOWING THIS UP, as opposed to who is doing it. Editable
         // rather than stamped at creation: handing a follow-up to a colleague is
@@ -1204,9 +1212,9 @@ function mountItem(host, props, ctx) {
                         title="${blocked ? esc(`${gaps.length} thing${gaps.length === 1 ? '' : 's'} still missing — see Refinement`) : ''}">${esc(label)}</button>`;
         }).join('')
             // The project's own actions (Settings › Workflow), after the moves.
-            + actionsFor('backlog', item.type, item.status).map((a) =>
+            + actionsFor('backlog', item.type, item.status, item).map((a) =>
                 `<button class="ea-btn td-stageaction td-stageaction--custom" data-wact="${esc(a.id)}">${icon('bolt')} ${esc(a.label)}</button>`).join('')
-            + WORKFLOW_ACTIONS.filter((a) => a.when(closed, item.type)).map((a) =>
+            + WORKFLOW_ACTIONS.filter((a) => a.when(closed, item.type, item)).map((a) =>
                 `<button class="ea-btn td-stageaction td-stageaction--alt" data-wfa="${esc(a.id)}"
                          title="${esc(textOf(a.title, item.type))}">${icon(a.icon)} ${esc(textOf(a.label, item.type))}</button>`).join('');
     };
@@ -1413,7 +1421,7 @@ function mountItem(host, props, ctx) {
         const ref = itemRef(model);
         const props = { id: String(model.id), label: itemLabel(model) || ref };
         const moves = itemMovesFor(model);
-        const acts = actionsFor('backlog', model.type, model.status);
+        const acts = actionsFor('backlog', model.type, model.status, model);
         showContextMenu(e.clientX, e.clientY, [
             ...moves.map((m) => ({
                 label: m.label, icon: isDropped(model.type, m.to) ? 'block' : 'swap_horiz',
@@ -1832,6 +1840,9 @@ function mountItem(host, props, ctx) {
             // redraw the page under somebody typing (see the bug page's save).
             if (auto) { patch.autosave = true; if (item.updatedRaw || item.updated) patch.expectUpdated = item.updatedRaw || item.updated; }
             const saved = await patchItem(item.id, patch);
+            // An action's Convert step deleted the item (STORY-0077): there is
+            // nothing to show; onConverted below has left the page.
+            if (!saved) { dirty = false; return; }
             if (auto) {
                 item = { ...item, updated: saved.updated, updatedRaw: saved.updated, fields: saved.fields };
                 onDisk = { type: saved.type || onDisk.type, status: saved.status || onDisk.status };
@@ -1916,7 +1927,12 @@ function mountItem(host, props, ctx) {
                 || { to: status, label, message: false, flow: null };
             const patch = await planItemMove(item, move);
             if (!patch) { statusLine('Status unchanged.'); return; }
-            apply(await patchItem(item.id, patch));
+            const saved = await patchItem(item.id, patch);
+            // The move's Convert step deleted the item (STORY-0077): there is
+            // nothing to draw, and onConverted below has left the page. The
+            // other views still hear that the backlog changed.
+            if (!saved) { dirty = false; await broadcast(); return; }
+            apply(saved);
             await broadcast();
             statusLine(`${itemRef(item)} → ${humanizeItemStatus(item.status, item.type)}.`);
         } catch (err) { statusLine(`Transition failed: ${err?.message || err}`); }
@@ -1930,7 +1946,7 @@ function mountItem(host, props, ctx) {
      * confirmation dialog: the picker IS the confirmation, and a status is one click back. */
     const markDuplicate = async () => {
         const saved = await runItemAction(item, 'duplicate', defaultActions('backlog', item.type)[0]);
-        if (!saved || !host.isConnected) return;
+        if (!saved || saved.deleted || !host.isConnected) return;
         apply(saved);
         await broadcast();
         live.clear();
@@ -2076,6 +2092,8 @@ function mountItem(host, props, ctx) {
         const wact = e.target.closest('[data-wact]');
         if (wact) {
             const r = await runItemAction(item, wact.dataset.wact);
+            // Deleted by its Convert step: onConverted below has left the page.
+            if (r?.deleted) { dirty = false; await broadcast(); return; }
             if (r) { apply(r); await broadcast(); }
             return;
         }
@@ -2105,20 +2123,23 @@ function mountItem(host, props, ctx) {
 
     // [data-wfa], not [data-wf]: a `data-wf` value is a target STATUS, and these are not
     // statuses, so they get their own attribute rather than a lookalike one.
-    // A defect filed as feature work: it moves to the bug store, and this page follows.
+    // An item that is something else — a defect, a decision — becomes a new
+    // record of that type (STORY-0077), and this page follows.
     const convertThis = async () => {
         if (dirty) { statusLine('Save or cancel your edits first — the conversion copies what is on disk.'); return; }
         try {
             const made = await convertRecord({ from: itemRef(item), store: 'backlog', title: item.title || '',
                 fromType: item.type, status: item.status });
             if (!made) { statusLine('Not converted.'); return; }
-            const { loadData } = await import('./data.js');
-            await loadData();
+            if (made.store === 'bugs') {
+                const { loadData } = await import('./data.js');
+                await loadData();
+                _eventBus?.emit?.(busEvent('bugs:changed'), { store: 'bugs', id: made.id });
+            }
             await broadcast();
-            _eventBus?.emit?.(busEvent('bugs:changed'), { store: 'bugs', id: made.id });
             live.clear();
-            statusLine(`${itemRef(item)} converted to ${made.ref}.`);
-            openRow(ctx.wm, ctx, { store: 'bugs', id: made.id });
+            statusLine(`${itemRef(item)} converted to ${made.ref}${made.deleted ? '; the original went to the trash' : ''}.`);
+            openRow(ctx.wm, ctx, { store: made.store, id: made.id });
         } catch (err) { statusLine(`Could not convert: ${err?.message || err}`); }
     };
     const WF_ACTIONS = { duplicate: markDuplicate, convert: convertThis };
@@ -2126,6 +2147,23 @@ function mountItem(host, props, ctx) {
         const a = e.target.closest('[data-wfa]');
         if (a) { WF_ACTIONS[a.dataset.wfa]?.(); }
     });
+    // An action's Convert step that deleted this item (STORY-0077): the page
+    // leaves for the list, as Delete leaves it, and the new record opens
+    // (ref_autolink.js followConversions). Left open, its next save would go
+    // to a file that is in the trash.
+    const onConverted = (e) => {
+        const d = e?.detail;
+        if (!d?.deleted || d.from?.store !== 'backlog' || Number(d.from?.id) !== Number(item?.id || id) || !host.isConnected) return;
+        dirty = false;
+        // Set up just below, before any conversion can be announced.
+        // eslint-disable-next-line no-use-before-define
+        live.dispose();
+        const p = { filter: DEFAULT_FILTER };
+        if (ctx.wm?.navigate) ctx.wm.navigate(KIND.list, p, { ctx, dest: 'origin' });
+        else ctx.wm?.openInPrimary?.(KIND.list, p);
+    };
+    const convWin = globalThis.window || globalThis;
+    convWin.addEventListener?.('bugdesk:converted', onConverted);
 
     // Same contract as the bug page: silent when clean, a choice when dirty.
     const live = watchRecord({
@@ -2163,6 +2201,7 @@ function mountItem(host, props, ctx) {
         title: itemLabel(ITEMS.find((x) => Number(x.id) === id)) || `Item ${id}`,
         destroy: () => {
             live.dispose();
+            convWin.removeEventListener?.('bugdesk:converted', onConverted);
             host.removeEventListener('contextmenu', onChildMenu);
             host.removeEventListener('change', onCriteriaChange);
             host.removeEventListener('change', onTypeChange);

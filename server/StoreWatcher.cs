@@ -53,6 +53,11 @@ sealed class StoreWatcher : IDisposable
     readonly ILogger _log;
     Timer? _debounce;
 
+    /// <summary>A file changed by somebody other than BugDesk: its full path,
+    /// and its content, or null when it is gone. Our own writes never raise it
+    /// (they are told about where they are made, Store.WriteRecord).</summary>
+    public event Action<string, string?>? Changed;
+
     public StoreWatcher(string bugsDir, string backlogDir, string projectFile, ILogger log)
     {
         _log = log;
@@ -89,7 +94,14 @@ sealed class StoreWatcher : IDisposable
             w.Changed += (_, e) => Touch(e.FullPath);
             w.Created += (_, e) => Touch(e.FullPath);
             w.Deleted += (_, e) => Touch(e.FullPath);
-            w.Renamed += (_, e) => { Touch(e.OldFullPath); Touch(e.FullPath); };
+            // Either side of a rename may be a name outside the filter: project.json
+            // is written as a temporary file renamed over it (ProjectConfig.Write),
+            // and that temporary file is no change anybody needs to hear about.
+            w.Renamed += (_, e) =>
+            {
+                if (Matches(e.OldName, filter)) Touch(e.OldFullPath);
+                if (Matches(e.Name, filter)) Touch(e.FullPath);
+            };
             // A watcher that has died is worse than none: it looks like "nothing
             // has changed" forever. Say so.
             w.Error += (_, e) => _log.LogWarning(e.GetException(), "BugDesk: file watcher on {dir} failed", dir);
@@ -102,6 +114,9 @@ sealed class StoreWatcher : IDisposable
             _log.LogWarning(ex, "BugDesk: cannot watch {dir}, live updates are off for it", dir);
         }
     }
+
+    static bool Matches(string? name, string filter) =>
+        name is not null && System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(filter, Path.GetFileName(name));
 
     /// <summary>
     /// Record what WE just wrote, so the resulting watcher event is recognised
@@ -155,15 +170,17 @@ sealed class StoreWatcher : IDisposable
         }
 
         var changed = new List<ChangedFile>();
+        var outside = new List<(string Path, string? Text)>();
         foreach (var path in paths)
         {
             var name = Path.GetFileName(path);
             var exists = File.Exists(path);
+            var text = "";
 
             if (exists)
             {
                 string content;
-                try { content = File.ReadAllText(path); }
+                try { content = text = File.ReadAllText(path); }
                 catch (IOException) { continue; }   // still being written; the next event will carry it
 
                 lock (_gate)
@@ -187,6 +204,16 @@ sealed class StoreWatcher : IDisposable
             }
 
             changed.Add(new ChangedFile(name, StoreOf(path), IdOf(name), !exists));
+            outside.Add((path, exists ? text : null));
+        }
+
+        // A listener must return at once (the roster queues its own checks,
+        // TeamGrowth.Saw), or every browser waits for it. A listener's failure
+        // is its own: the broadcast still goes out.
+        foreach (var (path, text) in outside)
+        {
+            try { Changed?.Invoke(path, text); }
+            catch (Exception ex) { _log.LogWarning(ex, "BugDesk: a listener failed on {path}", path); }
         }
 
         if (changed.Count == 0) return;

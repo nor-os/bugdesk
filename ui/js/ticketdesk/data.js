@@ -17,7 +17,7 @@
  */
 
 import { getSetting } from '../core/settings.js';
-import { apiUrl, CONFIG } from './instance.js';
+import { apiUrl, CONFIG, copyId } from './instance.js';
 import { builtinStatusNames, isFinished, ladderOf, offeredTypes, recordTypes, statusLabelIn, storeStatuses, typeInfo } from './schema.js';
 
 export const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
@@ -165,6 +165,33 @@ export async function rememberAssignee(name) {
         if (el) el.textContent = `Could not add ${clean} to the collaborators: ${err?.message || err}`;
         return null;
     }
+}
+
+/**
+ * Take a roster the bridge just sent — a "team" event (live.js), or a fresh
+ * GET /api/project — into the lists every picker reads.
+ *
+ * In place, never reassigned: COLLABORATORS and ASSIGNEES are consts other
+ * modules hold on to (a picker's `optionsFor`, the filter fields), and a new
+ * array would leave each of them with the old one. Whoever I am stays
+ * assignable, as at load. A name only an open record still carries is not lost
+ * either: assigneeOptions() adds the record's own value.
+ *
+ * @returns {string[]} names that were not assignable before
+ */
+export function applyRoster({ collaborators, assignees } = {}) {
+    if (Array.isArray(collaborators)) COLLABORATORS.splice(0, COLLABORATORS.length, ...collaborators);
+    if (!Array.isArray(assignees)) return [];
+    const before = new Set(ASSIGNEES.map((n) => n.toLowerCase()));
+    const next = assignees.filter(Boolean);
+    const seeds = AGENTS_ASSIGNABLE ? [HUMAN_AUTHOR, AGENT_AUTHOR] : [HUMAN_AUTHOR];
+    for (const name of seeds) {
+        if (name && !next.some((n) => n.toLowerCase() === name.toLowerCase())) next.push(name);
+    }
+    ASSIGNEES.splice(0, ASSIGNEES.length, ...next);
+    // TEAM is a list of rows, not a list other modules hold, so it is rebuilt.
+    buildTeam();
+    return next.filter((n) => !before.has(n.toLowerCase()));
 }
 
 /**
@@ -319,13 +346,44 @@ export async function fetchBug(id) {
     if (!j.ok) throw new Error(j.error || 'not found');
     return j.bug;
 }
+/** Start the automations a saved action queued (./automation_runs.js), without waiting. */
+export const startRuns = (store, id, runs) =>
+    import('./automation_runs.js').then((m) => m.startAutomationRuns(store, id, runs))
+        .catch((err) => console.warn('[bugdesk] automations could not be started', err));
+
 /** Patch frontmatter (status/severity/subsystem/type/title/assignee/reporter/labels/links).
  *  `actor` is who is making the change — the bridge writes it into ## History,
  *  never into frontmatter. */
 export async function patchBug(id, patch, actor = HUMAN_AUTHOR) {
-    const j = await apiPost(`/bugs/${id}`, { ...patch, actor });
+    // Automations an action queued (STORY-0078) start once the save worked,
+    // and are not part of what is saved. An action that does nothing else
+    // saves nothing, and starts them all the same.
+    const { automations: runs, ...rest } = patch || {};
+    if (runs?.length && !Object.keys(rest).length) {
+        const bug = await fetchBug(id);
+        startRuns('bugs', id, runs);
+        return bug;
+    }
+    const j = await apiPost(`/bugs/${id}`, { ...rest, actor });
     if (!j.ok) throw new Error(j.error || 'update failed');
+    announceConverted('bugs', id, j);
+    if (runs?.length) startRuns('bugs', id, runs);
     return j.bug;
+}
+
+/**
+ * A save whose flow converted the record (STORY-0077) made a new one, and may
+ * have deleted this one. Every page that saves an action calls the patch
+ * functions here, so they say so once, as a `bugdesk:converted` event on the
+ * window, and the app opens the new record (ref_autolink.js followConversions).
+ * The copy that saved is named, so a tracker copy's save is followed by its own.
+ */
+export function announceConverted(store, id, j) {
+    const win = globalThis.window || globalThis;
+    if (!j?.converted || typeof win.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
+    win.dispatchEvent(new CustomEvent('bugdesk:converted', {
+        detail: { from: { store, id: Number(id) }, created: j.converted, deleted: !!j.deleted, copy: copyId() },
+    }));
 }
 /** Close this bug as a duplicate of another record: links it, closes it, records
  *  the transition and comments on both — one request, because it is one act.
@@ -426,6 +484,8 @@ function mapBug(b) {
         links: Array.isArray(b.links) ? b.links : [],
         // Custom fields (schema.js): name -> value, as strings.
         fields: b.fields && typeof b.fields === 'object' ? b.fields : {},
+        // Converted already (STORY-0077): its menus offer no converting action.
+        convertedTo: b.convertedTo || '',
         created: b.created || '',
         sla: formatStamp(b.updated),    // no SLA concept — show `updated`, in local time
         comments: b.comments || 0,
@@ -434,6 +494,10 @@ function mapBug(b) {
         lastCommentDate: b.lastCommentDate || null,
     };
 }
+
+/** The counts the last loadData took, kept so a roster change can redraw TEAM
+ *  without fetching every bug again. */
+let _counts = { seen: new Map(), openByAssignee: new Map(), closedByAssignee: new Map() };
 
 /** Fetch /api/bugs + /api/meta and (re)populate the live store. */
 export async function loadData() {
@@ -468,6 +532,15 @@ export async function loadData() {
     }
     for (const [key, entry] of seen) entry.open = openByAssignee.get(key) || 0;
 
+    _counts = { seen, openByAssignee, closedByAssignee };
+    buildTeam();
+    return { count: bugs.length };
+}
+
+/** TEAM from the last counts and the roster as it is NOW — run by loadData, and
+ *  by applyRoster when somebody joins the team while the page is open. */
+function buildTeam() {
+    const { seen, openByAssignee, closedByAssignee } = _counts;
     const names = teamNames(seen);
     const maxOpen = Math.max(1, ...names.map((n) => openByAssignee.get(n.toLowerCase()) || 0));
     TEAM = names.map((name) => {
@@ -485,6 +558,4 @@ export async function loadData() {
             me: name.toLowerCase() === HUMAN_AUTHOR.toLowerCase(),
         };
     });
-
-    return { count: bugs.length };
 }

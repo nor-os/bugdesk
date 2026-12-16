@@ -50,6 +50,85 @@ sealed class ProjectsFile
         IReadOnlyList<ProjectDef> Projects)
     {
         public static readonly Model Empty = new(null, null, null, true, Array.Empty<ProjectDef>());
+
+        /// <summary>
+        /// The scripts this machine may run (STORY-0078), per store: a
+        /// project's under <c>[automations.&lt;project&gt;]</c>, the tracker's
+        /// under <c>[tracker.automations]</c> — each line an automation's id
+        /// and the hash of what it runs (Automations.Hash). Keyed by
+        /// <see cref="AllowanceKey"/>.
+        /// </summary>
+        public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Allowed { get; init; } =
+            new Dictionary<string, IReadOnlyDictionary<string, string>>();
+
+        public IReadOnlyDictionary<string, string> AllowedFor(string key) =>
+            Allowed.TryGetValue(key, out var a) ? a : new Dictionary<string, string>();
+    }
+
+    /// <summary>Where a store's allowances live: <c>p:&lt;name&gt;</c> for a
+    /// project, <c>t</c> for the tracker.</summary>
+    public static string AllowanceKey(bool tracker, string name) => tracker ? "t" : "p:" + name;
+
+    static string[] AllowanceTable(bool tracker, string name) =>
+        tracker ? new[] { "tracker", "automations" } : new[] { "automations", name };
+
+    /// <summary>The table header a store's allowances sit under, as a person
+    /// types it into the file by hand.</summary>
+    public static string AllowanceHeader(bool tracker, string name) =>
+        "[" + string.Join('.', AllowanceTable(tracker, name).Select(Key)) + "]";
+
+    /// <summary>One allowance as a line of the file.</summary>
+    public static string AllowanceLine(string id, string hash) => $"{Key(id)} = {Str(hash)}";
+
+    /// <summary>
+    /// Allow a script on this machine: <c>id = 'sha256:…'</c> in the store's
+    /// table, which is made — with a line saying what it is — when it is not
+    /// there yet. A line edit, like every write here.
+    /// </summary>
+    public void Allow(bool tracker, string name, string id, string hash)
+    {
+        var path = AllowanceTable(tracker, name);
+        Edit(lines =>
+        {
+            var at = FindAllowanceTable(lines, path);
+            if (at < 0)
+            {
+                while (lines.Count > 0 && lines[^1].Trim().Length == 0) lines.RemoveAt(lines.Count - 1);
+                lines.Add("");
+                lines.Add(AllowanceComment + (tracker ? "the tracker" : name)
+                    + " (Settings › Automations): each is an automation's id and a hash of what it runs."
+                    + " Change it, or a script file of the project it names, and it must be allowed again.");
+                lines.Add(AllowanceHeader(tracker, name));
+                at = lines.Count - 1;
+            }
+            SetKey(lines, at, id, Str(hash));
+        });
+    }
+
+    /// <summary>The start of the line <see cref="Allow"/> writes above a table
+    /// it makes: what <see cref="RemoveProject"/> may take away with it.</summary>
+    const string AllowanceComment = "# Scripts this machine may run for ";
+
+    /// <summary>Take a script's allowance away. Returns whether there was one.</summary>
+    public bool Disallow(bool tracker, string name, string id)
+    {
+        var path = AllowanceTable(tracker, name);
+        var removed = false;
+        Edit(lines =>
+        {
+            var at = FindAllowanceTable(lines, path);
+            if (at < 0) return;
+            var end = at + 1;
+            while (end < lines.Count && !IsHeader(lines[end])) end++;
+            for (var i = at + 1; i < end; i++)
+            {
+                List<string>? k;
+                try { (k, _) = SplitKeyValue(lines[i], i + 1); }
+                catch (FormatException) { continue; }
+                if (k is not null && k.Count == 1 && k[0] == id) { lines.RemoveAt(i); removed = true; break; }
+            }
+        });
+        return removed;
     }
 
     readonly object _gate = new();
@@ -157,6 +236,25 @@ sealed class ProjectsFile
             while (top > 0 && top < lines.Count && lines[top].Trim().Length == 0 && lines[top - 1].Trim().Length == 0)
                 lines.RemoveAt(top);
             removed = true;
+            // Its allowances go with it (STORY-0078): left behind, they would
+            // count for the next project given the same name. (Each is bound to
+            // the project's folder too — Automations.Hash — so they could not
+            // run another repo's scripts; this keeps the file tidy.)
+            var allowances = FindAllowanceTable(lines, AllowanceTable(false, name));
+            if (allowances >= 0)
+            {
+                var stop = allowances + 1;
+                while (stop < lines.Count && !IsHeader(lines[stop])) stop++;
+                // Comments before the next table belong to it, as above.
+                while (stop > allowances + 1 && lines[stop - 1].TrimStart().StartsWith('#')) stop--;
+                // Only the line BugDesk wrote above it: a comment of the
+                // person's own may belong to what came before.
+                var first = allowances;
+                if (first > 0 && lines[first - 1].TrimStart().StartsWith(AllowanceComment, StringComparison.Ordinal)) first--;
+                lines.RemoveRange(first, stop - first);
+                while (first > 0 && first < lines.Count && lines[first].Trim().Length == 0 && lines[first - 1].Trim().Length == 0)
+                    lines.RemoveAt(first);
+            }
         });
         return removed;
     }
@@ -191,6 +289,10 @@ sealed class ProjectsFile
             change(lines);
             var next = string.Join('\n', lines) + "\n";
             File.WriteAllText(Path, crlf ? next.Replace("\n", "\r\n") : next);
+            // Read again on next use. The stamp and the length alone can miss
+            // this write: allowing what was just disallowed puts back a line
+            // of the same length, within the same tick of the file's clock.
+            _length = -2;
         }
     }
 
@@ -207,6 +309,23 @@ sealed class ProjectsFile
         var at = end;
         while (at > header + 1 && lines[at - 1].Trim().Length == 0) at--;
         lines.Insert(at, $"{key} = {value}");
+    }
+
+    /// <summary>An allowance table: its project's name compares without case,
+    /// as it does when the file is read, so a hand-written
+    /// <c>[automations.Demo]</c> is the table of project demo, not a second one.</summary>
+    static int FindAllowanceTable(List<string> lines, string[] path)
+    {
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (!IsHeader(lines[i])) continue;
+            List<string> segs;
+            try { segs = ParseHeader(StripComment(lines[i], i + 1).Trim(), i + 1); }
+            catch (FormatException) { continue; }
+            if (segs.Count == path.Length && segs.Zip(path).All(p => string.Equals(p.First, p.Second, StringComparison.OrdinalIgnoreCase)))
+                return i;
+        }
+        return -1;
     }
 
     static int FindTable(List<string> lines, params string[] path)
@@ -258,9 +377,19 @@ sealed class ProjectsFile
         var trackerEnabled = true;
         var order = new List<string>();
         var fields = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+        // Project names compare without case everywhere else, so here too: a
+        // name typed in another case must not drop the allowances quietly.
+        var allowed = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+        void AllowedIn(string store, string id, string hash)
+        {
+            if (!allowed.TryGetValue(store, out var a)) allowed[store] = a = new(StringComparer.Ordinal);
+            a[id] = hash.Trim();
+        }
         foreach (var (key, value) in pairs)
         {
-            if (key is ["user", "name"]) user = value;
+            if (key.Count == 3 && key[0] == "automations") AllowedIn(AllowanceKey(false, key[1]), key[2], value);
+            else if (key is ["tracker", "automations", var tid]) AllowedIn(AllowanceKey(true, ""), tid, value);
+            else if (key is ["user", "name"]) user = value;
             else if (key is ["user", "agent"]) agent = value;
             else if (key is ["tracker", "path"]) tracker = value;
             else if (key is ["tracker", "enabled"]) trackerEnabled = value.Trim().ToLowerInvariant() is not ("false" or "no" or "off" or "0");
@@ -280,7 +409,10 @@ sealed class ProjectsFile
             string? Get(string k) => f.TryGetValue(k, out var v) && v.Trim().Length > 0 ? v.Trim() : null;
             return new ProjectDef(n, Get("bugs"), Get("backlog"), Get("config"), Get("attachments"));
         }).ToList();
-        return new Model(Blank(user), Blank(agent), Blank(tracker), trackerEnabled, projects);
+        return new Model(Blank(user), Blank(agent), Blank(tracker), trackerEnabled, projects)
+        {
+            Allowed = allowed.ToDictionary(kv => kv.Key, kv => (IReadOnlyDictionary<string, string>)kv.Value, StringComparer.OrdinalIgnoreCase),
+        };
 
         static string? Blank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
     }

@@ -238,6 +238,9 @@ if (mode != "tracker" && stores.DefaultProject is { } firstProject)
 // taken out of this process's environment once read, so git and its hooks do
 // not inherit it.
 const string HostSecretHeader = "X-BugDesk-Host-Secret";
+// Behind a host, the browser's address is the host's (X-Forwarded-Host): the
+// automation endpoints' cross-site check compares with it (Automations.CrossSite).
+bool hostSecretOn = Env("BUGDESK_HOST_SECRET") is not null;
 if (Env("BUGDESK_HOST_SECRET") is { } hostSecret)
 {
     Environment.SetEnvironmentVariable("BUGDESK_HOST_SECRET", null);
@@ -257,6 +260,45 @@ if (Env("BUGDESK_HOST_SECRET") is { } hostSecret)
         await next();
     });
 }
+
+// ---- The names BugDesk answers to (HostNames.cs) ---------------------------
+// Against DNS rebinding: a web page whose own name was re-pointed at this
+// machine would otherwise reach every endpoint as if it were BugDesk's own page
+// — allow a script and run it, among the rest. Every request, before routing.
+// Behind a host's secret, the host's proxy alone gets in, and names itself.
+if (!hostSecretOn)
+{
+    app.Use(async (http, next) =>
+    {
+        if (HostNames.Problem(http.Request.Headers.Host.ToString()) is { } wrongHost)
+        {
+            app.Logger.LogWarning("BugDesk: refused a request for the host name {host}; to answer to it, add it to BUGDESK_ALLOWED_HOSTS",
+                http.Request.Host.Value);
+            await Fail(http, 421, wrongHost);
+            return;
+        }
+        await next();
+    });
+}
+
+// ---- Requests from another site --------------------------------------------
+// Any web page the user opens can POST to BugDesk on their machine: a
+// text/plain body needs no permission from the browser. Every request that
+// changes something must come from BugDesk's own page (or from no browser
+// page at all: a script, the skills, a test) — Automations.CrossSite says how
+// that is told. Without this, a page could rewrite a flow or a record title,
+// and so choose what a later automation run inserts into a command or sends.
+app.Use(async (http, next) =>
+{
+    if (!HttpMethods.IsGet(http.Request.Method) && !HttpMethods.IsHead(http.Request.Method) && !HttpMethods.IsOptions(http.Request.Method)
+        && Automations.CrossSite(http.Request, hostSecretOn, needsBody: false) is { } crossSite)
+    {
+        app.Logger.LogWarning("BugDesk: refused a {method} from another site", http.Request.Method);
+        await Fail(http, 403, crossSite);
+        return;
+    }
+    await next();
+});
 
 // ---- A host's signed-in user (STORY-0058, README "Behind a host's sign-in") ----------
 // BugDesk has ONE user per process. A host that puts its own sign-in in front
@@ -292,6 +334,15 @@ var trustedUserHeader = new Lazy<string?>(() =>
     return trustedUserSetting;
 }, LazyThreadSafetyMode.ExecutionAndPublication);
 if (trustedUserSetting is not null) app.Lifetime.ApplicationStarted.Register(() => _ = trustedUserHeader.Value);
+// The ports BugDesk listens on, known once it has bound them: an API automation
+// may not call them (Automations.OwnPorts).
+app.Lifetime.ApplicationStarted.Register(() =>
+{
+    var bound = app.Services.GetRequiredService<Microsoft.AspNetCore.Hosting.Server.IServer>()
+        .Features.Get<Microsoft.AspNetCore.Hosting.Server.Features.IServerAddressesFeature>()?.Addresses ?? Array.Empty<string>();
+    Automations.OwnPorts = bound.Select(a => Uri.TryCreate(a.Replace("://*", "://0.0.0.0").Replace("://+", "://0.0.0.0"), UriKind.Absolute, out var u) ? u.Port : 0)
+        .Where(p => p > 0).Distinct().ToArray();
+});
 
 // ---- Routing: which store a request is for ---------------------------------
 // The UI is served UNDER its store's prefix — /p/bugdesk/, /t/ — and addresses
@@ -397,7 +448,18 @@ app.Use(async (http, next) =>
 
     Req.Maybe = store;
     Req.User = user;
-    await next();
+    // A write an automation's own run makes through the API names its run by
+    // its secret token (BUGDESK_RUN_TOKEN): such a write fires no triggers
+    // (Triggers.cs), so two triggers cannot set each other off for ever.
+    var automationRun = http.Request.Headers[RecordEvents.RunHeader].ToString().Trim();
+    Req.AutomationRun = automationRun.Length is > 0 and <= 64 ? automationRun : null;
+    // The triggers this request's writes set off start once it has ended, so a
+    // record it wrote and then took back (a convert that could not finish)
+    // starts nothing (PendingEvents, Triggers.cs).
+    var pending = new PendingEvents();
+    RecordEvents.Pending.Value = pending;
+    try { await next(); }
+    finally { pending.Flush(); }
 });
 // Explicit, and AFTER the rewrite: left implicit, WebApplication matches routes
 // at the very start of the pipeline — against the path WITH its /p/<name>
@@ -580,46 +642,382 @@ string? ApplyFields(ref string text, string store, string type, Dictionary<strin
 }
 
 // ---- Conversion ------------------------------------------------------------
-// A bug that turns out to be feature work becomes a backlog item, and the other
-// way round. ONE act: the new record is written FIRST — a failure there leaves
-// the original exactly as it was — then the original is closed (a bug) or
-// dropped (an item) with a `duplicates <new>` link, a `converted_to` line its
-// page reads, a history line and a comment naming the new home. The new record
-// carries the title, description, reporter, assignee, labels, subsystem, the
-// comment thread and the history, and a conversion comment listing every value
-// the other store has no field for, so nothing is lost silently.
+// A record that turns out to be something else becomes a NEW record of another
+// type, in either store: a bug that is feature work becomes a story, a Question
+// that was settled becomes a Decision (STORY-0077). ONE act: the new record is
+// written FIRST — a failure there leaves the original exactly as it was — and
+// only then is the original dealt with, in one of three ways:
+//
+//   status  kept, and moved to a status of its own type — its `dropped` one, or
+//           `done` where it has none, unless the caller names another — with a
+//           resolution when that status asks for one;
+//   delete  moved to the trash folder beside the store, as Delete moves it;
+//   keep    left as it is.
+//
+// A kept original gets a `converted_to` line its page reads and a comment
+// naming the new home; the new record always gets `converted_from` and, when
+// asked, a link to the original (`relates-to 12`). The new record carries the
+// title, description, reporter, assignee, labels, subsystem, the fields its
+// type has, the comment thread and the history, and one conversion comment
+// listing every value it has no field for, so nothing is lost silently.
+//
+// POST /api/convert is the record page's Convert. A caller that says nothing
+// about the original — every caller before STORY-0077 — gets what a convert
+// always did: the other store, the original put down with no resolution and
+// linked `duplicates <new>`. A flow's "Convert to another type" step goes
+// through the record's own save instead (`convert` in the patch, ConvertFromPatch
+// below), so the rest of its action lands in the same request.
 app.MapPost("/api/convert", async (HttpRequest req) =>
 {
     var body = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body, json) ?? new();
     string Get(string k) => body.TryGetValue(k, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? "").Trim() : "";
+    IResult Bad(string error, int code = 400) => Results.Json(new { ok = false, error }, json, statusCode: code);
     var actor = CleanActor(Get("actor"));
     if (actor.Length == 0) actor = Req.Store.Users.HumanAuthor;
     var r = Refs.Parse(Get("from"), "bugs");
-    if (!r.Ok) return Results.Json(new { ok = false, error = "from: a record reference is required" }, json, statusCode: 400);
-    var toType = Get("type").ToLowerInvariant();
+    if (!r.Ok) return Bad("from: a record reference is required");
     var store = Req.Store;
-    if (!store.HasBugs || !store.HasBacklog)
-        return Results.Json(new { ok = false, error = "this project has only one store, so there is nothing to convert to" }, json, statusCode: 400);
+    var table = store.Project.RecordTypes();
+    // No store named: the other one, which is all a convert could do before.
+    var toStore = Get("store").ToLowerInvariant();
+    if (toStore.Length == 0)
+    {
+        if (!store.HasBugs || !store.HasBacklog) return Bad("this project has only one store, so there is nothing to convert to");
+        toStore = r.Store == "bugs" ? "backlog" : "bugs";
+    }
+    var legacy = PatchKey(body, "original") is null;
+    var original = legacy ? "status" : Get("original").ToLowerInvariant();
+    if (original is not ("status" or "delete" or "keep")) return Bad("original must be status, delete or keep");
+    var link = Get("link").ToLowerInvariant();
+    if (original == "delete" && link.Length > 0) return Bad("a deleted original cannot be linked to");
+
+    // From here until the original is written, no other conversion runs (HoldConvertGate).
+    using var gate = await HoldConvertGate(true);
+    // The original, and where it goes — worked out, and refused, before anything is written.
+    string srcPath, srcType, srcStatus;
+    if (r.Store == "bugs")
+    {
+        if (LoadOne(store.BugsDir, r.Id) is not { } bug) return Bad($"no bug #{r.Id}", 404);
+        (srcPath, srcType, srcStatus) = (BugPath(store.BugsDir, r.Id), bug.Type, bug.Status);
+    }
+    else
+    {
+        if (LoadBacklog(store.BacklogDir).FirstOrDefault(i => i.Id == r.Id) is not { } item) return Bad($"no backlog item #{r.Id}", 404);
+        (srcPath, srcType, srcStatus) = (Path.Combine(store.BacklogDir, item.FileName), item.Type, item.Status);
+    }
+    // No other save of the original from this read to its write, or what it
+    // added in between (a comment) would be written over (Store.HoldRecord).
+    using var hold = await store.HoldRecord(srcPath);
+    var srcText = await Store.ReadRecordText(srcPath);
+    var entry = table.For(r.Store, srcType);
+    var final = srcStatus;
+    var resolution = "";
+    // A kept original moved to a status that asks for no resolution (one not
+    // finished: a closed bug moved back to open) has not ended any more, so an
+    // old resolution goes, as a reopening move clears it (workflow.js planMove).
+    var clearResolution = false;
+    if (original == "status")
+    {
+        final = Get("status");
+        if (final.Length == 0) final = entry.PutDown;
+        if (entry.Status(final) is not { } st)
+            return Bad($"{(Article(entry.Word) == "an" ? "An" : "A")} {entry.Word} cannot be '{final}' — its statuses are {string.Join(", ", entry.Statuses.Select(s => s.Name))}");
+        clearResolution = !st.Finished || table.AllowedResolutions(r.Store, st).Count == 0;
+        // A resolution only where the status asks for one. A caller that named
+        // none gets what the dialog proposes (workflow.js convertEnding): it
+        // lives on in the new record, so `duplicate` where allowed, else the
+        // status's own default — but an old caller none, as a convert never set one.
+        if (st.Finished && table.AllowedResolutions(r.Store, st) is { Count: > 0 } allowed)
+        {
+            resolution = Get("resolution").ToLowerInvariant();
+            if (resolution.Length == 0 && !legacy)
+                resolution = allowed.Contains("duplicate") ? "duplicate" : st.Resolution.Length > 0 ? st.Resolution : allowed[0];
+            if (resolution.Length > 0 && table.ResolutionProblem(r.Store, srcType, final, resolution) is { } problem) return Bad(problem);
+        }
+    }
+    if (original == "delete" && ConvertDeleteProblem(r) is { } kept) return Bad(kept);
+
+    var (convertError, made) = await WriteConverted(r, toStore, Get("type").ToLowerInvariant(), Get("title"), Get("severity"), link,
+        original == "delete" ? "was deleted" : $"is now {final}", mapStatus: true, body, actor);
+    if (convertError is not null || made is null) return Bad(convertError ?? "the conversion failed");
+
+    // ── the original, only once the new record exists ──
+    if (original == "delete")
+    {
+        if (await WriteOriginal(made, () => TrashConverted(srcPath, Md.SetFrontmatter(srcText, "converted_to", made.Ref))) is { } trashError)
+            return Bad(trashError, 500);
+        return Results.Json(new { ok = true, created = made.Json, deleted = true }, json);
+    }
+    var text = srcText;
+    if (legacy)
+    {
+        var token = $"duplicates {Refs.Format(new RecordRef(made.Store, made.Id), r.Store, made.Type)}";
+        var links = Md.List(Md.GetFrontmatter(srcText, "links"));
+        if (!links.Contains(token)) links.Add(token);
+        text = Md.SetFrontmatter(text, "links", Md.ListValue(links));
+    }
+    if (srcStatus != final)
+    {
+        text = Md.SetFrontmatter(text, "status", final);
+        text = RecordHistory.Append(text, actor, new[] { new FieldChange("status", srcStatus, final) });
+    }
+    if (resolution.Length > 0) text = Md.SetFrontmatterAfter(text, "resolution", resolution, "status");
+    else if (clearResolution && (Md.GetFrontmatter(text, "resolution") ?? "").Trim().Length > 0) text = Md.RemoveFrontmatter(text, "resolution");
+    text = MarkConverted(text, made, actor, srcStatus != final ? $"status: {srcStatus} -> {final}" : null);
+    if (await WriteOriginal(made, () => store.WriteRecord(srcPath, text, held: hold)) is { } writeError) return Bad(writeError, 500);
+
+    return Results.Json(new { ok = true, created = made.Json }, json);
+});
+
+// The original's write, once its conversion's new record exists (STORY-0077).
+// The new record was written — and committed — first, so if the original then
+// cannot be written (a read-only file, a rename or the trash failing), the new
+// record is taken back out: the save is refused and, as for a new record that
+// could not be written, nothing has changed. Null when the write worked.
+async Task<string?> WriteOriginal(Converted made, Func<Task> write)
+{
+    try { await write(); return null; }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        app.Logger.LogWarning(ex, "BugDesk: converted to {path}, but the original could not be written; taking the new record back", made.Path);
+        // The original's write cleans up after itself (RenameRecordFile,
+        // TrashConverted); what it could not clean up is named, so the answer
+        // does not claim nothing changed.
+        var leftover = ex is LeftoverFileException left ? $"; a copy of the original was left at {left.LeftPath}: delete it by hand" : "";
+        try
+        {
+            Req.Store.Watcher.NoteDeletion(made.Path);
+            File.Delete(made.Path);
+            // Never there, as far as the triggers go: its `created` does not
+            // fire, and its number, if given out again, makes a new record.
+            Req.Store.Events?.TakenBack(made.Path);
+            // Somebody its assignee added to Team stays there (TeamGrowth.TakenBack),
+            // so the answer must not claim nothing changed.
+            if (Req.Store.Team?.TakenBack(made.Path) is { } addedToTeam)
+                leftover += $"; {addedToTeam} was added to Team by it and is still there";
+            Req.Store.CommitAfterSave(new[] { made.Path });
+        }
+        catch (Exception undo) when (undo is IOException or UnauthorizedAccessException)
+        {
+            app.Logger.LogWarning(undo, "BugDesk: could not take back {path}", made.Path);
+            return $"the original could not be written ({ex.Message}), and {made.Ref} could not be taken back: delete it by hand{leftover}";
+        }
+        return leftover.Length > 0
+            ? $"the original could not be written ({ex.Message}); {made.Ref} was taken back{leftover}"
+            : $"the original could not be written ({ex.Message}); {made.Ref} was taken back, so nothing changed";
+    }
+}
+
+// Conversions one at a time (STORY-0077). A record converted once is refused a
+// second conversion (`converted_to`, WriteConverted), but two requests reading
+// the original at the same moment would both see it unconverted and both make
+// a new record, the second orphaned. A request that converts holds this from
+// before it reads the original until the original is written; other saves do
+// not wait. One gate for every project: conversions are rare and quick.
+static async Task<IDisposable> HoldConvertGate(bool converts)
+{
+    if (!converts) return new GateHold(null);
+    await GateHold.Convert.WaitAsync();
+    return new GateHold(GateHold.Convert);
+}
+
+// A save that renames a record's file (a retype into a type with a prefix of its
+// own): the NEW file first, then the old one goes, so an interruption leaves the
+// record twice (visible, fixable) rather than gone. When the old one cannot be
+// deleted (read-only, held open), the new one goes again, so the record is left
+// once, as it was, and the error says the save failed. One commit holds both.
+async Task RenameRecordFile(string next, string path, string text, bool commit, RecordHold? held = null)
+{
+    // The caller holds the old file (Store.HoldRecord); passed on in case the
+    // two names are one file after all, which would otherwise wait on itself.
+    await Req.Store.WriteRecord(next, text, commit: false, held: held);
+    try { File.Delete(path); }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        try
+        {
+            Req.Store.Watcher.NoteDeletion(next);
+            File.Delete(next);
+            // The record is as it was, under its old name: so are the triggers
+            // and the roster's memory.
+            Req.Store.Events?.TakenBack(next, path);
+            Req.Store.Team?.TakenBack(next, path);
+        }
+        catch (Exception undo) when (undo is IOException or UnauthorizedAccessException)
+        {
+            app.Logger.LogWarning(undo, "BugDesk: could not remove {next} after {path} could not be deleted", next, path);
+            throw new LeftoverFileException(ex.Message, next, ex);
+        }
+        throw;
+    }
+    // Once the caller lets go of the record, as a save's own commit is.
+    if (commit) Req.Store.CommitAfterSave(new[] { next, path }, held);
+}
+
+// A converted original that is to be deleted, and cannot be: a backlog item with
+// items under it, which Delete would ask about. A conversion asks nothing, so it
+// refuses, and the user keeps the original or moves them first.
+string? ConvertDeleteProblem(RecordRef r)
+{
+    if (r.Store != "backlog") return null;
+    var all = LoadBacklog(Req.Store.BacklogDir);
+    var kids = all.Count(i => i.Parent == r.Id);
+    if (kids == 0) return null;
+    var item = all.First(i => i.Id == r.Id);
+    return $"{Refs.Display(r, item.Type)} has {kids} item{(kids == 1 ? "" : "s")} under it, so a conversion cannot delete it. Keep it, or move them first.";
+}
+
+// The original once the new record exists: where it went, and a comment saying so.
+static string MarkConverted(string text, Converted made, string actor, string? note) =>
+    Md.AppendComment(Md.SetFrontmatter(text, "converted_to", made.Ref), actor,
+        $"Converted to {made.Ref} — {made.Title}. Carry on there; this record stays for its links.", note);
+
+// A converted original the user chose to delete goes where Delete puts a record:
+// the trash folder beside the store. Its `converted_to` line goes with it, so the
+// trashed file still says where it went. When the original cannot be deleted,
+// the trash copy goes again: the new record it names is taken back
+// (WriteOriginal), and its number may go to another record next.
+async Task TrashConverted(string path, string text)
+{
+    var trash = Path.Combine(Req.Store.ConfigDir, "trash");
+    Directory.CreateDirectory(trash);
+    var copy = Path.Combine(trash, $"{DateTime.Now:yyyyMMdd-HHmmss}-{Path.GetFileName(path)}");
+    await File.WriteAllTextAsync(copy, text);
+    try
+    {
+        Req.Store.Watcher.NoteDeletion(path);
+        File.Delete(path);
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        try { File.Delete(copy); }
+        catch (Exception undo) when (undo is IOException or UnauthorizedAccessException)
+        {
+            app.Logger.LogWarning(undo, "BugDesk: could not remove the trash copy {copy}", copy);
+            throw new LeftoverFileException(ex.Message, copy, ex);
+        }
+        throw;
+    }
+    app.Logger.LogInformation("BugDesk: converted and deleted {path} to {trash}", path, trash);
+}
+
+// A flow's "Convert to another type" step (STORY-0077), as a record's save
+// carries it: `convert: {store, type, title, original, status, link, severity}` in the
+// patch. Called once every other check of the save has passed and before the
+// record itself is written, so the order is the one /api/convert keeps: the new
+// record first, and the original — `text`, the record as this save leaves it,
+// its status and resolution already the step's — only once that worked. Null
+// with no error when the patch converts nothing. `Deletes` says the caller is
+// to trash the original instead of writing it. `Text` is the original as the
+// caller is to write it.
+//
+// `original: status` says where the original is kept in `convert.status`, and
+// the save must leave it there: the step's status is already in the patch, or
+// the record stood in it before. The client always names it — a record that is
+// already in the step's status has no `status` in its patch, and that must not
+// read as "nothing said". Only a caller that names NO status (an agent, say)
+// has the original put down here, as /api/convert does: kept and moved, never
+// kept where it stood with nothing said about how it ended.
+//
+// The new record is made from `text`, not from the file: what the same save
+// collected before the step (its message, a comment, a field a question set)
+// is part of what carries over, and with Delete it would otherwise live only
+// in the trash.
+async Task<(string? Error, Converted? Made, bool Deletes, string Text)> ConvertFromPatch(string selfStore, int id, string text,
+    string statusBefore, string type, Dictionary<string, JsonElement> patch, string actor)
+{
+    if (PatchKey(patch, "convert") is not { } spec) return (null, null, false, text);
+    if (spec.ValueKind != JsonValueKind.Object) return ("convert must be an object: {store, type, title, original, link}", null, false, text);
+    string S(string k) => spec.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? "").Trim() : "";
+    var original = S("original").ToLowerInvariant();
+    if (original.Length == 0) original = "status";
+    if (original is not ("status" or "delete" or "keep")) return ("convert: original must be status, delete or keep", null, false, text);
+    var link = S("link").ToLowerInvariant();
+    if (original == "delete" && link.Length > 0) return ("convert: a deleted original cannot be linked to", null, false, text);
+    var self = new RecordRef(selfStore, id);
+    if (original == "delete" && ConvertDeleteProblem(self) is { } kept) return (kept, null, false, text);
+    var status = (Md.GetFrontmatter(text, "status") ?? "").Trim();
+    var named = S("status");
+    if (original == "status" && named.Length > 0)
+    {
+        if (named != status)
+            return ($"convert: the original is to be kept in '{named}', but this save leaves it in '{status}'; send status '{named}' with it",
+                null, false, text);
+    }
+    else if (original == "status" && status == statusBefore)
+    {
+        var table = Req.Store.Project.RecordTypes();
+        var entry = table.For(selfStore, type);
+        var down = entry.PutDown;
+        if (down.Length > 0 && down != status && entry.Status(down) is { } st)
+        {
+            text = Md.SetFrontmatter(text, "status", down);
+            text = RecordHistory.Append(text, actor, new[] { new FieldChange("status", status, down) });
+            if (st.Finished && table.AllowedResolutions(selfStore, st) is { Count: > 0 } allowed)
+            {
+                var how = allowed.Contains("duplicate") ? "duplicate" : st.Resolution.Length > 0 ? st.Resolution : allowed[0];
+                text = Md.SetFrontmatterAfter(text, "resolution", how, "status");
+            }
+            status = down;
+        }
+    }
+    var (error, made) = await WriteConverted(self, S("store").ToLowerInvariant(), S("type").ToLowerInvariant(), S("title"), S("severity"),
+        link, original == "delete" ? "was deleted" : $"is now {status}", mapStatus: false, null, actor, patched: text, asType: type);
+    return (error, made, original == "delete", text);
+}
+
+// Write the new record of a conversion of `r` into `toStore`'s `toType`, or
+// nothing and why not. `fate` finishes the conversion comment's sentence about
+// the original ("is now closed", "was deleted"). With `mapStatus` the new
+// record's status is mapped the way the page's Convert always mapped it
+// (STORY-0071); without, it starts where its type starts, as a flow's step does.
+// `patched`, when given, is the original as the save that converts it leaves
+// it: its title, fields, comments and history are what carry over. Its type and
+// the status it had are still the file's, for the list of values left behind.
+// `asType` is the type that save leaves it with: a save that retypes a question
+// to a decision cannot also convert it into a decision.
+//
+// A record converted once already (`converted_to`) is refused: its page says
+// "carry on there", and a second target would replace the first in that line,
+// leaving the earlier one only in a comment. Convert the new record instead.
+async Task<(string? Error, Converted? Made)> WriteConverted(RecordRef r, string toStore, string toType, string newTitle,
+    string severityGiven, string link, string fate, bool mapStatus, Dictionary<string, JsonElement>? body, string actor,
+    string? patched = null, string? asType = null)
+{
+    // A title is one frontmatter line: a template or an answer with a line
+    // break in it would split the file, so it is joined, as a field value is.
+    newTitle = System.Text.RegularExpressions.Regex.Replace(newTitle, @"[\r\n]+", " ").Trim();
+    var store = Req.Store;
+    var types = store.Project.RecordTypes();
+    if (toStore is not ("bugs" or "backlog")) return ("convert: the store must be bugs or backlog", null);
+    if (toStore == "bugs" ? !store.HasBugs : !store.HasBacklog)
+        return ($"this project has no {(toStore == "bugs" ? "bug store" : "backlog")} to convert into", null);
+    if (!types.Has(toStore, toType))
+        return ($"type must be one of {string.Join(", ", types.Names(toStore))}", null);
+    if (types.CreateProblem(toStore, toType) is { } retiredType) return (retiredType, null);
+    if (link.Length > 0 && !RecordWorkflow.LinkVerbs.Contains(link))
+        return ($"'{link}' is not a link ({string.Join(", ", RecordWorkflow.LinkVerbs)})", null);
 
     // The parts both stores share, read off the original.
     string srcPath, srcText, title, description, assignee, reporter, subsystem, srcRef, srcStatus, srcType;
     List<string> labels;
-    var leftover = new List<string>();     // "severity: high" — values with no field on the other side
+    var leftover = new List<string>();     // "severity: high" — values with no field in the new record
     Dictionary<string, string> extras;
+    // What carries over only within a store: a bug's severity, an item's place in the plan.
+    string severityWas = "", points = "", phase = "", due = "", acceptance = "";
+    var parent = 0;
     if (r.Store == "bugs")
     {
         var bug = LoadOne(store.BugsDir, r.Id);
-        if (bug is null) return Results.Json(new { ok = false, error = $"no bug #{r.Id}" }, json, statusCode: 404);
-        if (!store.Project.RecordTypes().Has("backlog", toType))
-            return Results.Json(new { ok = false, error = $"type must be one of {string.Join(", ", store.Project.RecordTypes().Names("backlog"))}" }, json, statusCode: 400);
-        if (store.Project.RecordTypes().CreateProblem("backlog", toType) is { } retiredType)
-            return Results.Json(new { ok = false, error = retiredType }, json, statusCode: 400);
-        srcPath = BugPath(store.BugsDir, r.Id); srcText = await File.ReadAllTextAsync(srcPath);
+        if (bug is null) return ($"no bug #{r.Id}", null);
+        srcPath = BugPath(store.BugsDir, r.Id); srcText = patched ?? await Store.ReadRecordText(srcPath);
+        var now = patched is null ? bug : Bug.ParseText(srcPath, patched) ?? bug;
         (title, description, assignee, reporter, subsystem, labels, extras, srcStatus, srcType) =
-            (bug.Title, bug.Description, bug.Assignee, bug.Reporter, bug.Subsystem, bug.Labels, bug.Fields, bug.Status, bug.Type);
+            (now.Title, now.Description, now.Assignee, now.Reporter, now.Subsystem, now.Labels, now.Fields, bug.Status, bug.Type);
         // A bug type of the project's own may have a prefix of its own (STORY-0067).
         srcRef = Refs.Display(new RecordRef("bugs", r.Id), bug.Type);
-        leftover.Add($"severity: {bug.Severity}");
+        if (toStore == "bugs") severityWas = now.Severity;
+        else leftover.Add($"severity: {now.Severity}");
         leftover.Add($"type: {bug.Type}");
         leftover.Add($"status: {bug.Status}");
     }
@@ -627,28 +1025,42 @@ app.MapPost("/api/convert", async (HttpRequest req) =>
     {
         var all = LoadBacklog(store.BacklogDir);
         var item = all.FirstOrDefault(i => i.Id == r.Id);
-        if (item is null) return Results.Json(new { ok = false, error = $"no backlog item #{r.Id}" }, json, statusCode: 404);
-        if (!store.Project.RecordTypes().Has("bugs", toType))
-            return Results.Json(new { ok = false, error = $"type must be one of {string.Join(", ", store.Project.RecordTypes().Names("bugs"))}" }, json, statusCode: 400);
-        if (store.Project.RecordTypes().CreateProblem("bugs", toType) is { } retiredType)
-            return Results.Json(new { ok = false, error = retiredType }, json, statusCode: 400);
-        srcPath = Path.Combine(store.BacklogDir, item.FileName); srcText = await File.ReadAllTextAsync(srcPath);
+        if (item is null) return ($"no backlog item #{r.Id}", null);
+        srcPath = Path.Combine(store.BacklogDir, item.FileName); srcText = patched ?? await Store.ReadRecordText(srcPath);
+        var was = item;
+        if (patched is not null && BacklogItem.ParseText(srcPath, patched) is { } now) item = now;
         (title, description, assignee, reporter, subsystem, labels, extras, srcStatus, srcType) =
-            (item.Title, item.Description, item.Assignee, item.Reporter, item.Subsystem, item.Labels, item.Fields, item.Status, item.Type);
-        srcRef = Refs.Display(r, item.Type);
-        foreach (var (k, v) in new[] { ("type", item.Type), ("status", item.Status), ("points", item.Points),
-                                       ("phase", item.Phase), ("due", item.Due),
-                                       // A bare number would read as a BUG in the bug store.
-                                       ("parent", all.FirstOrDefault(i => i.Id == item.Parent) is { } par
-                                           ? Refs.Display(new RecordRef("backlog", par.Id), par.Type) : "") })
-            if (v.Length > 0) leftover.Add($"{k}: {v}");
-        if (!string.IsNullOrWhiteSpace(item.Acceptance) && !item.Acceptance.Contains("_(not refined yet)_"))
-            description = description.TrimEnd() + "\n\n### Acceptance criteria (from " + srcRef + ")\n\n" + item.Acceptance.Trim();
+            (item.Title, item.Description, item.Assignee, item.Reporter, item.Subsystem, item.Labels, item.Fields, was.Status, was.Type);
+        srcRef = Refs.Display(r, was.Type);
+        if (toStore == "backlog")
+        {
+            // Another backlog item stays where the original stood in the plan.
+            (points, phase, due, parent, acceptance) = (item.Points, item.Phase, item.Due, item.Parent, item.Acceptance);
+            leftover.Add($"type: {was.Type}");
+            leftover.Add($"status: {was.Status}");
+        }
+        else
+        {
+            foreach (var (k, v) in new[] { ("type", was.Type), ("status", was.Status), ("points", item.Points),
+                                           ("phase", item.Phase), ("due", item.Due),
+                                           // A bare number would read as a BUG in the bug store.
+                                           ("parent", all.FirstOrDefault(i => i.Id == item.Parent) is { } par
+                                               ? Refs.Display(new RecordRef("backlog", par.Id), par.Type) : "") })
+                if (v.Length > 0) leftover.Add($"{k}: {v}");
+            if (!string.IsNullOrWhiteSpace(item.Acceptance) && !item.Acceptance.Contains("_(not refined yet)_"))
+                description = description.TrimEnd() + "\n\n### Acceptance criteria (from " + srcRef + ")\n\n" + item.Acceptance.Trim();
+        }
     }
+    if (toStore == r.Store && toType == (asType ?? srcType))
+        return (asType is not null && asType != srcType
+            ? $"this save makes {srcRef} {Article(types.For(toStore, toType).Word)} {types.For(toStore, toType).Word} already, so it cannot also convert it into one"
+            : $"{srcRef} is already {Article(types.For(toStore, toType).Word)} {types.For(toStore, toType).Word}", null);
+    if ((Md.GetFrontmatter(srcText, "converted_to") ?? "").Trim().Trim('"') is { Length: > 0 } went)
+        return ($"{srcRef} was converted to {went} already; convert {went} instead", null);
+    if (newTitle.Length > 0) title = newTitle;
 
     // Custom fields cross over when the target type has a field of that name;
     // the rest are listed with the other leftovers.
-    var toStore = r.Store == "bugs" ? "backlog" : "bugs";
     var targetSpec = store.Project.Schema().For(toStore, toType);
     var carried = new Dictionary<string, string>();
     foreach (var (k, v) in extras)
@@ -667,13 +1079,18 @@ app.MapPost("/api/convert", async (HttpRequest req) =>
     // something to map — a custom type involved and a status the new type
     // lacks — exactly as a retype reads it: a status the new type has is kept,
     // and between built-ins the start stays the start whatever a client sends.
-    var fromEntry = store.Project.RecordTypes().For(r.Store, srcType);
-    var toEntry = store.Project.RecordTypes().For(toStore, toType);
-    var maps = fromEntry.Custom || toEntry.Custom;
-    var (convertMapError, convertChosen) = maps && !toEntry.Allows(srcStatus) ? StatusMapChoice(body, srcStatus, toEntry) : (null, null);
-    if (convertMapError is not null) return Results.Json(new { ok = false, error = convertMapError }, json, statusCode: 400);
+    // A flow's step (no `mapStatus`) always starts the new record at its start:
+    // the step makes something new of the record, it does not carry it on.
+    var fromEntry = types.For(r.Store, srcType);
+    var toEntry = types.For(toStore, toType);
+    var maps = mapStatus && (fromEntry.Custom || toEntry.Custom);
+    var (convertMapError, convertChosen) = maps && body is not null && !toEntry.Allows(srcStatus)
+        ? StatusMapChoice(body, srcStatus, toEntry) : (null, null);
+    if (convertMapError is not null) return (convertMapError, null);
     var startAt = convertChosen
         ?? (maps ? RecordTypes.MapStatus(fromEntry, toEntry, srcStatus).Status : toEntry.Start);
+    // The link to the original, in the new record's own terms (bare in the same store).
+    var newLinks = link.Length > 0 ? new List<string> { $"{link} {Refs.Format(r, toStore, srcType)}" } : new List<string>();
 
     // The thread and the audit trail move with it, as written.
     var content = Md.CarveSection(Md.ContentBlock(Md.Split(srcText, out _, out var srcBody) ? srcBody : ""), RecordHistory.Heading, out var history);
@@ -693,8 +1110,9 @@ app.MapPost("/api/convert", async (HttpRequest req) =>
             // where a type of the project's own maps the original's status.
             Id = newId, Type = toType, Title = title, Status = startAt, Assignee = assignee,
             Reporter = reporter.Length > 0 ? reporter : store.Users.HumanAuthor, Subsystem = subsystem,
-            Labels = labels, Links = new(), Created = Md.Today(), Updated = Md.Now(),
+            Labels = labels, Links = newLinks, Created = Md.Today(), Updated = Md.Now(),
             Description = description, Fields = carried,
+            Parent = parent, Points = points, Phase = phase, Due = due, Acceptance = acceptance,
         };
         newPath = Path.Combine(store.BacklogDir, item.FileName);
         newRef = Refs.Display(new RecordRef("backlog", newId), toType);
@@ -703,8 +1121,9 @@ app.MapPost("/api/convert", async (HttpRequest req) =>
     else
     {
         newId = RecordIds.NextFor("bugs", store.BugsDir, Path.Combine(store.ConfigDir, "trash"), LoadAll(store.BugsDir).Select(b => b.Id));
-        var severity = Get("severity");
-        if (severity is not ("crash" or "high" or "medium" or "low")) severity = "medium";
+        // The severity asked for; another bug keeps its own; else medium.
+        static bool Known(string s) => s is "crash" or "high" or "medium" or "low";
+        var severity = Known(severityGiven) ? severityGiven : Known(severityWas) ? severityWas : "medium";
         var sb = new StringBuilder();
         sb.Append("---\n");
         sb.Append($"id: {newId}\n");
@@ -716,7 +1135,7 @@ app.MapPost("/api/convert", async (HttpRequest req) =>
         sb.Append(Md.Line("assignee", assignee)).Append('\n');
         sb.Append($"reporter: {(reporter.Length > 0 ? reporter : store.Users.HumanAuthor)}\n");
         sb.Append($"labels: {Md.ListValue(labels)}\n");
-        sb.Append("links: []\n");
+        sb.Append($"links: {Md.ListValue(newLinks)}\n");
         foreach (var (k, v) in carried) sb.Append(Md.Line(k, v)).Append('\n');
         sb.Append($"created: {Md.Today()}\n");
         sb.Append($"updated: {Md.Now()}\n");
@@ -730,32 +1149,19 @@ app.MapPost("/api/convert", async (HttpRequest req) =>
     newText = Md.SetFrontmatter(newText, "converted_from", srcRef);
     if (history.Trim().Length > 0) newText = newText.TrimEnd() + "\n\n" + RecordHistory.Heading + "\n\n" + history.Trim() + "\n";
     if (thread.Length > 0) newText = newText.TrimEnd() + "\n\n## Comments\n\n" + thread + "\n";
-    // The original is put down — not finished: its type's `dropped` status, or
-    // `done` where it has none (a bug is closed). Worked out before the note,
-    // which says where it went.
-    var final = store.Project.RecordTypes().For(r.Store, srcType).PutDown;
-    var note = $"Converted from {srcRef}, which is now {final}. Its comments and history are carried over above."
+    var note = $"Converted from {srcRef}, which {fate}. Its comments and history are carried over above."
         + (leftover.Count > 0 ? "\n\nValues with no field here:\n\n" + string.Join("\n", leftover.Select(l => $"- {l}")) : "");
     newText = Md.AppendComment(newText, actor, note);
-    await store.WriteRecord(newPath, newText);
-
-    // ── the original, only once the new record exists ──
-    var token = $"duplicates {(toStore == "backlog" ? Refs.Format(new RecordRef("backlog", newId), r.Store, toType) : Refs.Format(new RecordRef("bugs", newId), r.Store, toType))}";
-    var links = Md.List(Md.GetFrontmatter(srcText, "links"));
-    if (!links.Contains(token)) links.Add(token);
-    var text = Md.SetFrontmatter(srcText, "links", Md.ListValue(links));
-    text = Md.SetFrontmatter(text, "converted_to", newRef);
-    if (srcStatus != final)
+    // The new record is the first thing written. If it cannot be, the answer
+    // says so and the original is never touched: nothing has changed.
+    try { await store.WriteRecord(newPath, newText); }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
     {
-        text = Md.SetFrontmatter(text, "status", final);
-        text = RecordHistory.Append(text, actor, new[] { new FieldChange("status", srcStatus, final) });
+        app.Logger.LogWarning(ex, "BugDesk: could not write the converted record {path}", newPath);
+        return ($"the new record could not be written ({ex.Message}); nothing was changed", null);
     }
-    text = Md.AppendComment(text, actor, $"Converted to {newRef} — {title}. Carry on there; this record stays for its links.",
-        srcStatus != final ? $"status: {srcStatus} -> {final}" : null);
-    await store.WriteRecord(srcPath, text);
-
-    return Results.Json(new { ok = true, created = new { store = toStore, id = newId, @ref = newRef, type = toType, title } }, json);
-});
+    return (null, new Converted(toStore, newId, newRef, toType, title, newPath));
+}
 
 // ---- Links and resolutions a flow writes (STORY-0050) ----------------------
 // A move or an action is ONE save. When its flow has an "Add a link" step, the
@@ -813,7 +1219,7 @@ async Task WriteLinkNotes(IEnumerable<(string Path, string Display, string Note)
 {
     foreach (var (path, display, note) in notes)
     {
-        try { await Req.Store.WriteRecord(path, Md.AppendComment(await File.ReadAllTextAsync(path), actor, note)); }
+        try { await Req.Store.UpdateRecord(path, t => Md.AppendComment(t, actor, note)); }
         catch (Exception ex) { app.Logger.LogWarning(ex, "could not leave the link's comment on {Ref}", display); }
     }
 }
@@ -934,7 +1340,12 @@ app.MapPost("/api/bugs/{id:int}", async (int id, HttpRequest req) =>
     var path = BugPath(Req.Store.BugsDir, id);
     if (!File.Exists(path)) return Results.Json(new { ok = false, error = "not found" }, json, statusCode: 404);
     var patch = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body, json) ?? new();
-    var text = await File.ReadAllTextAsync(path);
+    // A save that converts reads and writes the bug with conversions held off (HoldConvertGate).
+    using var gate = await HoldConvertGate(PatchKey(patch, "convert") is not null);
+    // No other save of this record from the read to the write: a comment or a
+    // move saved at the same moment would otherwise be written over (Store.HoldRecord).
+    using var hold = await Req.Store.HoldRecord(path);
+    var text = await Store.ReadRecordText(path);
     var loaded = text;      // as on disk: SetResolution tells a re-sent word from a moved one
     if (StaleAgainst(text, patch) is { } stale)
         return Results.Json(new { ok = false, conflict = true, error = stale }, json, statusCode: 409);
@@ -1097,21 +1508,45 @@ app.MapPost("/api/bugs/{id:int}", async (int id, HttpRequest req) =>
         text = Md.AppendComment(text, actor, cv.GetString()!, commentNote);
     else if (statusNote is not null && patch.TryGetValue("tagRecentComment", out var tv) && tv.ValueKind == JsonValueKind.True)
         text = Md.TagRecentComment(text, actor, statusNote, DateTime.UtcNow).Text;
-    if (bugRenameTo is not null)
+    // A flow's "Convert to another type" step (STORY-0077): every check above
+    // has passed, the new record is written now, and the bug only after it — or
+    // not at all, when the step deletes it: it goes to the trash as it stands.
+    var (convError, converted, convDeletes, convText) = await ConvertFromPatch("bugs", id, text,
+        (Md.GetFrontmatter(loaded, "status") ?? "").Trim(), bugType, patch, actor);
+    if (convError is not null) return Results.Json(new { ok = false, error = convError }, json, statusCode: 400);
+    text = convText;
+    if (converted is not null && convDeletes)
     {
-        // The NEW file first, then the old one goes: an interruption between
-        // the two leaves the record twice (visible, fixable) rather than gone.
-        // One commit holds both.
-        await Req.Store.WriteRecord(bugRenameTo, text, commit: false);
-        File.Delete(path);
-        if (!IsAutosave(patch)) Req.Store.CommitAfterSave(new[] { bugRenameTo, path });
+        // The rest of the action still happens: an "Add a link" step's comment
+        // on the other record is written, as after any save. The answer has no
+        // bug: it is in the trash now, and the page goes to the new record.
+        var trashed = Md.SetFrontmatter(text, "converted_to", converted.Ref);
+        if (await WriteOriginal(converted, () => TrashConverted(path, trashed)) is { } trashError)
+            return Results.Json(new { ok = false, error = trashError }, json, statusCode: 500);
+        hold.Dispose();     // before writing other records (Store.HoldRecord)
+        await WriteLinkNotes(linkNotes, actor);
+        return Results.Json(new { ok = true, deleted = true, converted = converted.Json }, json);
     }
-    else
+    if (converted is not null) text = MarkConverted(text, converted, actor, null);
+    async Task WriteBug()
     {
-        await Req.Store.WriteRecord(path, text, commit: !IsAutosave(patch));
+        if (bugRenameTo is not null)
+        {
+            // The new file, then the old one goes; a failure leaves it as it was.
+            await RenameRecordFile(bugRenameTo, path, text, commit: !IsAutosave(patch), hold);
+        }
+        else
+        {
+            await Req.Store.WriteRecord(path, text, commit: !IsAutosave(patch), held: hold);
+        }
     }
+    // After a conversion, a bug that cannot be written takes the new record back.
+    if (converted is null) await WriteBug();
+    else if (await WriteOriginal(converted, WriteBug) is { } writeError)
+        return Results.Json(new { ok = false, error = writeError }, json, statusCode: 500);
+    hold.Dispose();     // before writing other records (Store.HoldRecord)
     await WriteLinkNotes(linkNotes, actor);
-    return Results.Json(new { ok = true, bug = LoadOne(Req.Store.BugsDir, id) }, json);
+    return Results.Json(new { ok = true, bug = LoadOne(Req.Store.BugsDir, id), converted = converted?.Json }, json);
 });
 
 // Marking a duplicate is ONE act, not four requests a client can get half-way
@@ -1178,7 +1613,9 @@ app.MapPost("/api/bugs/{id:int}/duplicate-of", async (int id, HttpRequest req) =
     var selfRead = LoadOne(Req.Store.BugsDir, id)?.Type ?? "";
     var selfDisplay = Refs.Display(new RecordRef("bugs", id), selfRead);
 
-    var text = await File.ReadAllTextAsync(path);
+    // No other save of this bug from the read to the write (Store.HoldRecord).
+    using var hold = await Req.Store.HoldRecord(path);
+    var text = await Store.ReadRecordText(path);
     // Merge rather than replace: the patch endpoint's array semantics are
     // full-replace, so the merge has to happen here or an existing link is lost.
     var links = Md.List(Md.GetFrontmatter(text, "links"));
@@ -1204,7 +1641,8 @@ app.MapPost("/api/bugs/{id:int}/duplicate-of", async (int id, HttpRequest req) =
     // bumps `updated`, and History must already be above the thread.
     text = Md.AppendComment(text, actor,
         note.Length > 0 ? note : $"Closed as a duplicate of {targetDisplay} — {targetTitle}.");
-    await Req.Store.WriteRecord(path, text);
+    await Req.Store.WriteRecord(path, text, held: hold);
+    hold.Dispose();     // before writing the master (Store.HoldRecord)
 
     // A courtesy comment on the master, never a reverse link — only the authored
     // direction of a relationship is ever stored. The duplicate is written FIRST
@@ -1214,7 +1652,7 @@ app.MapPost("/api/bugs/{id:int}/duplicate-of", async (int id, HttpRequest req) =
     var targetNoted = false;
     try
     {
-        await Req.Store.WriteRecord(targetPath, Md.AppendComment(await File.ReadAllTextAsync(targetPath), actor,
+        await Req.Store.UpdateRecord(targetPath, t => Md.AppendComment(t, actor,
             $"{selfDisplay} was closed as a duplicate of this."));
         targetNoted = true;
     }
@@ -1241,8 +1679,9 @@ app.MapPost("/api/bugs/{id:int}/comments", async (int id, HttpRequest req) =>
     var comment = body.TryGetValue("body", out var b) ? b.GetString() : "";
     if (string.IsNullOrWhiteSpace(comment)) return Results.Json(new { ok = false, error = "empty comment" }, json, statusCode: 400);
 
-    var text = Md.AppendComment(await File.ReadAllTextAsync(path), author ?? Req.Store.Users.HumanAuthor, comment!);
-    await Req.Store.WriteRecord(path, text);
+    // Read and written with no other save of the bug in between: two comments
+    // at the same moment both stay (Store.UpdateRecord).
+    await Req.Store.UpdateRecord(path, t => Md.AppendComment(t, author ?? Req.Store.Users.HumanAuthor, comment!));
     return Results.Json(new { ok = true, bug = LoadOne(Req.Store.BugsDir, id) }, json);
 });
 
@@ -1254,9 +1693,11 @@ app.MapPost("/api/bugs/{id:int}/comments/{index:int}", async (int id, int index,
 {
     var path = BugPath(Req.Store.BugsDir, id);
     if (!File.Exists(path)) return Results.Json(new { ok = false, error = "not found" }, json, statusCode: 404);
+    // No other save of the record from the read to the write (Store.HoldRecord).
+    using var hold = await Req.Store.HoldRecord(path);
     var (text, error) = await EditCommentIn(path, index, req);
     if (text is null) return Results.Json(new { ok = false, error }, json, statusCode: 409);
-    await Req.Store.WriteRecord(path, text);
+    await Req.Store.WriteRecord(path, text, held: hold);
     return Results.Json(new { ok = true, bug = LoadOne(Req.Store.BugsDir, id) }, json);
 });
 
@@ -1265,15 +1706,21 @@ app.MapPost("/api/bugs/{id:int}/comments/{index:int}", async (int id, int index,
 // undone even where the store is not in git. Links other records hold to it are
 // left as they are and show as "(no such bug)" — rewriting somebody else's record
 // is not part of deleting this one.
-app.MapDelete("/api/bugs/{id:int}", (int id) =>
+app.MapDelete("/api/bugs/{id:int}", async (int id) =>
 {
     var path = BugPath(Req.Store.BugsDir, id);
     if (!File.Exists(path)) return Results.Json(new { ok = false, error = "not found" }, json, statusCode: 404);
     var trash = Path.Combine(Req.Store.ConfigDir, "trash");
     Directory.CreateDirectory(trash);
-    Req.Store.Watcher.NoteDeletion(path);
-    var to = Path.Combine(trash, $"{DateTime.Now:yyyyMMdd-HHmmss}-{Path.GetFileName(path)}");
-    File.Move(path, to, overwrite: true);
+    // Not in the middle of a save of it (Store.HoldRecord): that save would
+    // write the file again after the move, and the record would be back.
+    using (await Req.Store.HoldRecord(path))
+    {
+        if (!File.Exists(path)) return Results.Json(new { ok = false, error = "not found" }, json, statusCode: 404);
+        Req.Store.Watcher.NoteDeletion(path);
+        var to = Path.Combine(trash, $"{DateTime.Now:yyyyMMdd-HHmmss}-{Path.GetFileName(path)}");
+        File.Move(path, to, overwrite: true);
+    }
     app.Logger.LogInformation("BugDesk: deleted bug #{id} to {trash}", id, trash);
     return Results.Json(new { ok = true, deleted = id, trash }, json);
 });
@@ -1514,7 +1961,14 @@ app.MapPost("/api/backlog/{id:int}", async (int id, HttpRequest req) =>
         ? CleanActor(av.GetString()) : "";
     if (actor.Length == 0) actor = Req.Store.Users.HumanAuthor;
 
-    var text = await File.ReadAllTextAsync(path);
+    // A save that converts reads and writes the item with conversions held off
+    // (HoldConvertGate): another conversion that got there first has left its
+    // `converted_to` in the file read below, and this one is refused.
+    using var gate = await HoldConvertGate(PatchKey(patch, "convert") is not null);
+    // No other save of this record from the read to the write: a comment or a
+    // move saved at the same moment would otherwise be written over (Store.HoldRecord).
+    using var hold = await Req.Store.HoldRecord(path);
+    var text = await Store.ReadRecordText(path);
     var loaded = text;      // as on disk: SetResolution tells a re-sent word from a moved one
     if (StaleAgainst(text, patch) is { } stale)
         return Results.Json(new { ok = false, conflict = true, error = stale }, json, statusCode: 409);
@@ -1692,6 +2146,25 @@ app.MapPost("/api/backlog/{id:int}", async (int id, HttpRequest req) =>
     text = RecordHistory.Append(text, actor, changes);
     text = Md.SetFrontmatter(text, "updated", Md.Now());
 
+    // A flow's "Convert to another type" step (STORY-0077), as on a bug: the
+    // new record first, then this item — or the trash, when the step deletes it.
+    var (convError, converted, convDeletes, convText) = await ConvertFromPatch("backlog", id, text, statusBefore,
+        retype ?? item.Type, patch, actor);
+    if (convError is not null) return Results.Json(new { ok = false, error = convError }, json, statusCode: 400);
+    text = convText;
+    if (converted is not null && convDeletes)
+    {
+        // As on a bug: the link's comment on the other record is still written,
+        // and the answer has no item — it is in the trash now.
+        var trashed = Md.SetFrontmatter(text, "converted_to", converted.Ref);
+        if (await WriteOriginal(converted, () => TrashConverted(path, trashed)) is { } trashError)
+            return Results.Json(new { ok = false, error = trashError }, json, statusCode: 500);
+        hold.Dispose();     // before writing other records (Store.HoldRecord)
+        await WriteLinkNotes(linkNotes, actor);
+        return Results.Json(new { ok = true, deleted = true, converted = converted.Json }, json);
+    }
+    if (converted is not null) text = MarkConverted(text, converted, actor, null);
+
     // Whether the FILE must move is the file's own prefix's question, not the
     // record's: the `type:` line wins over the prefix (BacklogItem.Parse), so a
     // hand-edited STORY- file saying `type: task` reads as a task, and setting
@@ -1703,27 +2176,32 @@ app.MapPost("/api/backlog/{id:int}", async (int id, HttpRequest req) =>
     // else leaving its case alone loses nothing.
     var renameTo = retype is null ? null
         : Path.Combine(Req.Store.BacklogDir, Numbering.Current.FileName("backlog", retype, id));
-    if (renameTo is not null
-        && (retype != item.Type || (BacklogItem.PrefixType(item.FileName) is { } fileType && fileType != retype))
-        && !string.Equals(Path.GetFileName(renameTo), Path.GetFileName(path), StringComparison.OrdinalIgnoreCase))
+    async Task WriteItem()
     {
-        // Write the NEW file first, then drop the old one: an interruption
-        // between the two leaves the record duplicated (visible, fixable by
-        // hand) rather than deleted (gone).
-        var next = renameTo;
-        await Req.Store.WriteRecord(next, text, commit: false);
-        File.Delete(path);
-        // The rename is one commit: the new file and the old one's removal.
-        if (!IsAutosave(patch)) Req.Store.CommitAfterSave(new[] { next, path });
+        if (renameTo is not null
+            && (retype != item.Type || (BacklogItem.PrefixType(item.FileName) is { } fileType && fileType != retype))
+            && !string.Equals(Path.GetFileName(renameTo), Path.GetFileName(path), StringComparison.OrdinalIgnoreCase))
+        {
+            // Write the NEW file first, then drop the old one: an interruption
+            // between the two leaves the record duplicated (visible, fixable by
+            // hand) rather than deleted (gone); a failed delete takes the new
+            // file back. The rename is one commit.
+            await RenameRecordFile(renameTo, path, text, commit: !IsAutosave(patch), hold);
+        }
+        else
+        {
+            await Req.Store.WriteRecord(path, text, commit: !IsAutosave(patch), held: hold);
+        }
     }
-    else
-    {
-        await Req.Store.WriteRecord(path, text, commit: !IsAutosave(patch));
-    }
+    // After a conversion, an item that cannot be written takes the new record back.
+    if (converted is null) await WriteItem();
+    else if (await WriteOriginal(converted, WriteItem) is { } writeError)
+        return Results.Json(new { ok = false, error = writeError }, json, statusCode: 500);
+    hold.Dispose();     // before writing other records (Store.HoldRecord)
     await WriteLinkNotes(linkNotes, actor);
 
     var reloaded = LoadBacklog(Req.Store.BacklogDir);
-    return Results.Json(new { ok = true, item = FullItem(reloaded, reloaded.First(i => i.Id == id)) }, json);
+    return Results.Json(new { ok = true, item = FullItem(reloaded, reloaded.First(i => i.Id == id)), converted = converted?.Json }, json);
 });
 
 // Acceptance criteria as a real checklist. One line at a time, addressed by
@@ -1749,18 +2227,22 @@ app.MapPost("/api/backlog/{id:int}/criteria", async (int id, HttpRequest req) =>
     if (op is "add" or "edit" && value.Trim().Length == 0)
         return Results.Json(new { ok = false, error = "a criterion needs some text" }, json, statusCode: 400);
 
-    var text = await File.ReadAllTextAsync(path);
-    // The section is created on demand: an item that has never been refined has
-    // no "## Acceptance criteria" heading, and adding the first criterion is
-    // exactly how it acquires one.
-    if (op == "add" && !text.Contains("## Acceptance criteria", StringComparison.OrdinalIgnoreCase))
-        text = Md.SetSection(text, "## Acceptance criteria", "");
+    // No other save of the item from the read to the write (Store.HoldRecord).
+    using (var hold = await Req.Store.HoldRecord(path))
+    {
+        var text = await Store.ReadRecordText(path);
+        // The section is created on demand: an item that has never been refined has
+        // no "## Acceptance criteria" heading, and adding the first criterion is
+        // exactly how it acquires one.
+        if (op == "add" && !text.Contains("## Acceptance criteria", StringComparison.OrdinalIgnoreCase))
+            text = Md.SetSection(text, "## Acceptance criteria", "");
 
-    var next = Md.EditChecklist(text, "## Acceptance criteria", op, index, value);
-    if (next is null)
-        return Results.Json(new { ok = false, error = $"no criterion at position {index}" }, json, statusCode: 400);
+        var next = Md.EditChecklist(text, "## Acceptance criteria", op, index, value);
+        if (next is null)
+            return Results.Json(new { ok = false, error = $"no criterion at position {index}" }, json, statusCode: 400);
 
-    await Req.Store.WriteRecord(path, Md.SetFrontmatter(next, "updated", Md.Now()));
+        await Req.Store.WriteRecord(path, Md.SetFrontmatter(next, "updated", Md.Now()), held: hold);
+    }
 
     var reloaded = LoadBacklog(Req.Store.BacklogDir);
     return Results.Json(new { ok = true, item = FullItem(reloaded, reloaded.First(i => i.Id == id)) }, json);
@@ -1822,9 +2304,8 @@ app.MapDelete("/api/backlog/{id:int}", async (int id, HttpRequest req) =>
         foreach (var child in all.Where(i => i.Parent == id))
         {
             var path = Path.Combine(Req.Store.BacklogDir, child.FileName);
-            var text = Md.SetFrontmatter(await File.ReadAllTextAsync(path), "parent",
-                item.Parent > 0 ? item.Parent.ToString() : "");
-            await Req.Store.WriteRecord(path, Md.SetFrontmatter(text, "updated", Md.Now()));
+            await Req.Store.UpdateRecord(path, t => Md.SetFrontmatter(
+                Md.SetFrontmatter(t, "parent", item.Parent > 0 ? item.Parent.ToString() : ""), "updated", Md.Now()));
             promoted.Add(child.Id);
         }
     }
@@ -1833,8 +2314,14 @@ app.MapDelete("/api/backlog/{id:int}", async (int id, HttpRequest req) =>
     {
         var from = Path.Combine(Req.Store.BacklogDir, doom.FileName);
         if (!File.Exists(from)) continue;
-        Req.Store.Watcher.NoteDeletion(from);
-        File.Move(from, Path.Combine(trash, $"{stamp}-{doom.FileName}"), overwrite: true);
+        // Not in the middle of a save of it (Store.HoldRecord), one record at
+        // a time: holding one while waiting for the next could wait for ever.
+        using (await Req.Store.HoldRecord(from))
+        {
+            if (!File.Exists(from)) continue;
+            Req.Store.Watcher.NoteDeletion(from);
+            File.Move(from, Path.Combine(trash, $"{stamp}-{doom.FileName}"), overwrite: true);
+        }
     }
 
     app.Logger.LogInformation("BugDesk: deleted {n} record(s) to {trash}", doomed.Count, trash);
@@ -1859,7 +2346,9 @@ app.MapPost("/api/backlog/{id:int}/comments", async (int id, HttpRequest req) =>
     var comment = body.TryGetValue("body", out var b) ? b.GetString() : "";
     if (string.IsNullOrWhiteSpace(comment)) return Results.Json(new { ok = false, error = "empty comment" }, json, statusCode: 400);
 
-    await Req.Store.WriteRecord(path, Md.AppendComment(await File.ReadAllTextAsync(path), author ?? Req.Store.Users.HumanAuthor, comment!));
+    // Read and written with no other save of the item in between: two comments
+    // at the same moment both stay (Store.UpdateRecord).
+    await Req.Store.UpdateRecord(path, t => Md.AppendComment(t, author ?? Req.Store.Users.HumanAuthor, comment!));
 
     var reloaded = LoadBacklog(Req.Store.BacklogDir);
     return Results.Json(new { ok = true, item = FullItem(reloaded, reloaded.First(i => i.Id == id)) }, json);
@@ -1871,9 +2360,11 @@ app.MapPost("/api/backlog/{id:int}/comments/{index:int}", async (int id, int ind
     var item = LoadBacklog(Req.Store.BacklogDir).FirstOrDefault(i => i.Id == id);
     if (item is null) return Results.Json(new { ok = false, error = "not found" }, json, statusCode: 404);
     var path = Path.Combine(Req.Store.BacklogDir, item.FileName);
+    // No other save of the record from the read to the write (Store.HoldRecord).
+    using var hold = await Req.Store.HoldRecord(path);
     var (text, error) = await EditCommentIn(path, index, req);
     if (text is null) return Results.Json(new { ok = false, error }, json, statusCode: 409);
-    await Req.Store.WriteRecord(path, text);
+    await Req.Store.WriteRecord(path, text, held: hold);
     var reloaded = LoadBacklog(Req.Store.BacklogDir);
     return Results.Json(new { ok = true, item = FullItem(reloaded, reloaded.First(i => i.Id == id)) }, json);
 });
@@ -1935,7 +2426,9 @@ app.MapPost("/api/backlog/{id:int}/duplicate-of", async (int id, HttpRequest req
     // self.Type, because this string names `self` in the MASTER's comment.
     var selfDisplay = Refs.Display(new RecordRef("backlog", id), self.Type);
 
-    var text = await File.ReadAllTextAsync(path);
+    // No other save of this item from the read to the write (Store.HoldRecord).
+    using var hold = await Req.Store.HoldRecord(path);
+    var text = await Store.ReadRecordText(path);
     // Merge rather than replace: the patch endpoint's array semantics are
     // full-replace, so the merge has to happen here or an existing link is lost.
     var links = Md.List(Md.GetFrontmatter(text, "links"));
@@ -1958,7 +2451,8 @@ app.MapPost("/api/backlog/{id:int}/duplicate-of", async (int id, HttpRequest req
     // bumps `updated`, and History must already be above the thread.
     text = Md.AppendComment(text, actor,
         note.Length > 0 ? note : $"Dropped as a duplicate of {targetDisplay} — {targetTitle}.");
-    await Req.Store.WriteRecord(path, text);
+    await Req.Store.WriteRecord(path, text, held: hold);
+    hold.Dispose();     // before writing the master (Store.HoldRecord)
 
     // A courtesy comment on the master, never a reverse link. The duplicate is
     // written FIRST on purpose: an interruption between the two leaves a correctly
@@ -1967,7 +2461,7 @@ app.MapPost("/api/backlog/{id:int}/duplicate-of", async (int id, HttpRequest req
     var targetNoted = false;
     try
     {
-        await Req.Store.WriteRecord(targetPath, Md.AppendComment(await File.ReadAllTextAsync(targetPath), actor,
+        await Req.Store.UpdateRecord(targetPath, t => Md.AppendComment(t, actor,
             $"{selfDisplay} was dropped as a duplicate of this."));
         targetNoted = true;
     }
@@ -2140,6 +2634,9 @@ object ConfigPayload(Store s, string? slug = null) => new
     saving = GitSettings.Parse(s.Project.Document()["git"]).ForUser(s.Users.Settings()),
     // Alert rules (STORY-0005): evaluated in the page, on every store change.
     alerts = s.Project.Document()["alerts"]?.DeepClone() ?? new JsonArray(),
+    // Automations (STORY-0078): the flow editor offers them to its "Run an
+    // automation" step. Whether this machine may run each is /api/automations'.
+    automations = s.Project.Document()["automations"]?.DeepClone() ?? new JsonArray(),
     // The store this page is on, and which of its two halves exist.
     store = new { kind = s.Kind, name = s.Name, hasBugs = s.HasBugs, hasBacklog = s.HasBacklog, @base = s.UrlBase },
     projects = ProjectList(),
@@ -2204,7 +2701,9 @@ app.MapPost("/api/config/user", async (HttpRequest req) =>
         projectsFile.SetUser(name, typed.Length > 0 ? typed : null);
     var slug = s.Users.SelectOrCreate(name, agent);
     s.Users.MigrateLegacyFilters(legacyFiltersPath);
-    s.Project.Upsert(name, agent);
+    s.Project.Upsert(name, agent, out var wrote);
+    s.NoteRoster(wrote);
+    if (wrote is not null) s.Team?.Announce();
     app.Logger.LogInformation("BugDesk: user profile {slug} selected", slug);
 
     return Results.Json(ConfigPayload(s, slug), json);
@@ -2298,7 +2797,13 @@ app.MapPost("/api/project/collaborators", async (HttpRequest req) =>
     var body = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body, json) ?? new();
     if (!body.TryGetValue("collaborators", out var list) || list.ValueKind != JsonValueKind.Array)
         return Results.Json(new { ok = false, error = "collaborators array required" }, json, statusCode: 400);
-    var saved = Req.Store.Project.SetCollaborators(JsonNode.Parse(list.GetRawText())!.AsArray());
+    var (saved, why, wrote) = Req.Store.Project.SetCollaborators(JsonNode.Parse(list.GetRawText())!.AsArray());
+    if (why is not null) return Results.Json(new { ok = false, error = why }, json, statusCode: 409);
+    // Our own write: the browsers hear it once, as "team" below, not a second
+    // time as project.json changing behind BugDesk's back.
+    Req.Store.NoteRoster(wrote);
+    // Every other open window's Team editor and pickers follow (STORY-0076).
+    Req.Store.Team?.Announce();
     return Results.Json(new { ok = true, collaborators = saved, assignees = Req.Store.Project.Assignees() }, json);
 });
 
@@ -2522,6 +3027,20 @@ app.MapPost("/api/project/schema", async (HttpRequest req) =>
                 held.Add($"{entry0?.Label ?? type}: {stLabel} cannot be removed — {n} {what} still {(n == 1 ? "holds" : "hold")} it. Move {(n == 1 ? "it" : "them")} to another status first, or keep the status.");
             }
         }
+    }
+    // A trigger (STORY-0079) names types and statuses. Taking one away that a
+    // trigger names would leave it never firing, with nobody told, and every
+    // later save of the automations refused until somebody found out why. So
+    // it is refused here, with the trigger named, as taking away an automation
+    // a trigger runs is. Only what this save would break counts: a trigger
+    // already broken by a hand edit is Settings › Automations' to fix.
+    if (Req.Store.Project.Document()["triggers"] is JsonArray triggerList && triggerList.Count > 0)
+    {
+        var automationIds = Automations.List(Req.Store.Project.Document()["automations"]).Select(a => a.Id).ToHashSet();
+        var (_, nowProblems) = Triggers.Check(triggerList, table, Req.Store.HasBugs, Req.Store.HasBacklog, automationIds);
+        var (_, nextProblems) = Triggers.Check(triggerList, nextTable, Req.Store.HasBugs, Req.Store.HasBacklog, automationIds);
+        foreach (var p in nextProblems.Except(nowProblems))
+            held.Add($"Triggers: {p} Change the trigger in Settings › Automations first, or keep it.");
     }
     if (held.Count > 0)
         return Results.Json(new { ok = false, error = string.Join("\n", held), problems = held }, json, statusCode: 409);
@@ -2812,6 +3331,10 @@ app.MapPost("/api/project/workflow", async (HttpRequest req) =>
         return Results.Json(new { ok = false, error = "workflow object required" }, json, statusCode: 400);
     var node = wv.ValueKind == JsonValueKind.Null ? null : JsonNode.Parse(wv.GetRawText());
     var problems = RecordWorkflow.Check(node, Req.Store.Project.RecordTypes());
+    // A "Run an automation" step must name one the project has (STORY-0078).
+    var automationIds = Automations.List(Req.Store.Project.Document()["automations"]).Select(a => a.Id).ToHashSet();
+    foreach (var (where, message, nodeId) in Automations.MissingInSteps(node, automationIds))
+        problems.Add(new(where, message, nodeId));
     if (problems.Count > 0)
         return Results.Json(new
         {
@@ -2821,6 +3344,526 @@ app.MapPost("/api/project/workflow", async (HttpRequest req) =>
         }, json, statusCode: 400);
     Req.Store.Project.SetWorkflow(node);
     return Results.Json(new { ok = true, workflow = Req.Store.Project.Workflow() }, json);
+});
+
+// ---- Automations (STORY-0078, docs/automations.md) -------------------------
+// A script or an API call a flow step runs. Defined in the committed
+// project.json; a script runs on THIS machine only once allowed here, in
+// projects.toml (Automations.cs says why). Every endpoint that changes them,
+// changes an allowance or starts a run refuses a request from another site
+// (Automations.CrossSite) — as every request that changes anything does (see
+// "Requests from another site" above) — and, here, one whose body is not
+// JSON. A page that re-points its own
+// name at this machine (DNS rebinding) passes that check, and is stopped
+// earlier, for every endpoint, by the Host check (HostNames.cs).
+string AllowanceKeyOf(Store s) => ProjectsFile.AllowanceKey(s.IsTracker, s.Name);
+var automationLogs = new System.Collections.Concurrent.ConcurrentDictionary<string, AutomationLog>();
+string automationStateDir = ResolveStateDir(app.Environment.ContentRootPath);
+AutomationLog LogOf(Store s) => automationLogs.GetOrAdd(AllowanceKeyOf(s), k => new AutomationLog(automationStateDir, k));
+var automationSlots = new SemaphoreSlim(Automations.MaxConcurrentRuns);
+var waitedAutomationSlots = new SemaphoreSlim(Automations.MaxConcurrentRuns);
+var automationsWaiting = 0;
+IResult Refused(string why, int status = 403) => Results.Json(new { ok = false, error = why }, json, statusCode: status);
+
+async Task<object> AutomationsPayload(Store s)
+{
+    var allowed = projectsFile.Current.AllowedFor(AllowanceKeyOf(s));
+    var root = s.GitHome;
+    var defs = Automations.List(s.Project.Document()["automations"]);
+    // Asked of all at once: an API call's may need its name looked up.
+    var needsAll = await Task.WhenAll(defs.Select(Automations.NeedsAllowanceAsync));
+    return new
+    {
+        ok = true,
+        // BUGDESK_AUTOMATIONS=off: nothing runs on this machine.
+        off = Automations.Off,
+        // Several people behind one host: allowing is the host's, in its file.
+        hostManaged = trustedUserHeader.Value is not null,
+        projectsFile = projectsFile.Path,
+        table = ProjectsFile.AllowanceHeader(s.IsTracker, s.Name),
+        automations = defs.Select((d, i) =>
+        {
+            var needs = needsAll[i];
+            var hash = needs ? Automations.Hash(d, root) : null;
+            return new
+            {
+                id = d.Id,
+                label = d.Label,
+                kind = d.Kind,
+                commandLine = d.Kind == "script" ? Automations.CommandLine(d) : null,
+                method = d.Kind == "http" ? d.Method : null,
+                url = d.Kind == "http" ? d.Url : null,
+                // As the server read them: the card shows these, not
+                // project.json as written, so what is allowed is what runs.
+                headers = d.Kind == "http" ? d.Headers.Select(h => new[] { h.Key, h.Value }) : null,
+                body = d.Kind == "http" ? d.Body : null,
+                timeout = d.Timeout,
+                // A script, an API call that sends a secret, and one to this
+                // machine or the local network, run only once allowed here.
+                needsAllowance = needs,
+                // The project's own files the allowance also covers (a script
+                // named in the arguments): a change to one asks again.
+                files = d.Kind == "script" ? Automations.PinnedFiles(d, root) : new List<string>(),
+                state = Automations.AllowState(d, needs, allowed, root),
+                hash,
+                line = hash is null ? null : ProjectsFile.AllowanceLine(d.Id, hash),
+            };
+        }),
+        config = s.Project.Document()["automations"]?.DeepClone() ?? new JsonArray(),
+        // The record events that run them (STORY-0079), as project.json holds them.
+        triggers = s.Project.Document()["triggers"]?.DeepClone() ?? new JsonArray(),
+        triggersPerMinute = Triggers.PerMinute,
+    };
+}
+
+/// The record a run is about, as the API sends it, with its reference, type
+/// and status — or the reason there is none.
+/// <paramref name="backlog"/>, when given, is the backlog already read (for a
+/// batch of trigger events), so it is not read again for each.
+(JsonObject? Record, string Ref, string Type, string Status, string? Error) AutomationRecord(Store s, string store, int id,
+    IReadOnlyList<BacklogItem>? backlog = null)
+{
+    if (store == "bugs")
+    {
+        if (!s.HasBugs) return (null, "", "", "", $"{s.Name} has no bug store");
+        var bug = LoadOne(s.BugsDir, id);
+        if (bug is null) return (null, "", "", "", "no such record");
+        var node = JsonSerializer.SerializeToNode(bug, json) as JsonObject;
+        var bugRef = Path.GetFileNameWithoutExtension(BugPath(s.BugsDir, id));
+        if (node is not null) node["ref"] = bugRef;
+        return (node, bugRef, bug.Type, bug.Status, null);
+    }
+    if (store == "backlog")
+    {
+        if (!s.HasBacklog) return (null, "", "", "", $"{s.Name} has no backlog");
+        var all = backlog ?? LoadBacklog(s.BacklogDir);
+        var item = all.FirstOrDefault(i => i.Id == id);
+        if (item is null) return (null, "", "", "", "no such record");
+        var node = JsonSerializer.SerializeToNode(FullItem(all, item), json) as JsonObject;
+        var itemRef = Path.GetFileNameWithoutExtension(item.FileName);
+        if (node is not null) node["ref"] = itemRef;
+        return (node, itemRef, item.Type, item.Status, null);
+    }
+    return (null, "", "", "", "store must be bugs or backlog");
+}
+
+/// Run one automation, or say why it may not run; log it, and tell every open
+/// page (live.js), which raises an alert when it failed.
+async Task<(JsonObject Entry, Automations.RunResult Result)> ExecuteAutomation(Store s, Automations.Def d, Automations.RunInput input, bool waited, string? by)
+{
+    // Asked once for the run: it may need a name looked up.
+    var needs = await Automations.NeedsAllowanceAsync(d);
+    // The automation's name is not in these: every place that shows one (the
+    // action's error, the alert, Recent runs) puts the name in front itself.
+    Automations.RunResult? Refusal()
+    {
+        if (Automations.Off)
+            return new(false, "off", "", "", false, null, null, 0, "automations are off on this machine (BUGDESK_AUTOMATIONS=off)");
+        var state = Automations.AllowState(d, needs, projectsFile.Current.AllowedFor(AllowanceKeyOf(s)), input.Root);
+        return state == "allowed" ? null : new(false, "not-allowed", "", "", false, null, null, 0, state == "changed"
+            ? "it changed since it was allowed on this machine. Look at it and allow it again in Settings › Automations."
+            : "it is not allowed on this machine. Allow it in Settings › Automations.");
+    }
+    var r = Refusal();
+    if (r is null)
+    {
+        // A few at a time: a mass action or a burst of saves must not start a
+        // process per record all at once. The rest wait their turn — runs
+        // somebody waits for (an action they clicked) in a line of their own,
+        // so they never wait behind a pile of background runs, and only so long.
+        var slots = waited ? waitedAutomationSlots : automationSlots;
+        if (!waited && Interlocked.Increment(ref automationsWaiting) > Automations.MaxQueuedRuns)
+        {
+            Interlocked.Decrement(ref automationsWaiting);
+            r = new(false, "busy", "", "", false, null, null, 0,
+                $"more than {Automations.MaxQueuedRuns} runs are waiting on this machine, so this one was not started");
+        }
+        else
+        {
+            bool turn;
+            try
+            {
+                turn = await slots.WaitAsync(waited ? TimeSpan.FromSeconds(Automations.WaitedQueueSeconds) : Timeout.InfiniteTimeSpan,
+                    app.Lifetime.ApplicationStopping);
+            }
+            finally { if (!waited) Interlocked.Decrement(ref automationsWaiting); }
+            if (!turn)
+                r = new(false, "busy", "", "", false, null, null, 0,
+                    $"{Automations.MaxConcurrentRuns} runs were already going on this machine, and none ended within {Automations.WaitedQueueSeconds} s. Try again in a moment.");
+            else
+                try
+                {
+                    // Checked again now that it is its turn: a pull while it
+                    // waited may have changed the script, or taken it away.
+                    // Allowed here, an API call may reach the local network.
+                    r = Refusal();
+                    if (r is null)
+                    {
+                        // From the moment it starts, a record write that names
+                        // this run fires no triggers, and an outside edit made
+                        // while it goes fires none on the record it is about,
+                        // nor any trigger that runs it again (Triggers.cs).
+                        Triggers.NoteRun(AllowanceKeyOf(s), input.RunId);
+                        using var going = Triggers.RunningOn(AllowanceKeyOf(s), input.Ref, d.Id);
+                        r = await Automations.Run(d, input with { MayReachLocal = needs }, app.Lifetime.ApplicationStopping);
+                    }
+                }
+                finally { slots.Release(); }
+        }
+    }
+    // The answer to a call that sends a secret is not kept, nor sent to every
+    // open page: it may hold what the secret unlocked (an access token), which
+    // the [secret] scrub cannot know. Whoever waited for it still gets it.
+    var entry = LogOf(s).Add(d, d.Id, input, r, waited, by, keepOutput: !Automations.SendsSecret(d));
+    // Names and outcomes only: never an address, a header or a value, any of
+    // which may carry a secret.
+    app.Logger.LogInformation("BugDesk: automation {id} ({kind}) for {ref}: {outcome} in {ms} ms",
+        d.Id, d.Kind, input.Ref.Length > 0 ? input.Ref : "no record", r.Outcome, r.Ms);
+    // Several people behind one host: the others see that it ran and how it
+    // went, not what it said (GET /api/automations/runs gives that to whoever started it).
+    var announced = trustedUserHeader.Value is null ? entry : WithoutOutput(entry);
+    try { s.Watcher.Announce("automation", announced); } catch { /* nobody listening */ }
+    return (entry, r);
+}
+
+// ---- Triggers (STORY-0079, Triggers.cs) -------------------------------------
+// A record was created, changed status or assignee, or got a comment
+// (RecordEvents.cs says how that is known). Each enabled trigger that matches
+// starts its automation once, in the background, after the write: the save has
+// already answered, and nothing here can fail it. A change picked up from disk
+// fires only a trigger that says `external: true`. The changes come a batch at
+// a time (one request's, or what the watcher saw together), so a mass action
+// or a pull reads the backlog once, not once per record.
+RecordEvents.Handler = FireTriggers;
+
+async Task FireTriggers(Store s, IReadOnlyList<RecordChange> changes)
+{
+    // In the background there is no request: the record types are this store's.
+    Req.Maybe = s;
+    var doc = s.Project.Document();
+    var all = Triggers.List(doc["triggers"]).Where(t => t.Enabled).ToList();
+    if (all.Count == 0) return;
+    var defs = Automations.List(doc["automations"]);
+    var project = AllowanceKeyOf(s);
+    // Read once for the batch, and only if some change needs it.
+    IReadOnlyList<BacklogItem>? backlog = null;
+    // May each automation run on this machine? Asked once for the batch.
+    var mayRun = new Dictionary<string, string?>(StringComparer.Ordinal);
+    async Task<string?> WhyNotHere(Automations.Def d)
+    {
+        if (mayRun.TryGetValue(d.Id, out var known)) return known;
+        var state = Automations.Off ? "off"
+            : Automations.AllowState(d, await Automations.NeedsAllowanceAsync(d), projectsFile.Current.AllowedFor(project), s.GitHome);
+        return mayRun[d.Id] = state == "allowed" ? null : state;
+    }
+    void Log(Automations.Def? d, string automation, Automations.RunInput input, Automations.RunResult r, string? by)
+    {
+        var entry = LogOf(s).Add(d, automation, input, r, waited: false, by);
+        app.Logger.LogInformation("BugDesk: trigger {trigger} for {ref}: {outcome}", input.Trigger, input.Ref, r.Outcome);
+        try { s.Watcher.Announce("automation", trustedUserHeader.Value is null ? entry : WithoutOutput(entry)); } catch { /* nobody listening */ }
+    }
+    // A run that had its turn but never started (the machine's queue was full,
+    // or it stopped being allowed while it waited) gives the turn back: only
+    // runs that really start count against the minute's 30.
+    async Task RunCounted(Automations.Def d, Automations.RunInput input, string? by)
+    {
+        try
+        {
+            var (_, result) = await ExecuteAutomation(s, d, input, false, by);
+            if (result.Outcome is "busy" or "off" or "not-allowed") Triggers.GiveTurnBack(project);
+        }
+        catch (Exception ex) { app.Logger.LogWarning(ex, "BugDesk: trigger {trigger} for {ref} could not run", input.Trigger, input.Ref); }
+    }
+
+    foreach (var change in changes)
+    {
+        try
+        {
+            // What could fire, before the record is read: the type is the only
+            // thing that needs it.
+            var candidates = all.Where(t => (!change.External || t.External)
+                && Triggers.Matches(t, change.Store, null, change.Event, change.From, change.To)).ToList();
+            if (candidates.Count == 0) continue;
+            // An outside edit made while a run on that record went is most
+            // likely that run's own script writing it: starting it again could
+            // go on for ever. Asked by when the edit was made, not now.
+            var at = change.At == default ? DateTime.UtcNow : change.At;
+            var seen = change.Seen == default ? at : change.Seen;
+            if (change.External && Triggers.IsRunningOn(project, change.Ref, at, seen))
+            {
+                app.Logger.LogInformation("BugDesk: {ref} changed on disk while an automation ran on it; no triggers fire", change.Ref);
+                continue;
+            }
+            // Nor does it start an automation that was running at the time, on
+            // any record: its script may edit other records' files (a parent, a
+            // linked record), and their triggers would start it again, in a
+            // ring that only the rate limit would stop. A change somebody else
+            // made at that moment (a pull) is held back too, so it is listed as
+            // skipped, once in a while per trigger, for somebody to see what did
+            // not run; the record's own guard above is the script's own edit,
+            // and is not listed.
+            if (change.External)
+            {
+                var looping = candidates.Where(t => Triggers.IsAutomationRunning(project, t.Automation, at, seen)).ToList();
+                foreach (var t in looping)
+                {
+                    app.Logger.LogInformation("BugDesk: {ref} changed on disk while {automation} ran; trigger {trigger} does not fire",
+                        change.Ref, t.Automation, t.Id);
+                    if (!Triggers.SayNow($"{project}|{t.Id}|loop")) continue;
+                    var d = defs.FirstOrDefault(a => a.Id == t.Automation);
+                    var input = new Automations.RunInput(s.Name, change.Store, null, change.Ref, "", "",
+                        new Dictionary<string, string>(), change.Event, Guid.NewGuid().ToString("N")[..12], s.GitHome,
+                        EventFrom: change.From, EventTo: change.To, Trigger: t.Id);
+                    Log(d, t.Automation, input, new(false, "skipped", "", "", false, null, null, 0,
+                        $"skipped (loop guard): {change.Ref} changed on disk while {t.Automation} was running, and that may be its own script's edit. Its other skips for this reason in the next {Triggers.NotAllowedEvery.TotalMinutes:0} minutes are not listed."), change.By);
+                }
+                candidates = candidates.Except(looping).ToList();
+                if (candidates.Count == 0) continue;
+            }
+            // Those that may not run on this machine go now, before anything is
+            // read or counted. The trigger is in the shared project.json and the
+            // allowance is this machine's, so "not allowed here" is often meant:
+            // it is listed now and then, quietly (no alert), and never counted
+            // against the rate limit. Automations switched off: nothing at all.
+            // A trigger whose automation is gone (a merge can leave one: one
+            // branch takes the automation out, another adds a trigger for it)
+            // is a real problem, but one that every change would report again:
+            // it too is listed, with an alert, once in a while.
+            var runnable = new List<(Triggers.Def T, Automations.Def? D)>();
+            foreach (var t in candidates)
+            {
+                var d = defs.FirstOrDefault(a => a.Id == t.Automation);
+                var why = d is null ? null : await WhyNotHere(d);
+                if (why == "off") continue;
+                if (why is not null && !Triggers.MaySay($"{project}|{t.Id}"))
+                {
+                    app.Logger.LogDebug("BugDesk: trigger {trigger} for {ref}: not allowed here", t.Id, change.Ref);
+                    continue;
+                }
+                if (d is null && !Triggers.MaySay($"{project}|{t.Id}|missing"))
+                {
+                    app.Logger.LogDebug("BugDesk: trigger {trigger} for {ref}: its automation is gone", t.Id, change.Ref);
+                    continue;
+                }
+                runnable.Add((t, d));
+            }
+            if (runnable.Count == 0) continue;
+
+            // The record as it is now. Gone already (a save taken back): nothing
+            // fires. Read while no save of it is going: on Windows a save that
+            // arrived during the read would fail (Store.ReadingRecords).
+            var recordPath = Path.Combine(change.Store == "bugs" ? s.BugsDir : s.BacklogDir, change.Ref + ".md");
+            if (change.Store == "backlog" && s.HasBacklog && backlog is null)
+            {
+                var dir = s.BacklogDir;
+                var paths = changes.Where(c => c.Store == "backlog").Select(c => Path.Combine(dir, c.Ref + ".md"));
+                backlog = await s.ReadingRecords(paths, () => LoadBacklog(dir));
+            }
+            var (record, recRef, type, status, missing) = change.Store == "bugs"
+                ? await s.ReadingRecords(new[] { recordPath }, () => AutomationRecord(s, change.Store, change.Id, backlog))
+                : AutomationRecord(s, change.Store, change.Id, backlog);
+            if (missing is not null || record is null) continue;
+            foreach (var (t, d) in runnable.Where(x => Triggers.Matches(x.T, change.Store, type, change.Event, change.From, change.To)))
+            {
+                var input = new Automations.RunInput(s.Name, change.Store, record, recRef, type, status,
+                    new Dictionary<string, string>(), change.Event, Guid.NewGuid().ToString("N")[..12], s.GitHome,
+                    EventFrom: change.From, EventTo: change.To, Trigger: t.Id);
+                // The params are templates over the record and the event.
+                var parameters = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var (k, v) in t.Params)
+                    if (Automations.ParamName.IsMatch(k))
+                        try { parameters[k] = Automations.Render(v, input); }
+                        catch (InvalidOperationException) { parameters[k] = ""; }
+                input = input with { Params = parameters };
+                if (d is null)
+                {
+                    if (!Triggers.SayNow($"{project}|{t.Id}|missing")) continue;
+                    Log(null, t.Automation, input, new(false, "failed", "", "", false, null, null, 0,
+                        $"the trigger '{t.Id}' runs the automation '{t.Automation}', which this project does not have. Change the trigger in Settings › Automations. Its other misses in the next {Triggers.NotAllowedEvery.TotalMinutes:0} minutes are not listed."), change.By);
+                    continue;
+                }
+                if (await WhyNotHere(d) is { } notHere)
+                {
+                    if (!Triggers.SayNow($"{project}|{t.Id}")) continue;
+                    Log(d, t.Automation, input, new(false, "not-allowed", "", "", false, null, null, 0, notHere == "changed"
+                        ? $"it changed since it was allowed on this machine, so it did not run here. Look at it and allow it again in Settings › Automations if it should run here. Its other misses in the next {Triggers.NotAllowedEvery.TotalMinutes:0} minutes are not listed."
+                        : $"it is not allowed on this machine, so it did not run here. Allow it in Settings › Automations if it should run here. Its other misses in the next {Triggers.NotAllowedEvery.TotalMinutes:0} minutes are not listed."), change.By);
+                    continue;
+                }
+                if (!Triggers.TakeTurn(project))
+                {
+                    Log(d, t.Automation, input, new(false, "skipped", "", "", false, null, null, 0,
+                        $"skipped (rate limit): more than {Triggers.PerMinute} trigger runs in a minute in this project"), change.By);
+                    continue;
+                }
+                _ = RunCounted(d, input, change.By);
+            }
+        }
+        catch (Exception ex)
+        {
+            app.Logger.LogWarning(ex, "BugDesk: the triggers for {ref} could not be started", change.Ref);
+        }
+    }
+}
+
+JsonObject WithoutOutput(JsonObject entry)
+{
+    var copy = (JsonObject)entry.DeepClone();
+    copy["output"] = "";
+    copy["errors"] = "";
+    copy["outputHidden"] = true;
+    return copy;
+}
+
+app.MapGet("/api/automations", async () => Results.Json(await AutomationsPayload(Req.Store), json));
+
+app.MapGet("/api/automations/runs", () =>
+{
+    var runs = LogOf(Req.Store).All();
+    // Several people behind one host: what a run said is shown only to whoever started it.
+    // A trigger run is the save's: it is shown to whoever made it. One that
+    // nobody signed in set off (an outside edit) is shown to nobody, rather
+    // than to any request that came without the header.
+    var me = Req.User ?? "";
+    JsonNode? Shown(JsonNode? r)
+    {
+        if (trustedUserHeader.Value is null || r is not JsonObject o) return r?.DeepClone();
+        var by = (o["by"] as JsonValue)?.GetValue<string>() ?? "";
+        var trigger = (o["trigger"] as JsonValue)?.GetValue<string>() ?? "";
+        return by == me && (by.Length > 0 || trigger.Length == 0) ? o.DeepClone() : WithoutOutput(o);
+    }
+    return Results.Json(new { ok = true, runs = new JsonArray(runs.Reverse().Select(Shown).ToArray()) }, json);
+});
+
+// Saved from Settings › Automations. Checked whole, like the workflow: any
+// problem refuses the save with every problem listed. Taking away an
+// automation a flow step still runs is refused too, with the step named.
+app.MapPost("/api/project/automations", async (HttpRequest req) =>
+{
+    if (Automations.CrossSite(req, hostSecretOn) is { } refused) return Refused(refused);
+    var body = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body, json) ?? new();
+    if (!body.TryGetValue("automations", out var av) || av.ValueKind != JsonValueKind.Array)
+        return Refused("automations array required", 400);
+    var (clean, problems) = Automations.Check(JsonNode.Parse(av.GetRawText())!.AsArray());
+    var ids = clean.Select(a => (a?["id"] as JsonValue)?.GetValue<string>() ?? "").ToHashSet();
+    foreach (var (_, message, _) in Automations.MissingInSteps(Req.Store.Project.Workflow(), ids))
+        problems.Add($"Workflow: {message} Take the step out first, or keep the automation.");
+    // The triggers (STORY-0079) are saved with them, and checked against the
+    // automations this save leaves. A save without them keeps the file's,
+    // which must still name automations that exist.
+    var sentTriggers = body.TryGetValue("triggers", out var tv) && tv.ValueKind != JsonValueKind.Null;
+    if (sentTriggers && tv.ValueKind != JsonValueKind.Array) return Refused("triggers is a list", 400);
+    var cleanTriggers = new JsonArray();
+    if (sentTriggers)
+    {
+        List<string> triggerProblems;
+        (cleanTriggers, triggerProblems) = Triggers.Check(JsonNode.Parse(tv.GetRawText())!.AsArray(), Req.Store.Project.RecordTypes(),
+            Req.Store.HasBugs, Req.Store.HasBacklog, ids);
+        problems.AddRange(triggerProblems.Select(p => $"Triggers: {p}"));
+    }
+    else
+        foreach (var t in Triggers.List(Req.Store.Project.Document()["triggers"]).Where(t => !ids.Contains(t.Automation)))
+            problems.Add($"Triggers: the trigger '{t.Id}' runs the automation '{t.Automation}'. Change the trigger first, or keep the automation.");
+    if (problems.Count > 0) return Results.Json(new { ok = false, error = string.Join("\n", problems), problems }, json, statusCode: 400);
+    // In one write: a trigger read in between must never see the new
+    // automations with the old triggers.
+    if (sentTriggers) Req.Store.Project.SetKeys(("automations", clean), ("triggers", cleanTriggers));
+    else Req.Store.Project.SetKey("automations", clean);
+    app.Logger.LogInformation("BugDesk: {count} automation(s) and {triggers} trigger(s) saved for {store}", clean.Count, cleanTriggers.Count, Req.Store.Name);
+    return Results.Json(await AutomationsPayload(Req.Store), json);
+});
+
+// Allow a script on this machine, or take that away. projects.toml is this
+// machine's; behind a host with several people (BUGDESK_TRUSTED_USER_HEADER)
+// it is the host's, and nobody allows anything from a browser.
+async Task<IResult> SetAllowance(HttpRequest req, string id, bool allow)
+{
+    if (Automations.CrossSite(req, hostSecretOn) is { } refused) return Refused(refused);
+    var s = Req.Store;
+    if (trustedUserHeader.Value is not null)
+        return Refused($"automations are allowed on the host, not from here: add the line to {ProjectsFile.AllowanceHeader(s.IsTracker, s.Name)} in projects.toml on the host", 409);
+    var body = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body, json) ?? new();
+    var d = Automations.List(s.Project.Document()["automations"]).FirstOrDefault(a => a.Id == id);
+    if (allow)
+    {
+        if (d is null) return Refused($"there is no automation '{id}'", 404);
+        if (!await Automations.NeedsAllowanceAsync(d)) return Refused($"'{d.Label}' calls an API on the internet and sends no secret; it needs no allowing", 400);
+        var hash = Automations.Hash(d, s.GitHome);
+        // What the person looked at must be what is allowed: project.json, or
+        // a script it runs, may have changed (a pull) since the page showed it.
+        // So the page must say what it showed; without that nothing is allowed.
+        if (!body.TryGetValue("hash", out var seen) || seen.ValueKind != JsonValueKind.String || (seen.GetString() ?? "").Length == 0)
+            return Refused("say which version to allow: send the hash the page showed", 400);
+        if (seen.GetString() != hash)
+            return Refused($"'{d.Label}' changed since the page showed it; look at it again", 409);
+        projectsFile.Allow(s.IsTracker, s.Name, d.Id, hash);
+        app.Logger.LogInformation("BugDesk: automation {id} allowed on this machine for {store}", d.Id, s.Name);
+    }
+    else
+    {
+        projectsFile.Disallow(s.IsTracker, s.Name, id);
+        app.Logger.LogInformation("BugDesk: automation {id} no longer allowed on this machine for {store}", id, s.Name);
+    }
+    return Results.Json(await AutomationsPayload(s), json);
+}
+app.MapPost("/api/automations/{id}/allow", (HttpRequest req, string id) => SetAllowance(req, id, true));
+app.MapPost("/api/automations/{id}/disallow", (HttpRequest req, string id) => SetAllowance(req, id, false));
+
+// Start a run: a flow's step (waiting or not), or Settings' Test run.
+// `{automation, store?, id?, params?, wait?, event?}`. Waiting, the answer is
+// the run's outcome and output; not waiting, it is sent as the run starts,
+// and how it went reaches the page as an `automation` event and the log.
+app.MapPost("/api/automations/run", async (HttpRequest req) =>
+{
+    if (Automations.CrossSite(req, hostSecretOn) is { } refused) return Refused(refused);
+    var s = Req.Store;
+    var body = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body, json) ?? new();
+    string S(string k) => body.TryGetValue(k, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? "").Trim() : "";
+    var id = S("automation");
+    var d = Automations.List(s.Project.Document()["automations"]).FirstOrDefault(a => a.Id == id);
+    if (d is null) return Refused($"there is no automation '{id}' in this project", 404);
+    var ev = S("event");
+    if (ev.Length == 0) ev = "flow";
+    if (ev.Length > 40 || !ev.All(c => char.IsAsciiLetterLower(c) || c == '-')) return Refused("event is a word like flow or test", 400);
+
+    var parameters = new Dictionary<string, string>(StringComparer.Ordinal);
+    if (body.TryGetValue("params", out var pv) && pv.ValueKind == JsonValueKind.Object)
+        foreach (var p in pv.EnumerateObject())
+        {
+            if (!Automations.ParamName.IsMatch(p.Name))
+                return Refused($"'{p.Name}' is not a param name", 400);
+            var value = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() ?? "" : p.Value.GetRawText();
+            if (value.Length > Automations.OutputCap) return Refused($"the param {p.Name} is too long", 400);
+            parameters[p.Name] = value;
+        }
+
+    JsonObject? record = null;
+    string recRef = "", recType = "", recStatus = "", recStore = S("store");
+    if (recStore.Length > 0)
+    {
+        if (!body.TryGetValue("id", out var iv) || !iv.TryGetInt32(out var recId)) return Refused("id is the record's number", 400);
+        var (rec, r, t, st, why) = AutomationRecord(s, recStore, recId);
+        if (why is not null) return Refused(why, 404);
+        (record, recRef, recType, recStatus) = (rec, r, t, st);
+    }
+    // A script runs in the project's root — the folder its stores sit in —
+    // and nowhere else: a relative path in its command means the same there
+    // on every machine.
+    var input = new Automations.RunInput(s.Name, recStore, record, recRef, recType, recStatus, parameters, ev,
+        Guid.NewGuid().ToString("N")[..12], s.GitHome);
+    var wait = body.TryGetValue("wait", out var w) && w.ValueKind == JsonValueKind.True;
+    if (!wait)
+    {
+        var by = Req.User;
+        _ = Task.Run(() => ExecuteAutomation(s, d, input, false, by));
+        return Results.Json(new { ok = true, runId = input.RunId, started = true }, json);
+    }
+    var (entry, result) = await ExecuteAutomation(s, d, input, true, Req.User);
+    return Results.Json(new
+    {
+        ok = result.Ok, runId = input.RunId, outcome = result.Outcome, error = result.Error,
+        output = result.Output, errors = result.Errors, truncated = result.Truncated, run = entry,
+    }, json);
 });
 
 // The shared dashboards (EPIC-0033), in the committed project.json beside the
@@ -2909,7 +3952,11 @@ app.MapPost("/api/project/collaborator", async (HttpRequest req) =>
     if (name.Length == 0)
         return Results.Json(new { ok = false, error = "name required" }, json, statusCode: 400);
     var agent = body.TryGetValue("agent", out var a) ? a.GetString() : null;
-    var saved = Req.Store.Project.Upsert(name, agent);
+    var saved = Req.Store.Project.Upsert(name, agent, out var wrote);
+    if (saved is null)
+        return Results.Json(new { ok = false, error = "project.json does not parse; fix it before adding anyone" }, json, statusCode: 409);
+    Req.Store.NoteRoster(wrote);
+    Req.Store.Team?.Announce();
     return Results.Json(new { ok = true, collaborator = saved, assignees = Req.Store.Project.Assignees() }, json);
 });
 
@@ -3506,7 +4553,7 @@ static async Task<(string? Text, string Error)> EditCommentIn(string path, int i
 {
     var body = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body) ?? new();
     string Get(string k) => body.TryGetValue(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
-    var text = Md.EditComment(await File.ReadAllTextAsync(path), index, Get("date"), Get("author"), Get("body"), out var error);
+    var text = Md.EditComment(await Store.ReadRecordText(path), index, Get("date"), Get("author"), Get("body"), out var error);
     return (text, error);
 }
 
@@ -3673,6 +4720,30 @@ static object FullItem(IReadOnlyList<BacklogItem> all, BacklogItem item)
     };
 }
 }
+}
+
+/// The record a conversion wrote (STORY-0077), and how an answer names it.
+// `Path` is the new record's file, for taking it back when the original's write
+// fails (WriteOriginal); it is never sent.
+sealed record Converted(string Store, int Id, string Ref, string Type, string Title, string Path = "")
+{
+    public object Json => new { store = Store, id = Id, @ref = Ref, type = Type, title = Title };
+}
+
+// A hold on a gate (HoldConvertGate), let go when the request's handler ends;
+// a null gate holds nothing.
+sealed class GateHold(SemaphoreSlim? gate) : IDisposable
+{
+    public static readonly SemaphoreSlim Convert = new(1, 1);
+    SemaphoreSlim? held = gate;
+    public void Dispose() { held?.Release(); held = null; }
+}
+
+// A write that failed and could not clean up after itself: `LeftPath` is the
+// file it left behind (RenameRecordFile, TrashConverted), for the error to name.
+sealed class LeftoverFileException(string message, string leftPath, Exception inner) : IOException(message, inner)
+{
+    public string LeftPath { get; } = leftPath;
 }
 
 // The informational version is "0.2.0+<full commit sha>" (the SDK appends the

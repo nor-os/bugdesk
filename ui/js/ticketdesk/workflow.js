@@ -20,7 +20,8 @@
  *
  *   require a message · ask for input (text, a choice or a record) · set a
  *   field · clear a field · add a comment · add a link · move to a status ·
- *   If … otherwise on a condition over the record's fields
+ *   convert to another type · run an automation · If … otherwise on a
+ *   condition over the record's fields
  *
  * No loops and no parallel blocks: a move is one decision, made in one save.
  *
@@ -53,11 +54,12 @@
 
 import { CONFIG, apiUrl } from './instance.js';
 import {
-    RESOLUTIONS, customFields, defaultResolutionFor, isCustomType, isFinished, isHidden, putDownStatus, recordTypes,
+    RESOLUTIONS, customFields, defaultResolutionFor, isCustomType, isFinished, isHidden, offeredTypes, putDownStatus, recordTypes,
     resolutionCatalogue, resolutionLabel, resolutionsFor, roleOf, statusLabelIn, statusesOf as typeStatuses, typeInfo,
 } from './schema.js';
 import { lifecycleMoves } from './lifecycle_moves.js';
 import { bugRef, formatRef, itemRefOf } from './refs.js';
+import { automationFailed, configuredAutomations, outputInputs, runAutomationNow } from './automation_runs.js';
 
 /* ── the configuration ──────────────────────────────────────────────── */
 
@@ -449,12 +451,20 @@ export function movesFor(store, type, status, builtin = []) {
         .map((m) => ({ label: m.label, to: m.to, message: !!m.message, flow: m.flow || null, configured: true }));
 }
 
-/** The custom actions offered in a status (STORY-0007). */
-export const actionsFor = (store, type, status) => {
+/** Does this flow convert its record? A mass action never offers one that does:
+ *  each record would become a new one, to be looked at one by one. */
+export const convertsIn = (graph) => (Array.isArray(graph?.nodes) ? graph.nodes : []).some((n) => n?.type === 'convert');
+
+/** The custom actions offered in a status (STORY-0007); given the record, none
+ *  whose flow converts once it has been converted. */
+export const actionsFor = (store, type, status, record = null) => {
     const acts = typeActions(store, type);
     // Of a type's own list, the ones that do not move it: the rest are its moves.
-    if (acts) return acts.filter((a) => offeredIn(a, status) && !statusStep(flowGraph(a.flow)));
-    return configuredActions(store, type).filter((a) => offeredIn(a, status));
+    const list = acts ? acts.filter((a) => offeredIn(a, status) && !statusStep(flowGraph(a.flow)))
+        : configuredActions(store, type).filter((a) => offeredIn(a, status));
+    // A record converted already (`convertedTo`, STORY-0077) is converted no
+    // more: the bridge refuses it, so an action whose flow converts is not offered.
+    return record?.convertedTo ? list.filter((a) => !convertsIn(flowGraph(a.flow))) : list;
 };
 
 /* ── the step catalogue ────────────────────────────────────────────── */
@@ -541,13 +551,141 @@ export const CATEGORIES = [
     { id: 'record', label: 'Record', tone: 'teal' },
 ];
 
+/* ── converting (STORY-0077) ───────────────────────────────────────── */
+
+/** The stores a record can become a record of here: both, or a tracker's one. */
+export function convertStores() {
+    const s = CONFIG?.store || {};
+    const tracker = CONFIG?.mode === 'tracker';
+    return [...(!tracker && s.hasBugs !== false ? ['bugs'] : []), ...(s.hasBacklog !== false ? ['backlog'] : [])];
+}
+
+/** A store as a person reads it in front of a type: "Backlog › Decision". */
+export const storeWord = (store) => (store === 'bugs' ? 'Bugs' : CONFIG?.mode === 'tracker' ? 'Tickets' : 'Backlog');
+
+/** Every type a record can be converted into, `[value, label]` — `backlog:decision`,
+ *  "Backlog › Decision" — the types each store still makes, its own included. */
+export const convertTargets = () =>
+    convertStores().flatMap((s) => offeredTypes(s).map((t) => [`${s}:${t.name}`, `${storeWord(s)} › ${t.label}`]));
+
+/** `backlog:decision` as `{store, type}`, or null. */
+export function parseInto(into) {
+    const m = /^(bugs|backlog):(.+)$/.exec(String(into || '').trim());
+    return m ? { store: m[1], type: m[2] } : null;
+}
+
+/** Does this flow run an automation and wait for it? A mass action never
+ *  offers one that does: the automation would run for each record before
+ *  anything is saved, and keep what it did if a later record's question is
+ *  cancelled or a save fails part way. */
+export const waitsForAutomation = (graph) => (Array.isArray(graph?.nodes) ? graph.nodes : [])
+    .some((n) => n?.type === 'run-automation' && !!n?.config?.wait);
+
+/** The status a convert step's "The original" moves it to — `move:<status>` —
+ *  or null for "delete" and "keep". "down" (and unset, from before it was a
+ *  choice) is the record type's own put-down status, which only the record
+ *  knows: `undefined`. */
+const convertMoves = (c) => {
+    const how = String(c?.original || '');
+    if (!how || how === 'down') return undefined;
+    return how.startsWith('move:') ? how.slice(5) : null;
+};
+
+/** A convert step's "The original" as it takes effect. FlexDesk stores no value
+ *  until one is picked, so unset is the default the editor showed: in a flow
+ *  that changes the status (`changesStatus`: a "Change the status" step, or a
+ *  move runs it) "Leave it as it is" (convertSchema); elsewhere it stays unset,
+ *  which convertMoves reads as put down. The bridge reads it the same way
+ *  (RecordWorkflow.CheckConvert). */
+export const convertOriginal = (c, changesStatus = false) => {
+    const how = String(c?.original || '');
+    return how || (changesStatus ? 'keep' : '');
+};
+
+/** Does moving a record of one of `types` into `status` ask how it ended? */
+const asksResolution = (store, types, status) => (store === ANY_STORE
+    ? ['bugs', 'backlog'].some((s) => asksResolution(s, allTypes(s), status))
+    : (types || []).some((t) => resolutionsFor(store, t, status).length > 0));
+
+/** The default "The original" of a convert step on these types: keep it and put it
+ *  down — the status they share for that — or none when they do not share one. */
+function convertDefault(store, types) {
+    if (store === ANY_STORE || !types?.length) return undefined;
+    const downs = [...new Set(types.map((t) => putDownStatus(store, t)))];
+    return downs.length === 1 && downs[0] ? `move:${downs[0]}` : undefined;
+}
+
+/** The convert step's settings for a flow over `store` and `types`. Where the
+ *  types share no put-down status (a flow for any record, or for a question
+ *  and a decision whose ones differ), "Keep it, and put it down" is a choice of
+ *  its own — each record goes to its type's — and the default, so the link
+ *  and the rest show before anything is picked.
+ *
+ *  In a flow that changes the status itself (`changesStatus`: one with a
+ *  "Change the status" step, or `moveFlow`, a flow a move runs), the flow
+ *  decides where the original goes, and a step that moved it too is refused
+ *  (`status_twice`). There the step opens on "Leave it as it is"; a move's
+ *  flow, which always changes the status, offers only that and Delete. A
+ *  "Change the status" step can still be taken out, so that flow keeps the
+ *  other choices. */
+function convertSchema(store, types, statuses, { changesStatus = false, moveFlow = false } = {}) {
+    const moves = statuses.map((s) => [`move:${s}`, `Keep it, and move it to ${statusName(store, types, s)}`]);
+    const shared = convertDefault(store, types);
+    const original = changesStatus || moveFlow ? 'keep' : shared || 'down';
+    const asking = statuses.filter((s) => asksResolution(store, types, s)).map((s) => `move:${s}`);
+    const firstType = store === ANY_STORE ? null : types?.[0];
+    const defaultRes = shared && firstType ? convertEnding(store, firstType, shared.slice(5)) : '';
+    const keeps = moveFlow ? [] : [...(shared ? [] : [['down', 'Keep it, and put it down']]), ...moves];
+    return {
+        type: 'object', required: ['into'], properties: {
+            into: enumOf(convertTargets(), 'Into'),
+            title: { type: 'string', title: 'Title', 'x-ui-widget': 'template',
+                     'x-ui-placeholder': 'The record\'s own title, or a template' },
+            original: enumOf([...keeps,
+                ['delete', 'Delete it (it goes to the trash)'], ['keep', 'Leave it as it is']],
+                'The original', { default: original }),
+            resolution: enumOf(catalogueNames(store).map((r) => [r, resolutionLabel(r)]), 'How it ended', {
+                ...(defaultRes ? { default: defaultRes } : {}), 'x-ui-when': { field: 'original', in: asking } }),
+            link: enumOf([['', 'No link'], ...LINK_VERBS.map(([v, l]) => [v, `The new record ${l} the original`])], 'Link the two', {
+                default: '', 'x-ui-when': { field: 'original', in: ['down', ...moves.map(([v]) => v), 'keep'] } }),
+        },
+    };
+}
+
+/* ── running an automation (STORY-0078) ───────────────────────────── */
+
+/** The project's automations as the step's picker lists them, `[id, label]`. */
+export const automationChoices = () => configuredAutomations()
+    .filter((a) => a && a.id)
+    .map((a) => [a.id, `${a.label || a.id} (${a.kind === 'http' ? 'API call' : 'script'})`]);
+
+const PARAM_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+
+/** Why a step's param value is not a well-formed template, or null: the
+ *  bridge's Automations.TemplateProblem, over what a step may insert. */
+function paramTemplateProblem(text) {
+    let i = 0;
+    while ((i = text.indexOf('${', i)) >= 0) {
+        const end = text.indexOf('}', i + 2);
+        if (end < 0) return 'has a ${ that is not closed with }.';
+        const inner = text.slice(i + 2, end).trim();
+        const [scope, ...rest] = inner.split('.');
+        if (!['record', 'input'].includes(scope) || !rest.join('.')) return `inserts \${${inner}}, which is not a field or an answer.`;
+        i = end + 1;
+    }
+    return null;
+}
+
 /**
  * The step types for a flow over one store and its types. "Change the status"
  * is one of them for a move's flow and an action's alike: a transition's flow
  * SHOWS its status change as a step (STORY-0028). (`actions` is kept for the
- * callers that pass it; nothing differs by it any more.)
+ * callers that pass it; nothing differs by it any more.) `changesStatus` and
+ * `moveFlow` say the flow already moves the record — a "Change the status"
+ * step in it, or a move that runs it — for the Convert step's choices
+ * (convertSchema).
  */
-export function stepTypes(store, types, { actions: _actions = false } = {}) {
+export function stepTypes(store, types, { actions: _actions = false, changesStatus = false, moveFlow = false } = {}) {
     const fields = fieldChoices(store, types);
     const readable = fieldChoices(store, types, { readable: true });
     const statuses = statusesFor(store, types);
@@ -606,6 +744,17 @@ export function stepTypes(store, types, { actions: _actions = false } = {}) {
           description: 'Moves the record to this status when the flow is done. In a move\'s flow it is the move itself: the status the move goes to.',
           ports: [IN, OUT],
           config_schema: { type: 'object', required: ['status'], properties: { status: enumOf(statuses.map((s) => [s, statusName(store, types, s)]), 'To') } } },
+        { type_id: 'convert', label: 'Convert to another type', category: 'record', icon: 'swap_horizontal_circle',
+          description: 'Makes a new record of another type — a Question becomes a Decision — with the title, description, comments and history. The original is kept and moved to a status, deleted, or left as it is. Saved with the rest of the action, and the new record opens.',
+          ports: [IN, OUT],
+          config_schema: convertSchema(store, types, statuses, { changesStatus, moveFlow }) },
+        { type_id: 'run-automation', label: 'Run an automation', category: 'record', icon: 'bolt',
+          description: 'Runs one of the project\'s automations (Settings › Automations): a script or an API call. Without waiting, it starts once the action has saved. Waiting, it runs here, before the save: if it fails the action stops and nothing is saved, and later steps can insert what it returned. What it did is not undone when a later question is cancelled or the save is refused, and a mass action does not offer a flow that waits.',
+          ports: [IN, OUT],
+          config_schema: { type: 'object', required: ['automation'], properties: {
+              automation: enumOf(automationChoices(), 'Automation'),
+              params: { type: 'object', title: 'Params', 'x-ui-widget': 'key-value-map', 'x-ui-add-label': 'Add a param' },
+              wait: { type: 'boolean', title: 'Wait for it', default: false } } } },
     ];
 }
 
@@ -650,11 +799,15 @@ export function checkFlow(graph, store, types, { actions = false, to = null, mov
     // with that move's target among the statuses it reaches
     // (RecordWorkflow.CheckMoves). `moves` is those moves (`moveTargets`), so a
     // resolution step the target forbids is pointed at here, at the step, and
-    // not only in the bridge's answer to the save. Only that finding is taken
-    // from each: the rest is the same flow, checked the same way, below.
+    // not only in the bridge's answer to the save. Only the findings a move's
+    // target brings are taken from each — that resolution, and a Convert step
+    // that moves the original too (`status_twice`, which the bridge refuses
+    // for every move that runs the flow): the rest is the same flow, checked
+    // the same way, below.
     for (const m of moves) {
         for (const f of checkFlow(graph, m.store, m.types, { actions, to: m.to })) {
-            if (f.code === 'resolution_not_allowed' && !out.some((x) => x.node_id === f.node_id && x.message === f.message)) out.push(f);
+            if (['resolution_not_allowed', 'status_twice'].includes(f.code)
+                && !out.some((x) => x.node_id === f.node_id && x.message === f.message)) out.push(f);
         }
     }
     const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
@@ -689,12 +842,37 @@ export function checkFlow(graph, store, types, { actions = false, to = null, mov
             if (!LINK_VERBS.some(([v]) => v === c.verb)) err('unknown_link', c.verb ? `“${c.verb}” is not a link.` : 'Choose the link.', 'verb');
             if (!String(c.target || '').trim()) err('no_target', 'Say which record to link to.', 'target');
         }
+        if (n.type === 'convert') {
+            const changes = reach.length > 0;
+            for (const p of convertProblems({ ...c, original: convertOriginal(c, changes) }, store, types, statuses, these, changes)) {
+                err(p.code, p.message, p.field);
+            }
+        }
         if (n.type === 'set-field' && c.field === 'resolution' && !/\$\{/.test(String(c.value || ''))) {
             const problem = resolutionProblem(store, types, reach, String(c.value || '').trim());
             if (problem) err(problem.code, problem.message, 'value');
         }
+        const params = n.type === 'run-automation' && c.params && typeof c.params === 'object' ? c.params : {};
+        if (n.type === 'run-automation') {
+            if (!c.automation) err('no_automation', 'Choose the automation.', 'automation');
+            else if (!configuredAutomations().some((a) => a?.id === c.automation)) {
+                err('unknown_automation', `“${c.automation}” is not one of this project's automations.`, 'automation');
+            }
+            // A run that does not wait starts after the save, on the record the
+            // flow ran on: a Convert step that deletes it leaves nothing to run
+            // on (RecordWorkflow.CheckFlow refuses it too).
+            if (!c.wait && nodes.some((x) => x?.type === 'convert' && x.config?.original === 'delete')) {
+                err('runs_on_deleted', 'This runs after the save, but a Convert step deletes the record. Let it wait, or keep the original.', 'wait');
+            }
+            for (const [name, value] of Object.entries(params)) {
+                if (!PARAM_NAME.test(name)) err('bad_param', `The param name “${name}” must start with a letter and use only letters, digits, _ and -.`, 'params');
+                const problem = typeof value === 'string' ? paramTemplateProblem(value) : 'is not text.';
+                if (problem) err('bad_template', `The param ${name} ${problem}`, 'params');
+            }
+        }
         // A reference to a step that is not in the flow, or to a field the records lack.
-        for (const [key, val] of Object.entries(c)) {
+        // An automation's params are templates too, all under `params`.
+        for (const [key, val] of [...Object.entries(c), ...Object.values(params).map((v) => ['params', v])]) {
             if (typeof val !== 'string') continue;
             for (const m of val.matchAll(REF)) {
                 const [scope, name] = m[1].split('.');
@@ -704,6 +882,60 @@ export function checkFlow(graph, store, types, { actions = false, to = null, mov
                 }
             }
         }
+    }
+    return out;
+}
+
+/**
+ * What is wrong with a "Convert to another type" step (STORY-0077), as the
+ * bridge's RecordWorkflow.CheckConvert finds it: a type to convert into that
+ * the project has and still makes, and not the very type the flow is for; a
+ * status of these records for the original, with how it ended when that status
+ * asks; a real link, unless the original is deleted, which is not linked to.
+ */
+function convertProblems(c, store, types, statuses, these, moves = false) {
+    const out = [];
+    const into = parseInto(c.into);
+    const target = into && (into.store === 'bugs' || into.store === 'backlog') ? typeInfo(into.store, into.type) : null;
+    if (!c.into) out.push({ code: 'no_target_type', message: 'Choose the type to convert into.', field: 'into' });
+    else if (!target) out.push({ code: 'unknown_type', message: `“${c.into}” is not a type here.`, field: 'into' });
+    else if (target.retired) out.push({ code: 'retired_type', message: `${target.label} is retired: it makes no new records.`, field: 'into' });
+    else if (store === into.store && (types || []).includes(into.type)
+             && (types.length === 1 || types.length < allTypes(store).length)) {
+        // A flow for some of the store's types, the target among them, would be
+        // refused on those records when it runs. One for every type (the bug
+        // store's moves, a flow for any record) is left to that refusal.
+        const word = typeWithArticle(store, into.type);
+        out.push({ code: 'same_type', message: types.length === 1
+            ? `This converts ${these} into ${these}. Choose another type.`
+            : `This flow is also for ${word}, which it cannot convert into ${word}. Choose another type.`, field: 'into' });
+    }
+    // The flow changes the status itself: the original is where it puts it,
+    // so this step only leaves it there or deletes it (RecordWorkflow.CheckConvert).
+    if (moves && !['delete', 'keep'].includes(c.original)) {
+        out.push({ code: 'status_twice', field: 'original',
+            message: 'This flow changes the status already. Choose “Leave it as it is” to keep the original where the flow moves it, or delete it.' });
+    }
+    const status = convertMoves(c);
+    if (status === null && !['delete', 'keep'].includes(c.original)) {
+        out.push({ code: 'unknown_original', message: 'Choose what happens to the original.', field: 'original' });
+    } else if (status) {
+        if (!statuses.has(status)) {
+            out.push({ code: 'unknown_status', message: `“${status}” is not a status of ${these}.`, field: 'original' });
+        } else if (asksResolution(store, types, status)) {
+            // None chosen is the one the step shows, and that is always allowed (convertResolution).
+            const value = String(c.resolution || '').trim();
+            if (value && !/\$\{/.test(value)) {
+                const problem = resolutionProblem(store, types, [status], value);
+                if (problem) out.push({ ...problem, field: 'resolution' });
+            }
+        }
+    }
+    // A link picked before "Delete it" stays in the step, hidden (the editor
+    // keeps hidden values). A deleted original is not linked to when it runs
+    // (runFlow), so that leftover is ignored, not refused.
+    if (c.link && c.original !== 'delete' && !LINK_VERBS.some(([v]) => v === c.link)) {
+        out.push({ code: 'unknown_link', message: `“${c.link}” is not a link.`, field: 'link' });
     }
     return out;
 }
@@ -795,7 +1027,10 @@ function test(record, { field, op, value }, ctx) {
 /**
  * Run one flow over a record. Resolves what it would change —
  * `{ status, set: {field: value}, fields: {name: value}, comments: [text],
- *    tag, message }` — or `null` when a prompt was cancelled. Writes nothing.
+ *    tag, message }` — or `null` when a prompt was cancelled. Writes nothing
+ * itself — but a "Run an automation" step that waits runs its automation NOW,
+ * before any save, and what it did is not taken back if a later prompt is
+ * cancelled or the save is refused (docs/automations.md says so).
  *
  * @param {object} graph   the outline graph
  * @param {object} o
@@ -806,12 +1041,25 @@ function test(record, { field, op, value }, ctx) {
  * @param {string} [o.said]  the comment the move asked for before the flow ran
  * @param {Function} [o.pick]  `(question) => Promise<{ref, title}|null>` for a
  *                              record question; the record picker by default
+ * @param {Function} [o.runAutomation]  `({automation, store, id, params}) =>
+ *                              Promise<{ok, output, error}>` for a "Run an
+ *                              automation" step that waits; the bridge by default
+ * @param {boolean} [o.moveFlow]  a move runs this flow, so it changes the
+ *                              status: a Convert step left unset leaves the
+ *                              original where the move puts it (convertOriginal)
+ *
+ * A "Run an automation" step that does not wait is only COLLECTED, in
+ * `automations`: the patch functions start it once the save has worked.
  */
-export async function runFlow(graph, { store, record, ask, message, said = '', pick = null }) {
+export async function runFlow(graph, { store, record, ask, message, said = '', pick = null, runAutomation = null, moveFlow = false }) {
     const nodes = new Map((graph?.nodes || []).map((n) => [n.id, n]));
+    // Does the flow change the status itself? As checkFlow and the bridge read it.
+    const changesStatus = moveFlow || [...nodes.values()].some((n) => n?.type === 'set-status' && n?.config?.status);
     const next = (id, port = 'out') => (graph?.connections || [])
         .find((c) => c.source === id && (c.sourcePort || 'out') === port)?.target;
-    const out = { status: null, set: {}, fields: {}, comments: [], tag: '', message: null, links: [] };
+    const out = { status: null, set: {}, fields: {}, comments: [], tag: '', message: null, links: [], convert: null, automations: [] };
+    const twice = () => new Error('This flow changes the status and also moves the original it converts. '
+        + 'Set its Convert step to “Leave it as it is” in Settings › Workflow.');
     const inputs = {};
     const custom = (name) => !SETTABLE[store].some(([n]) => n === name);
     // The record as the flow has changed it so far, so a later condition sees an
@@ -885,12 +1133,86 @@ export async function runFlow(graph, { store, record, ask, message, said = '', p
                 out.links.push({ verb: c.verb, target, ...(note ? { note } : {}) });
                 break;
             }
-            case 'set-status': out.status = c.status; break;
+            case 'set-status':
+                // A convert step that moved the original already: two steps
+                // would fight over its status, the resolution worked out for the
+                // other one (checkFlow refuses the pair; this is a flow saved before).
+                if (out.convert?.original === 'status') throw twice();
+                out.status = c.status;
+                break;
+            case 'convert': {
+                // Collected like the rest: the save writes the new record first,
+                // then the original with everything else the flow changed (STORY-0077).
+                const into = parseInto(c.into);
+                if (!into) throw new Error(`“${n.label || 'Convert to another type'}” has no type to convert into.`);
+                if (out.convert) throw new Error('This flow converts the record twice. A record is converted once.');
+                const type = record?.type || (store === 'bugs' ? 'bug' : 'story');
+                // One line: a title with a break in it would split the record's frontmatter.
+                const title = renderTemplate(c.title || '${record.title}', ctx).replace(/[\r\n]+/g, ' ').trim();
+                const part = { store: into.store, type: into.type, title: title || String(record?.title || '') };
+                const original = convertOriginal(c, changesStatus);
+                const moves = convertMoves({ original });
+                if (moves === null) part.original = original;       // delete, or keep
+                else if (out.status) throw twice();
+                else {
+                    // Kept, and put down — the type's own put-down status unless the step names one.
+                    const status = moves || putDownStatus(store, type);
+                    part.original = 'status';
+                    // Named, always: a record already in that status gets no
+                    // `status` in the patch, and the bridge must not read that
+                    // as "left to it" and put the record down instead.
+                    part.status = status;
+                    out.status = status;
+                    // "Put it down" shows no resolution: each type's own default.
+                    const how = convertResolution(store, type, status, moves ? c.resolution : '');
+                    if (how) out.set.resolution = how;
+                }
+                if (c.link && part.original !== 'delete') part.link = c.link;
+                out.convert = part;
+                break;
+            }
+            case 'run-automation': {
+                const params = {};
+                for (const [k, v] of Object.entries(c.params && typeof c.params === 'object' ? c.params : {})) {
+                    params[k] = renderTemplate(v, ctx);
+                }
+                if (!c.wait) { out.automations.push({ automation: c.automation, params }); break; }
+                // Waiting: it runs now, through the bridge. A failure stops the
+                // action before anything is saved (ALL OR NOTHING, above).
+                const label = configuredAutomations().find((a) => a?.id === c.automation)?.label || c.automation || n.label;
+                const got = await (runAutomation || runAutomationNow)({ automation: c.automation, store, id: Number(record?.id) || 0, params });
+                if (!got?.ok) throw automationFailed(label, got);
+                Object.assign(inputs, outputInputs(n.id, got.output));
+                break;
+            }
             default: break;
         }
         at = next(at, port);
     }
     return out;
+}
+
+/**
+ * How a converted original ended, when the status it is kept in asks: the one
+ * chosen, else the one the step's settings show (`convertEnding` of the type's
+ * put-down status) where this status allows it, else this status's own. ''
+ * when the status asks for none.
+ */
+export function convertResolution(store, type, status, chosen = '') {
+    const allowed = resolutionsFor(store, type, status).map((r) => r.name);
+    if (!allowed.length) return '';
+    const word = String(chosen || '').trim();
+    if (word) return word;
+    const shown = convertEnding(store, type, putDownStatus(store, type));
+    return allowed.includes(shown) ? shown : convertEnding(store, type, status);
+}
+
+/** The resolution a conversion proposes for an original kept in `status`: it
+ *  lives on in the new record, so `duplicate` where the status allows it, as a
+ *  convert has always linked the two; else the status's own default. */
+export function convertEnding(store, type, status) {
+    const allowed = resolutionsFor(store, type, status).map((r) => r.name);
+    return allowed.includes('duplicate') ? 'duplicate' : defaultResolutionFor(store, type, status);
 }
 
 /** The record picker, over every store this deployment has, minus the record itself. */
@@ -939,6 +1261,9 @@ export function resolutionField(store = null, type = null, to = null, only = nul
     };
 }
 
+// A convert step that keeps and moves the original says how it ended itself
+// (STORY-0077) — but only when it RAN: planMove checks that after the flow, so
+// a branch that ends the record without converting still asks.
 const touchesResolution = (graph) => (Array.isArray(graph?.nodes) ? graph.nodes : [])
     .some((n) => (n?.type === 'set-field' || n?.type === 'clear-field') && n?.config?.field === 'resolution');
 
@@ -955,8 +1280,9 @@ const touchesResolution = (graph) => (Array.isArray(graph?.nodes) ? graph.nodes 
  * @param {Function} o.askMessage  `(prompt, {resolution}) => Promise<{comment, resolution?}|{tagRecentComment}|null>`;
  *                  given `resolution` (the value to offer first), the dialog asks for it too
  * @param {Function} [o.pick]   the record picker, for a flow's record question (tests)
+ * @param {Function} [o.runAutomation]  runs a waiting automation step (tests); the bridge by default
  */
-export async function planMove({ store, record, move, ask, askMessage, pick = null }) {
+export async function planMove({ store, record, move, ask, askMessage, pick = null, runAutomation = null }) {
     let msg = null;              // {comment} | {tagRecentComment: true}
     // A named flow (STORY-0028), or one stored inside the move the old way.
     const graph = flowGraph(move.flow);
@@ -981,12 +1307,20 @@ export async function planMove({ store, record, move, ask, askMessage, pick = nu
     if (move.message) {
         if ((await message('')) == null) return null;
     }
-    const run = graph ? await runFlow(graph, { store, record, ask, message: msg ? null : message, said: msg?.comment || '', pick }) : null;
+    const run = graph ? await runFlow(graph, { store, record, ask, message: msg ? null : message, said: msg?.comment || '', pick, runAutomation, moveFlow: !!move.to }) : null;
     if (graph && !run) return null;
+    // A convert step that moved the original (STORY-0077) owns its status and
+    // its resolution. A move's own target would fight it, as a "Change the
+    // status" step does (runFlow refuses that pair; checkFlow points at it).
+    const converted = run?.convert?.original === 'status';
+    if (converted && move.to && move.to !== run.status) {
+        throw new Error('This move\'s flow also moves the original it converts. '
+            + 'Set its Convert step to “Leave it as it is” in Settings › Workflow.');
+    }
     const patch = {};
     const status = run?.status || move.to;
     if (status && status !== record.status) patch.status = status;
-    if (decides && endsRecord(store, type, record?.status, status)) {
+    if (decides && !converted && endsRecord(store, type, record?.status, status)) {
         // The word was asked for where the move was PLANNED to go; a branch of
         // its flow may have ended it somewhere else, whose list (STORY-0064)
         // does not hold that word — the bridge would refuse it, so ask again.
@@ -1016,6 +1350,11 @@ export async function planMove({ store, record, move, ask, askMessage, pick = nu
     else if (msg?.tagRecentComment) patch.tagRecentComment = true;
     if (run?.tag) patch.commentNote = run.tag;
     if (run?.links.length) patch.addLinks = run.links;
+    // The new record (STORY-0077): the bridge writes it first, in this same save.
+    if (run?.convert) patch.convert = run.convert;
+    // Automations that do not wait (STORY-0078): started once this patch has
+    // saved, by the patch functions, and never sent to the bridge with it.
+    if (run?.automations.length) patch.automations = run.automations;
     return patch;
 }
 

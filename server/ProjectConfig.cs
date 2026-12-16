@@ -108,12 +108,18 @@ class ProjectConfig
     /// name — "Alice" and "alice" are one person, and a second entry for them
     /// would silently split the assignee list in two.
     /// </summary>
-    /// <returns>the stored entry.</returns>
-    public JsonObject Upsert(string name, string? agent = null)
+    /// <returns>the stored entry, or null when project.json does not parse:
+    /// it is never written over, or a hand edit gone wrong would cost the whole
+    /// roster (and every other setting in the file) the next time anybody's
+    /// name was synced. <paramref name="written"/> is the file as written, for a
+    /// caller that tells the watcher the write was its own.</returns>
+    public JsonObject? Upsert(string name, string? agent, out string? written)
     {
+        written = null;
         lock (_gate)
         {
-            var doc = Read() ?? new JsonObject();
+            if (!TryReadStrict(out var doc, out _)) return null;
+            doc ??= new JsonObject();
             var list = doc["collaborators"] as JsonArray ?? new JsonArray();
 
             JsonObject? found = null;
@@ -150,17 +156,56 @@ class ProjectConfig
             }
 
             doc["collaborators"] = list;
-            Write(doc);
+            written = Write(doc);
             return (JsonObject)found.DeepClone();
         }
     }
 
-    /// <summary>Replace the whole roster — what the Settings editor saves.</summary>
-    public JsonArray SetCollaborators(JsonArray next)
+    /// <summary>
+    /// Add a person a record was just assigned to (TeamGrowth.cs, STORY-0076),
+    /// unless the roster already knows the name — as a person, or as somebody's
+    /// agent, compared case-insensitively. The entry has no agent: nobody chose
+    /// one, and the Team editor offers the derived name when it is wanted.
+    /// </summary>
+    /// <returns>the file as written, or null when nothing was: the name was
+    /// known (<paramref name="failed"/> false), or project.json does not parse
+    /// and must not be written over (<paramref name="failed"/> true, so the
+    /// caller can try again once it does).</returns>
+    public string? AddPerson(string name, out bool failed)
+    {
+        failed = false;
+        var clean = name.Trim();
+        if (clean.Length == 0) return null;
+        lock (_gate)
+        {
+            if (!TryReadStrict(out var doc, out _)) { failed = true; return null; }
+            doc ??= new JsonObject();
+            var list = doc["collaborators"] as JsonArray ?? new JsonArray();
+            foreach (var c in list)
+            {
+                var who = (c?["name"]?.GetValue<string>() ?? "").Trim();
+                var agent = (c?["agent"]?.GetValue<string>() ?? "").Trim();
+                // An entry with no agent still has one where agents are
+                // assignable: the derived name (Assignees(), SetCollaborators).
+                if (agent.Length == 0 && AgentsAssignable && who.Length > 0) agent = AgentNameFor(who);
+                if (string.Equals(who, clean, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(agent, clean, StringComparison.OrdinalIgnoreCase)) return null;
+            }
+            list.Add(new JsonObject { ["name"] = clean, ["added"] = Md.Today() });
+            doc["collaborators"] = list;
+            return Write(doc);
+        }
+    }
+
+    /// <summary>Replace the whole roster — what the Settings editor saves.
+    /// Refused, with the reason, when project.json does not parse (see
+    /// <see cref="Upsert"/>).</summary>
+    public (JsonArray? Saved, string? Why, string? Written) SetCollaborators(JsonArray next)
     {
         lock (_gate)
         {
-            var doc = Read() ?? new JsonObject();
+            if (!TryReadStrict(out var doc, out var why)) return (null, why, null);
+            doc ??= new JsonObject();
             var cleaned = new JsonArray();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var c in next)
@@ -176,8 +221,8 @@ class ProjectConfig
                 });
             }
             doc["collaborators"] = cleaned;
-            Write(doc);
-            return (JsonArray)cleaned.DeepClone();
+            var written = Write(doc);
+            return ((JsonArray)cleaned.DeepClone(), null, written);
         }
     }
 
@@ -448,7 +493,9 @@ class ProjectConfig
         if (!File.Exists(Path)) return true;
         try
         {
-            doc = JsonNode.Parse(File.ReadAllText(Path)) as JsonObject;
+            // Read sharing writes: an editor or git holding the file must not
+            // turn a read into an exception for the caller to catch.
+            doc = JsonNode.Parse(ReadShared()) as JsonObject;
             if (doc is null) { why = "project.json is not a JSON object"; return false; }
             return true;
         }
@@ -466,23 +513,110 @@ class ProjectConfig
         }
     }
 
+    /// <summary>Set several top-level keys in one write, for blocks that must
+    /// change together (the automations and the triggers that run them).</summary>
+    public void SetKeys(params (string Key, JsonNode Value)[] keys)
+    {
+        lock (_gate)
+        {
+            var doc = Read() ?? new JsonObject();
+            foreach (var (key, value) in keys) doc[key] = value.DeepClone();
+            Write(doc);
+        }
+    }
+
     /// <summary>The whole document, for the UI to render and for future keys.</summary>
     public JsonObject Document() => Read() ?? new JsonObject { ["collaborators"] = new JsonArray() };
+
+    /// <summary>Run <paramref name="work"/> while no other roster write can
+    /// happen: for a check of the file followed by something that relies on it
+    /// still holding (Store.CommitAfterSave).</summary>
+    public T Exclusive<T>(Func<T> work)
+    {
+        lock (_gate) return work();
+    }
+
+    /// <summary>The file's text as it is now, or null when there is none or it
+    /// cannot be read.</summary>
+    public string? Text()
+    {
+        try { return File.Exists(Path) ? ReadShared() : null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
 
     JsonObject? Read()
     {
         if (!File.Exists(Path)) return null;
-        try { return JsonNode.Parse(File.ReadAllText(Path)) as JsonObject; }
+        try { return JsonNode.Parse(ReadShared()) as JsonObject; }
         catch (JsonException) { return null; }
+        catch (FileNotFoundException) { return null; }
     }
 
-    void Write(JsonObject doc)
+    /// <summary>
+    /// The file's text, sharing it with whoever else has it open. Every request
+    /// reads project.json, and BugDesk itself writes it as a side effect of
+    /// saving a record (TeamGrowth.cs): a read that met that write, or an
+    /// editor or git holding the file, used to throw and answer 500 for a
+    /// request that had nothing to do with it. A lock that outlasts the retries
+    /// is somebody else's long write, and is still an error.
+    /// </summary>
+    string ReadShared()
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var fs = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var sr = new StreamReader(fs);
+                return sr.ReadToEnd();
+            }
+            catch (IOException) when (attempt < 8 && File.Exists(Path))
+            {
+                Thread.Sleep(15 * (attempt + 1));
+            }
+        }
+    }
+
+    /// <returns>the text written, for a caller that tells the watcher it was ours.</returns>
+    string Write(JsonObject doc)
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
-        File.WriteAllText(Path, doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
+        var text = doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n";
+        WriteAtomically(text);
         // A write inside the file's own timestamp tick would otherwise leave the
         // table, or the numbering it is built with, as they were before.
         _types = null;
         _numbering = null;
+        return text;
+    }
+
+    /// <summary>
+    /// Write the whole file at once: into a temporary file beside it, then
+    /// renamed over it. A reader sees the old file or the new one, never half of
+    /// one, and is never locked out while it is written. The temporary name does
+    /// not match the watcher's filter, so only the rename is seen. Where the
+    /// rename is refused (another program has the file open without sharing
+    /// deletes), it is written in place as before.
+    /// </summary>
+    void WriteAtomically(string text)
+    {
+        var tmp = $"{Path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, text);
+            for (var attempt = 0; ; attempt++)
+            {
+                try { File.Move(tmp, Path, overwrite: true); return; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 5)
+                {
+                    Thread.Sleep(15 * (attempt + 1));
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            try { File.Delete(tmp); } catch (Exception) { /* left behind; harmless */ }
+            File.WriteAllText(Path, text);
+        }
     }
 }

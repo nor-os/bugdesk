@@ -215,6 +215,92 @@ export function lifecycleLayout(statuses, actions) {
 }
 
 /**
+ * How narrow a column of the lifecycle strip may get, in px (BUG-0023). An
+ * arrow's label sits over its track and takes no room in the grid, so the
+ * columns would otherwise size from the chevrons alone and a long label on a
+ * short arrow ("Send back for more information", from the status before) be
+ * cut to a few letters. A label has from its arrow's first column centre to
+ * its last column's right edge, `hi - lo + 0.5` columns: the floor is the
+ * widest label divided by that, and the strip scrolls sideways past it. A
+ * status's chevron has its one column, less its padding and point, so the
+ * longest status label counts too. Text is measured at the labels' own font
+ * when the page can (`textWidth`); otherwise it is a generous guess, since
+ * wide letters (W, M) run well past the average. The caps keep one very long
+ * label from making every column huge — that one is cut and has its whole
+ * text in the tooltip. A status label gets a higher cap than an action's: it
+ * has a single column, so a cap of 140px would still cut an ordinary long
+ * status ("Waiting for the customer" needs about 150px in Segoe UI), while
+ * an action label over a one-column arrow can be far longer than that.
+ *
+ * @param {{label?: string, lo: number, hi: number}[]} arrows  from lifecycleLayout
+ * @param {string[]} [chevrons]  the status labels
+ * @param {(text: string, px: number, kind: 'action' | 'status') => number} [textWidth]
+ *        px wide at a font size, for an action's or a status's label
+ * @returns {number}
+ */
+export function stripColumnFloor(arrows, chevrons = [], textWidth = guessTextWidth) {
+    const MIN = 64;
+    const ACTION_MAX = 140;
+    const STATUS_MAX = 180;
+    let need = MIN;
+    for (const x of arrows || []) {
+        // 10.5px, with the label's 6px padding each side.
+        const text = textWidth(x.label || 'Untitled', 10.5, 'action') + 12;
+        need = Math.max(need, Math.min(ACTION_MAX, Math.ceil(text / (x.hi - x.lo + 0.5))));
+    }
+    // 11px, with the chevron's 14px padding each side.
+    for (const s of chevrons || []) {
+        need = Math.max(need, Math.min(STATUS_MAX, Math.ceil(textWidth(String(s || ''), 11, 'status') + 28)));
+    }
+    return need;
+}
+
+/** About 0.68em a letter (7px at 10.5px): above the average, so most labels with wide letters still fit. */
+function guessTextWidth(text, px) {
+    return text.length * px * 0.68;
+}
+
+let measureCtx = null;
+let measureFrom = null;                            // the OffscreenCanvas class measureCtx came from
+/**
+ * A text measurer for the strip's labels, from a canvas, or null where there
+ * is none to measure with (the guess is used then). Each kind is measured at
+ * the font of a label of that kind already drawn (`els`): its style, weight,
+ * size and family, plus its letter-spacing, so a bold or spaced label is not
+ * measured narrower than it shows. Without such a label the family of the
+ * other one is used, at the size the floor asks for.
+ *
+ * @param {{action?: Element | null, status?: Element | null}} els
+ * @returns {((text: string, px: number, kind: 'action' | 'status') => number) | null}
+ */
+export function textMeasurer(els = {}) {
+    const any = els.action || els.status;
+    const win = any?.ownerDocument?.defaultView;
+    const Canvas = win?.OffscreenCanvas ?? globalThis.OffscreenCanvas;
+    if (!win || typeof Canvas === 'undefined') return null;
+    if (!measureCtx || measureFrom !== Canvas) {
+        measureCtx = new Canvas(1, 1).getContext('2d');
+        measureFrom = Canvas;
+    }
+    if (!measureCtx) return null;
+    const fontOf = (el) => {
+        const cs = win.getComputedStyle(el || any);
+        const spacing = parseFloat(cs.letterSpacing);
+        return {
+            style: cs.fontStyle || 'normal', weight: cs.fontWeight || '400',
+            size: el ? parseFloat(cs.fontSize) || 0 : 0, family: cs.fontFamily || 'sans-serif',
+            spacing: Number.isFinite(spacing) ? spacing : 0,
+        };
+    };
+    const fonts = { action: fontOf(els.action), status: fontOf(els.status) };
+    return (text, px, kind) => {
+        const f = fonts[kind] || fonts.action;
+        measureCtx.font = `${f.style} ${f.weight} ${f.size || px}px ${f.family}`;
+        return measureCtx.measureText(text).width + f.spacing * [...text].length;
+    };
+}
+
+/**
  * Whether a fold of the tree is open (STORY-0074). `key` is `src:<id>` (a
  * source: `p` the project, `t` the tracker) or `store:<id>|<store>`. A fold
  * the user opened or closed stays as they left it (`open`). Otherwise a store
@@ -471,6 +557,13 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
      * The type's lifecycle above its actions: the statuses as chevrons, by
      * their labels in the table, and the actions as arrows or badges
      * (lifecycleLayout), each a button that selects its action.
+     *
+     * An arrow is two lines (BUG-0023): its label on top, starting where the
+     * arrow starts, and under it the track with the line, the dots and the
+     * head. Drawn on one line, the label sat on the arrow and the dots and
+     * head ran over it — a short arrow was all label and head. The label may
+     * run on to the right edge of the arrow's columns, never past it: an
+     * arrow beside it in the same row starts in a later column.
      */
     const renderStrip = (t, list) => {
         const wf = S().wf;
@@ -478,6 +571,7 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
         const labelOf = (s) => wf.statusLabelOf(t.store, t.type, s);
         const lay = lifecycleLayout(statuses, list.map((a) => ({ id: a.id, label: a.label, when: a.when, to: statusStep(flowById(a.flow)?.flow) })));
         const n = statuses.length;
+        const columns = (measure) => `repeat(${Math.max(n, 1)}, minmax(${stripColumnFloor(lay.arrows, statuses.map(labelOf), measure)}px, 1fr))`;
         const at = (lo, hi, c) => (((c - lo) + 0.5) / (hi - lo + 1)) * 100;
         const finished = (s) => (wf.finished ? wf.finished(t.store, t.type, s) : false);
         const chevrons = statuses.map((s, i) => `<span class="bd-wf__chev${finished(s) ? ' is-finished' : ''}" data-status="${esc(s)}"
@@ -486,12 +580,16 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
             const w = (c) => at(x.lo, x.hi, c).toFixed(2);
             const dir = x.to === x.hi ? 'right' : x.to === x.lo ? 'left' : 'down';
             const words = `${x.label || 'Untitled'}: from ${x.from.map((i) => labelOf(statuses[i])).join(', ')} to ${labelOf(statuses[x.to])}`;
+            // The label's box starts at the arrow's left end and is capped at
+            // what is left of the arrow's columns from there.
             return `<button type="button" class="bd-wf__arrow${x.back ? ' is-back' : ''}${picked[view] === x.id ? ' is-selected' : ''}" data-pick="${esc(x.id)}"
                         style="grid-column:${x.lo + 1} / ${x.hi + 2};grid-row:${x.row + 2}" title="${esc(words)}" aria-label="${esc(words)}">
-                <span class="bd-wf__line" style="left:${w(x.lo)}%;right:${(100 - at(x.lo, x.hi, x.hi)).toFixed(2)}%"></span>
-                ${x.from.map((c) => `<span class="bd-wf__dot" style="left:${w(c)}%"></span>`).join('')}
-                <span class="bd-wf__ahead bd-wf__ahead--${dir}" style="left:${w(x.to)}%"></span>
-                <span class="bd-wf__alabel">${esc(x.label || 'Untitled')}</span>
+                <span class="bd-wf__alabel" style="left:${w(x.lo)}%;max-width:${(100 - at(x.lo, x.hi, x.lo)).toFixed(2)}%">${esc(x.label || 'Untitled')}</span>
+                <span class="bd-wf__track">
+                    <span class="bd-wf__line" style="left:${w(x.lo)}%;right:${(100 - at(x.lo, x.hi, x.hi)).toFixed(2)}%"></span>
+                    ${x.from.map((c) => `<span class="bd-wf__dot" style="left:${w(c)}%"></span>`).join('')}
+                    <span class="bd-wf__ahead bd-wf__ahead--${dir}" style="left:${w(x.to)}%"></span>
+                </span>
             </button>`;
         }).join('');
         const badgeWord = (b) => (b.why === 'still' ? 'changes no status'
@@ -503,14 +601,29 @@ export async function mountWorkflowPage(el, { eventBus = null, actions = null } 
         $('strip').innerHTML = `
             <div class="bd-wf__striphead"><span class="bd-wf__subhead">Lifecycle</span>
                 <span class="td-dim">— each arrow is an action, from where it is offered to where it goes</span></div>
-            <div class="bd-wf__life" style="grid-template-columns:repeat(${Math.max(n, 1)}, minmax(64px, 1fr))">${chevrons}${arrows}</div>
+            <div class="bd-wf__life" style="grid-template-columns:${columns()}">${chevrons}${arrows}</div>
             ${badges ? `<div class="bd-wf__badges"><span class="td-dim">In any status, or no status change:</span>${badges}</div>` : ''}`;
+        // Drawn with the guess first: the labels' real font is only known once
+        // they are on the page. Then measured at that font, and again once the
+        // web fonts have loaded, since until then the canvas measures the
+        // fallback font and the columns could come out too narrow.
+        const life = $('strip').querySelector('.bd-wf__life');
+        const fit = () => {
+            if (!life.isConnected) return;
+            const measure = textMeasurer({ action: life.querySelector('.bd-wf__alabel'), status: life.querySelector('.bd-wf__chev') });
+            if (measure) life.style.gridTemplateColumns = columns(measure);
+        };
+        fit();
+        const fonts = life.ownerDocument.fonts;
+        if (fonts && fonts.status !== 'loaded') fonts.ready?.then(fit, () => {});
     };
 
     const massChoices = (t) => [
         ['assignee', 'Change assignee'],
         ['status', 'Change status to…'],
-        ...listOf(t).filter((a) => a.id && !statusStep(flowById(a.flow)?.flow)).map((a) => [`action:${a.id}`, a.label || a.id]),
+        // Not an action that converts its record (STORY-0077): that is done one record at a time.
+        ...listOf(t).filter((a) => a.id && !statusStep(flowById(a.flow)?.flow) && !WF.convertsIn(flowById(a.flow)?.flow))
+            .map((a) => [`action:${a.id}`, a.label || a.id]),
     ];
     const massOf = (t) => {
         const list = S().draft.massActions?.[t.store]?.[t.type];

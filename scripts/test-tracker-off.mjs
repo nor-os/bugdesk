@@ -231,6 +231,109 @@ await t('Behaviour\'s Reset switches the Tracker back on, asking first; on alrea
     assert.equal(typeof def.reset, 'function', 'the Behaviour row has no reset');
 });
 
+await t('the switch-off and switch-on dialogs say it in plain paragraphs, with no tags showing (BUG-0024)', async () => {
+    // The real FlexDesk dialog, so what is checked is what a person reads:
+    // openConfirm sets the message as text, which is why markup showed.
+    for (const next of [false, true]) {
+        const before = calls.length;
+        const pending = setting.switchTracker(next, { reload: () => { throw new Error('reloaded on Cancel'); } });
+        await tick(); await tick();
+        const body = [...document.querySelectorAll('.twm-modal__body--text')].at(-1);
+        assert.ok(body, `no ${next ? 'switch-on' : 'switch-off'} dialog`);
+        const text = body.textContent;
+        assert.ok(!/<\/?[a-z][^>]*>/i.test(text), `the dialog shows tags: ${text}`);
+        assert.match(text, next ? /^BugDesk reloads to bring the Tracker back/ : /^BugDesk reloads to take the Tracker out/);
+        assert.match(text, /\n\n/, 'its two paragraphs run together');
+        if (!next) assert.match(text, /\n\nNothing is deleted/);
+        // FlexDesk's confirm is a fixed 380 by 180 and does not grow with its
+        // text; about 170 characters is the four lines that fit without
+        // scrolling. jsdom lays nothing out, so the length stands in for it.
+        assert.ok(text.length <= 170, `the message is ${text.length} characters, too long to fit the dialog`);
+        const cancel = [...document.querySelectorAll('button')].filter((b) => /^Cancel$/i.test(b.textContent.trim())).at(-1);
+        assert.ok(cancel, 'no Cancel button');
+        cancel.click();
+        assert.equal(await pending, false);
+        assert.equal(calls.length, before, 'Cancel saved something');
+    }
+});
+
+await t('no confirm dialog in ui/js passes markup as its message, which it would show as text (BUG-0024)', async () => {
+    const { readdirSync, readFileSync } = await import('node:fs');
+    const files = readdirSync(UI, { recursive: true }).filter((f) => String(f).endsWith('.js')).map((f) => join(UI, String(f)));
+    // A confirm is found by what it is given, not by the name it is called
+    // under: switchTracker calls openConfirm as `ask`, and a test passes its
+    // own. So every object literal with a confirmLabel counts. One pass over
+    // the file keeps the braces of each object, skipping comments, strings,
+    // regexes and template text so a brace or quote in them is not counted.
+    const confirmObjects = (src) => {
+        const out = [];
+        const braces = []; // [start, isConfirm] of each open "{" in code
+        const modes = ['code']; // 'code' or 'tpl'; "${" in a template pushes code
+        let prev = '';
+        for (let i = 0; i < src.length; i++) {
+            const c = src[i];
+            if (modes.at(-1) === 'tpl') {
+                if (c === '\\') i++;
+                else if (c === '`') { modes.pop(); prev = '`'; }
+                else if (c === '$' && src[i + 1] === '{') { modes.push('code'); braces.push([i + 1, false, 'interp']); i++; }
+                continue;
+            }
+            if (c === '/' && src[i + 1] === '/') { i = src.indexOf('\n', i); if (i < 0) break; continue; }
+            if (c === '/' && src[i + 1] === '*') { i = src.indexOf('*/', i + 2) + 1; if (i <= 0) break; continue; }
+            if (c === '\'' || c === '"') {
+                for (i++; i < src.length && src[i] !== c; i++) if (src[i] === '\\') i++;
+                prev = c; continue;
+            }
+            if (c === '`') { modes.push('tpl'); continue; }
+            if (c === '/' && (prev === '' || '(,=:[!&|?{};'.includes(prev))) {
+                // A regex literal, up to its closing slash outside a [class].
+                let cls = false;
+                for (i++; i < src.length; i++) {
+                    if (src[i] === '\\') i++;
+                    else if (src[i] === '[') cls = true;
+                    else if (src[i] === ']') cls = false;
+                    else if (src[i] === '/' && !cls) break;
+                }
+                prev = '/'; continue;
+            }
+            if (c === '{') braces.push([i, false, 'obj']);
+            else if (c === '}') {
+                const open = braces.pop();
+                if (open?.[2] === 'interp') { modes.pop(); continue; }
+                if (open?.[1]) out.push(src.slice(open[0], i + 1));
+            } else if (c === 'c' && src.startsWith('confirmLabel', i) && !/\w/.test(src[i - 1] || '') && braces.length) {
+                braces.at(-1)[1] = true;
+            }
+            if (!/\s/.test(c)) prev = c;
+        }
+        return out;
+    };
+    // A message held in a variable (`message,` or `message: what`) is checked
+    // where that variable is set, in the same file.
+    const messageText = (src, obj) => {
+        const m = /\bmessage\s*(?::\s*([A-Za-z_$][\w$]*)\s*[,}]|[,}])/.exec(obj);
+        if (!m) return { text: obj, resolved: false };
+        const name = m[1] || 'message';
+        const decl = new RegExp(`\\b(?:const|let|var)\\s+${name.replace(/\$/g, '\\$')}\\s*=([\\s\\S]*?);\\s*\\n`).exec(src);
+        return { text: obj + (decl ? decl[1] : ''), resolved: !!decl };
+    };
+    // Real HTML tags only: a placeholder such as <name> in a hint is meant to be read.
+    const tag = /<\/?(p|br|b|i|em|strong|span|div|code|a|ul|ol|li|small|pre|kbd)(\s[^>]*)?\/?>/i;
+    const scan = (file, src) => confirmObjects(src).map((obj) => ({ file, obj, ...messageText(src, obj) }));
+
+    // The scan itself first: a message built in a variable, under another name.
+    const planted = scan('planted.js', "const what = '<p>Gone</p>';\nconst ok = await ask({ title: 'x', message: what, confirmLabel: 'Go' });\n");
+    assert.equal(planted.length, 1, 'the scan missed a confirm called under another name');
+    assert.ok(planted[0].resolved && tag.test(planted[0].text), 'the scan missed markup held in a variable');
+
+    const found = files.flatMap((file) => scan(file, readFileSync(file, 'utf8')));
+    assert.ok(found.length >= 8, `found only ${found.length} confirms; the scan is not finding them`);
+    assert.ok(found.some((f) => f.file.endsWith('tracker_setting.js')), 'the Tracker switch\'s confirm was not found');
+    assert.ok(found.filter((f) => f.resolved).length >= 2, 'messages held in variables were not followed');
+    const bad = found.filter((f) => tag.test(f.text)).map((f) => `${f.file}: ${f.obj.slice(0, 120)}`);
+    assert.deepEqual(bad, [], 'confirm messages are text; a blank line separates paragraphs');
+});
+
 await t('switched off for the machine, Getting started names projects.toml, not the switch you cannot press', async () => {
     setTracker(MACHINE_OFF);
     try {

@@ -122,6 +122,7 @@ export const VISIBLE_SETTINGS = new Set([
     'bugdesk.workflow',
     'bugdesk.collaborators',
     'bugdesk.alerts',
+    'bugdesk.automations',
     'bugdesk.git',
     // Read by FlexDesk's managed windows, which BugDesk's floats are.
     'window.animateMinimize',
@@ -168,7 +169,8 @@ const panel = (load) => async (el, { eventBus, ...props } = {}) => (await load()
  *
  *   You           Profile, Behaviour        — your profile, or this browser
  *   This project  Record types, Workflow,   — project.json / bugdesk.json,
- *                 Team, Alerts, Git           committed: everyone who pulls
+ *                 Team, Alerts, Automations,  committed: everyone who pulls
+ *                 Git
  *
  * It used to be FlexDesk's General ("Workspace behavior and notifications")
  * holding everything, with nothing to say that Saving and git or Record types
@@ -176,7 +178,8 @@ const panel = (load) => async (el, { eventBus, ...props } = {}) => (await load()
  * this browser. A category's `section` is the sidebar heading it is listed
  * under; `shared` puts the "applies to everyone" line under its title;
  * `groupOrder` orders its groups where schema order cannot (a FlexDesk row
- * moved onto the page comes first in it). Every
+ * moved onto the page comes first in it); `fill` makes its one editor take
+ * the whole window under the title instead of scrolling as a form. Every
  * project editor is drawn on the page (`type: 'panel'`); none opens a window.
  * FlexDesk's own General and Windows are left with no rows we offer, so the
  * page does not list them.
@@ -188,16 +191,20 @@ export const BUGDESK_SETTINGS_SLICE = {
         { id: 'behaviour', label: 'Behaviour', icon: 'tune', section: 'You', order: 12,
           groupOrder: ['Pages', 'Records', 'Saving', 'Windows'],
           description: 'How BugDesk behaves for you. Other people choose their own.' },
-        { id: 'recordTypes', label: 'Record types', icon: 'schema', section: 'This project', order: 21, shared: true,
+        { id: 'recordTypes', label: 'Record types', icon: 'schema', section: 'This project', order: 21, shared: true, fill: true,
           description: 'Each record type\'s fields and statuses, and how new records of it are named and numbered.' },
         // Its Tracker section is saved to the tracker's own project.json.
-        { id: 'workflow', label: 'Workflow', icon: 'account_tree', section: 'This project', order: 22,
+        { id: 'workflow', label: 'Workflow', icon: 'account_tree', section: 'This project', order: 22, fill: true,
           shared: 'Changes here apply to everyone who pulls this repo — and in the Tracker section, to everyone who uses that tracker.',
           description: 'What each record type can do: its actions, and the flows they run' },
         { id: 'team', label: 'Team', icon: 'group', section: 'This project', order: 23, shared: true,
           description: 'Everyone who can be assigned work on this repo.' },
         { id: 'alerts', label: 'Alerts', icon: 'notifications', section: 'This project', order: 24, shared: true,
           description: 'Rules that raise an alert when a record starts matching a condition.' },
+        // The list is shared; whether a script may run is each machine's (STORY-0078).
+        { id: 'automations', label: 'Automations', icon: 'bolt', section: 'This project', order: 24.5,
+          shared: 'The automations apply to everyone who pulls this repo. Whether a script may run is decided on each machine.',
+          description: 'Scripts and API calls a flow can run, which scripts this machine may start, and how the recent runs went.' },
         { id: 'git', label: 'Git', icon: 'commit', section: 'This project', order: 25, shared: true,
           description: 'Whether each save commits the record it wrote, and whether that commit is pushed.' },
     ],
@@ -227,6 +234,7 @@ export const BUGDESK_SETTINGS_SLICE = {
             workflow: null,
             git: null,
             alerts: null,
+            automations: null,
         },
     },
 
@@ -333,7 +341,7 @@ export const BUGDESK_SETTINGS_SLICE = {
         'bugdesk.collaborators': {
             type: 'panel', category: 'team', group: 'Team',
             label: 'Collaborators',
-            description: 'Everyone who can be assigned work on this repo, from the shared bugdesk.json beside the stores. Setting your name adds you automatically; edit the list here to add someone who has not opened it yet, or to remove someone who has left.',
+            description: 'Everyone who can be assigned work on this repo, from the shared bugdesk.json beside the stores. Setting your name adds you automatically, and so does assigning a record to someone new; edit the list here to add someone who has not opened it yet, or to remove someone who has left.',
             buttonLabel: 'Go to Team',
             icon: 'group',
             defaultValue: null,
@@ -349,6 +357,17 @@ export const BUGDESK_SETTINGS_SLICE = {
             icon: 'notifications',
             defaultValue: null,
             mount: panel(async () => (await import('../ticketdesk/alerts.js')).mountAlertsRules),
+        },
+
+        // Automations (STORY-0078): scripts and API calls a flow runs.
+        'bugdesk.automations': {
+            type: 'panel', category: 'automations', group: 'Automations',
+            label: 'Automations',
+            description: 'Scripts and API calls the project\'s flows can run, from the shared project.json. A script, or an API call that sends one of this machine\'s BUGDESK_SECRET_… variables, runs here only once it is allowed here, and again after it or a script file it names changes. Test one against a record, and see how the recent runs went.',
+            buttonLabel: 'Go to Automations',
+            icon: 'bolt',
+            defaultValue: null,
+            mount: panel(async () => (await import('../ticketdesk/automations_page.js')).mountAutomationsPage),
         },
 
         // Commit after save, push after commit — the Changes tab's two switches.
