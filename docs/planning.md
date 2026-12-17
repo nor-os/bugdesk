@@ -152,14 +152,80 @@ An allocation or booking files its periods as a section of its own:
 ```
 
 A period is a day (`2027-01-05`), a month (`2027-01`) or a year (`2027`). One
-record uses one grain, chosen once, together with its first period. A period
-appears once at most. The record's page edits the section as a grid, and so
-does `POST /api/backlog/{id}/effort` (`{ rows: [{ period, amount }],
-expectUpdated? }`).
+record uses one grain (`grain`), and a period appears once at most.
+
+An allocation's or booking's own page is only what it is: its fields, its
+**Effort** as a list (a line per period, the amount typed in place, × takes it
+off, a line at the foot adds one; each change saves at once), and its History.
+It has no refinement, acceptance criteria, description or comments.
+`POST /api/backlog/{id}/effort` (`{ rows: [{ period, amount }], expectUpdated? }`)
+replaces the list.
+
+### The allocation table
+
+An epic, story or task plans its allocations in ONE table: a line per
+allocation (who, tentative or confirmed) and a column per period. A table is
+one grain and one first period, picked at its top (**By** and **from**, a
+calendar); every line takes both. The cells edit like the grid mode of Tables:
+
+| | |
+|---|---|
+| click, Shift+click, drag | select a cell or a range |
+| arrows, Tab, Enter | move; Shift+arrows grow the range |
+| type a number, F2, double-click | edit the cell; Enter keeps it and moves down, Esc drops it |
+| Ctrl+Enter while editing | that value into every selected cell |
+| Delete | clear the range |
+| drag the range's corner square | fill in any direction: one value is copied, a step (2, 4) is continued, anything else repeats; Ctrl copies |
+| Ctrl+R, Ctrl+D | fill right, fill down |
+| Ctrl+C, Ctrl+V | copy and paste tab-separated cells (Excel, Sheets) |
+| Ctrl+Z | take back the last change |
+
+**Who** and **Status** are picked inside their cell: click Who (or start
+typing on it) and type part of a name, role or team, then Enter or click; a
+name not on the list can be used as it is typed. Click Status for a dropdown
+of tentative and confirmed.
+
+The last line is always open: pick someone in its Who cell, or type an amount
+into it, and it becomes a line, with a new open line under it. Shorthands above
+the table: **Confirm all**, **All tentative**, **Clear**. A coarser grain adds the cells up
+(months into a year). A finer one spreads each amount evenly, to the
+hundredth: a year over its twelve months, a month over its working days
+(Monday to Friday), so every total stays what it was; Ctrl+Z takes it back.
+A line already entered coarser than the table is shown but locked. Nothing is written until **Save**, which sends the whole
+table in one request, `POST /api/backlog/{id}/allocations`:
+
+```json
+{ "grain": "month", "start": "2027-01",
+  "lines": [{ "id": 4, "assignee": "alice", "commitment": "confirmed", "expectUpdated": "…",
+              "rows": [{ "period": "2027-01", "amount": 5 }] },
+            { "assignee": "role:dev", "commitment": "tentative", "rows": [] }],
+  "remove": [5] }
+```
+
+A line without `id` files a new allocation; `remove` sends one to the trash.
+Every line is checked before any is written, and a line whose `updated` moved
+on is a conflict (409), not an overwrite.
+
+### Logging what was spent
 
 **Log effort** on an epic, story or task (`POST /api/backlog/{id}/log-effort`,
 `{ assignee, period, amount }`) adds the amount to that person's booking under
 it, in the period's grain. The first time, it files the booking.
+
+**Book effort…** in the application menu (☰) is the booking assistant: one
+person's bookings on every record at once. A line per record they can book on
+(the open ones assigned to them whose type takes a booking, and any already
+holding one of theirs in the window), a column per day of the week, month of
+the year, or year. The cells edit as in the allocation table. **Same as before**
+copies the previous week into this one where a cell is empty, and **Add** books
+on a record that is not listed. **Save** sets every changed cell:
+`POST /api/backlog/bookings` with `{ assignee, grain, cells: [{ id, period,
+amount }] }`. An amount is set, not added, a 0 takes the period off, and a
+booking left with nothing goes to the trash. `GET /api/backlog/bookings?assignee=
+&grain=&from=&to=` is what the page reads.
+
+Allocation and Booking are not offered under **New** (`"offerNew": false`):
+their records are made from the table and the assistant.
 
 ## Capacity
 

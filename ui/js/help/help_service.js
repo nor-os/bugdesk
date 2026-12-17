@@ -902,10 +902,16 @@ in days or hours. **Turn planning on** adds:
 - **Effort**, **Cost**, **Actual** and **Remaining** on the work types;
 - a dated **Day rate** and **Capacity** in **Settings › Team**.
 
-A record's **Allocations** section lists them. Unfold one to type its
-periods into a grid. **Add allocation** asks who, by what, and the
-first period. **Log effort** books time without opening anything.
-**CSV** exports every period. An allocation can name a **role** or
+A record's **Allocations** section is one table: a line per person
+(tentative or confirmed), a column per period. Pick the grain and the
+first period once, at its top; a finer grain spreads the effort
+evenly. Click Who and type a name, click Status to pick tentative or
+confirmed. Click a cell and type; Shift selects a
+range, and dragging its corner square fills it in any direction, Ctrl+V pastes from a spreadsheet,
+Ctrl+Z takes back. **Confirm all** confirms every line. **Save** writes
+the whole table. **Log effort** books time without opening anything,
+and **Book effort…** in the menu books a week on all your records at
+once. **CSV** exports every period. An allocation can name a **role** or
 **team** from Settings › Team until somebody is picked; it costs at
 that role's rate. **Capacity** in the Backlog rail shows each person's
 planned days per month against their capacity.

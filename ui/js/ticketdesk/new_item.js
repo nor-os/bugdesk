@@ -33,7 +33,7 @@ import { attachTagInput } from './tag_input.js';
 import { attachSelect, setRowVisible } from './select_field.js';
 import { attachParentPicker } from './item_picker.js';
 import { mountCustomFields } from './custom_fields.js';
-import { isCustomType, isHidden, offeredTypes, recordTypes, typeInfo } from './schema.js';
+import { isCustomType, isHidden, newTypes, offeredTypes, recordTypes, typeInfo } from './schema.js';
 import {
     HUMAN_AUTHOR, TICKETS, assigneeChoices, createBug, loadData,
 } from './data.js';
@@ -86,8 +86,8 @@ export function newItemKinds() {
         // entry that could only ever file the wrong thing (the table offers it in
         // tracker mode only). The store still READS every type either way; this is
         // about what is OFFERED.
-        ...(TRACKER ? [] : offeredTypes('bugs').map((t) => kindOf('bugs', t))),
-        ...offeredTypes('backlog').map((t) => kindOf('backlog', t)),
+        ...(TRACKER ? [] : newTypes('bugs').map((t) => kindOf('bugs', t))),
+        ...newTypes('backlog').map((t) => kindOf('backlog', t)),
     ].filter((k) => has(k.store === 'bugs' ? 'bugs' : 'backlog'));
 }
 export const KINDS = newItemKinds();

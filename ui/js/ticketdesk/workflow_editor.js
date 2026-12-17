@@ -50,7 +50,8 @@ export function typesHere() {
     const store = CONFIG.store || {};
     const out = [];
     const tracker = CONFIG.mode === 'tracker';
-    const here = (s) => recordTypes(s).filter((t) => !t.trackerOnly || tracker);
+    // A type with no lifecycle of its own (an Allocation) has no workflow to edit.
+    const here = (s) => recordTypes(s).filter((t) => (!t.trackerOnly || tracker) && t.lifecycle !== false);
     const labelOf = (t) => (t.retired ? `${t.label} (retired)` : t.label);
     const looks = (s, t) => ({ icon: t.icon || '', color: typeColor(s, t.name) });
     if (store.hasBugs !== false && !tracker) {

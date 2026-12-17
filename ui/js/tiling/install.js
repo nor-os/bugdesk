@@ -839,13 +839,18 @@ export function installAppMenu() {
         'help-topics': () => HelpModal.open(),
         'help-shortcuts': () => HelpModal.open('keyboard-shortcuts'),
         'help-about': () => showAbout(),
+        // Book effort (STORY-0088): a page, in a tab beside what is open.
+        bookings: () => window.__bugdesk?.wm?.openInTabFromContext?.({}, 'bookings', { label: 'Book effort' }),
     };
+    // Only where planning is on and this copy has the page (not the tracker's).
+    const planningOn = !!(window.__BUGDESK_CONFIG__ || {}).planning && (window.__BUGDESK_CONFIG__ || {}).mode !== 'tracker';
     return createMenuBar(el, {
         label: 'Application menu',
         style: 'hamburger',
         tooltip: false,
         menus: [
             { id: 'app', label: appName(), inline: true, items: [
+                ...(planningOn ? [{ id: 'bookings', label: 'Book effort…' }, { separator: true }] : []),
                 ...settingsItems,
                 { separator: true },
                 { id: 'name', label: 'Change your name…' },

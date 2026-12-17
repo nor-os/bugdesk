@@ -302,6 +302,10 @@ sealed class RecordTypes
         /// it open, and they are not work of their own on a board.</summary>
         public bool Lifecycle { get; init; } = true;
 
+        /// <summary>Does New offer this type? False for one whose records are
+        /// made where they belong, as an allocation is from its parent's table.</summary>
+        public bool OfferNew { get; init; } = true;
+
         /// <summary>May a record of <paramref name="child"/> sit under one of this type?</summary>
         public bool Takes(string? child) => Children is null || Children.Contains(child ?? "");
 
@@ -517,6 +521,7 @@ sealed class RecordTypes
             RemovedStatuses = gone,
             Children = look?.Children,
             Lifecycle = look?.Lifecycle ?? true,
+            OfferNew = look?.OfferNew ?? true,
         };
     }
 
@@ -546,6 +551,7 @@ sealed class RecordTypes
         {
             Children = meta.Children,
             Lifecycle = meta.Lifecycle,
+            OfferNew = meta.OfferNew,
         };
     }
 
@@ -902,6 +908,7 @@ sealed class RecordTypes
         ["prefix"] = t.Prefix, ["parents"] = Strings(t.Parents),
         ["custom"] = t.Custom, ["retired"] = t.Retired, ["from"] = t.From, ["order"] = t.Order,
         ["lifecycle"] = t.Lifecycle,
+        ["offerNew"] = t.OfferNew,
         ["statuses"] = new JsonArray(t.Statuses.Select(s =>
         {
             var o = new JsonObject

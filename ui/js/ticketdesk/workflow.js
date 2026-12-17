@@ -88,7 +88,13 @@ export function setWorkflow(next) {
  * here; one the project removed on purpose is named in
  * `workflow.removedDefaults.<store>.<type>` and stays away (STORY-0050).
  */
+/** Is a type in the workflow at all? One with no lifecycle of its own
+ *  (STORY-0083, an Allocation or a Booking) is not: one status, no moves, no
+ *  actions, no duplicate, no mass actions, and Settings › Workflow leaves it out. */
+export const inWorkflow = (store, type) => typeInfo(store, type)?.lifecycle !== false;
+
 export function typeActions(store, type) {
+    if (!inWorkflow(store, type)) return [];
     const list = W.types?.[store]?.[type];
     if (!Array.isArray(list)) return null;
     const missing = missingDefaults(W, store, type, list);
@@ -104,7 +110,7 @@ export function typeActions(store, type) {
  * action stays where the project put it: Settings › Workflow marks its
  * "Resolution: duplicate" step, and the bridge refuses it by name.
  */
-export const duplicateAllowed = (store, type) =>
+export const duplicateAllowed = (store, type) => inWorkflow(store, type) &&
     resolutionsFor(store, type, putDownStatus(store, type)).some((r) => r.name === 'duplicate');
 
 /** The default actions a type's own `list` lacks and `wf` did not remove on purpose. */
@@ -368,6 +374,7 @@ export function duplicateFlow(store, type = store === 'bugs' ? 'bug' : 'story') 
  * flow}` with the flow as a graph; offered in every status that is not finished.
  */
 export function defaultActions(store, type) {
+    if (!inWorkflow(store, type)) return [];
     // Closed or dropped, as the type's roles say where a duplicate ends.
     const drops = roleOf(store, type, putDownStatus(store, type)) === 'dropped';
     const label = drops ? 'Mark as duplicate and drop' : 'Mark as duplicate and close';
@@ -425,6 +432,7 @@ export const statusLabelOf = (store, type, status) =>
  * before, custom statuses included.
  */
 export function movesFor(store, type, status, builtin = []) {
+    if (!inWorkflow(store, type)) return [];
     const acts = typeActions(store, type);
     if (acts) {
         // An action that moves into a status the type took off (STORY-0073) is
@@ -458,6 +466,7 @@ export const convertsIn = (graph) => (Array.isArray(graph?.nodes) ? graph.nodes 
 /** The custom actions offered in a status (STORY-0007); given the record, none
  *  whose flow converts once it has been converted. */
 export const actionsFor = (store, type, status, record = null) => {
+    if (!inWorkflow(store, type)) return [];
     const acts = typeActions(store, type);
     // Of a type's own list, the ones that do not move it: the rest are its moves.
     const list = acts ? acts.filter((a) => offeredIn(a, status) && !statusStep(flowGraph(a.flow)))
@@ -1388,6 +1397,7 @@ export const DEFAULT_MASS_ACTIONS = ['assignee', 'status'];
  * the defaults. See ./mass_actions.js.
  */
 export function massActionsOf(store, type) {
+    if (!inWorkflow(store, type)) return [];
     const list = W.massActions?.[store]?.[type];
     return Array.isArray(list) ? list.map(String) : [...DEFAULT_MASS_ACTIONS];
 }

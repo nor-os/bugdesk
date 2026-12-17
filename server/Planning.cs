@@ -629,7 +629,7 @@ static class PlanningInstall
     public static JsonObject AllocationType() => new()
     {
         ["custom"] = true, ["label"] = "Allocation", ["plural"] = "Allocations", ["icon"] = "event_available", ["color"] = "#2e7d6b",
-        ["parents"] = Arr("epic", "story", "task"), ["children"] = new JsonArray(), ["lifecycle"] = false, ["retired"] = false,
+        ["parents"] = Arr("epic", "story", "task"), ["children"] = new JsonArray(), ["lifecycle"] = false, ["offerNew"] = false, ["retired"] = false,
         ["fields"] = new JsonArray(
             F("commitment", "Commitment", "choice", values: new[] { "tentative", "confirmed" }),
             F("grain", "Entered by", "choice", values: Effort.Grains),
@@ -647,7 +647,7 @@ static class PlanningInstall
     public static JsonObject BookingType() => new()
     {
         ["custom"] = true, ["label"] = "Booking", ["plural"] = "Bookings", ["icon"] = "schedule", ["color"] = "#6b5b95",
-        ["parents"] = Arr("epic", "story", "task"), ["children"] = new JsonArray(), ["lifecycle"] = false, ["retired"] = false,
+        ["parents"] = Arr("epic", "story", "task"), ["children"] = new JsonArray(), ["lifecycle"] = false, ["offerNew"] = false, ["retired"] = false,
         ["fields"] = new JsonArray(
             F("grain", "Entered by", "choice", values: Effort.Grains),
             F("actual", "Actual", "calculated", "SUM([Rows].[Amount])"),

@@ -32,8 +32,9 @@ import { namespaceContent } from '../tiling/kind_taxonomy.js';
 import { setKindPrefix } from '../core/page_config.js';
 import { attachSelect, setRowVisible } from './select_field.js';
 import { mountCustomFields } from './custom_fields.js';
-import { isPlanRecord, mountAllocations, mountEffortGrid, placeholderChoices, planning, takesAllocations } from './planning.js';
+import { isPlanRecord, mountAllocations, mountEffortList, placeholderChoices, planning, takesAllocations } from './planning.js';
 import { mountCapacity } from './capacity.js';
+import { mountBookingAssistant } from './booking_assistant.js';
 import {
     authorsPhase as typeAuthorsPhase, customFields, displayValue, hasLifecycle, hiddenForAll, isCustomType, isHidden, offeredTypes, parentTypes, recordTypes, resolutionChoices,
     putDownStatus, roleOf, roleStatus, snoozeNotice, sortValue as schemaSortValue, startStatus, statusKnown, storeFields, typeColorAttrs, typeInfo,
@@ -68,7 +69,7 @@ import {
     getFilter, listFilters, matcherFor, projectExpr, resolveFilter,
 } from './backlog_filters.js';
 import {
-    ITEMS, PHASES, TRACKER, TYPES,
+    ITEMS, NEW_TYPES, PHASES, TRACKER, TYPES,
     DUE_LABEL, collapsibleIds, dueState, duePhrase, fetchItem, humanizeItemStatus,
     dueOf, dueOverrun, isClosedItem, isGated, itemLabel, itemRef, LADDER, ladderFor,
     isWork, loadBacklog, parentTypesFor,
@@ -127,7 +128,7 @@ const WORKFLOW_ACTIONS = [
     // Dropped or closed as the type's roles say (STORY-0073): the label is the
     // default action's own, so the button names where the flow it runs ends —
     // a type with no `dropped` puts a duplicate down in `done`.
-    { id: 'duplicate', label: (type) => defaultActions('backlog', type)[0].label, icon: 'content_copy',
+    { id: 'duplicate', label: (type) => defaultActions('backlog', type)[0]?.label || 'Mark as duplicate', icon: 'content_copy',
       title: (type) => `Pick the record this duplicates, link it, and ${
           roleOf('backlog', type, putDownStatus('backlog', type)) === 'dropped' ? 'drop' : 'close'} this one`,
       when: (closed, type) => !closed && !typeActions('backlog', type) && duplicateAllowed('backlog', type) },
@@ -366,7 +367,7 @@ function mountBacklogBoard(host, props, ctx) {
             <button class="ea-btn" data-a="savefilter" title="Save this filter as one of your personal views">${icon('filter_alt')} Save as view</button>
             <span class="bd-newgroup">
                 <span class="td-dim">New</span>
-                ${TYPES.map((t) => `<button class="ea-btn" data-a="new-${t}"
+                ${NEW_TYPES.map((t) => `<button class="ea-btn" data-a="new-${t}"
                         title="New ${esc(typeLabelOf(t).toLowerCase())}">${icon(typeIconOf(t))} ${esc(typeLabelOf(t))}</button>`).join('')}
             </span>
         </div>
@@ -735,7 +736,7 @@ function mountBacklogBoard(host, props, ctx) {
             rowLabel: (i) => ({ id: i.ref, title: i.title, status: i.statusLabel, dot: i.type }),
             onSaved: openSavedFilter,
         }),
-        ...Object.fromEntries(TYPES.map((t) =>
+        ...Object.fromEntries(NEW_TYPES.map((t) =>
             [`new-${t}`, () => openNewItem(ctx.wm, { kind: t, ctx })])),
     };
     host.querySelector('.td-page__bar').addEventListener('click', (e) => {
@@ -817,11 +818,11 @@ function mountItem(host, props, ctx) {
                 <div class="td-group__body td-grid2" data-slot="record"></div>
             </section>
             <section class="td-group" data-slot="customfields" hidden></section>
-            <section class="td-group">
+            <section class="td-group" data-sec="refinement">
                 <div class="td-group__title">Refinement</div>
                 <div class="td-group__body" data-slot="refinement"></div>
             </section>
-            <section class="td-group bd-acceptance">
+            <section class="td-group bd-acceptance" data-sec="acceptance">
                 <div class="td-group__title">Acceptance criteria</div>
                 <div class="td-group__body" data-slot="acceptance"></div>
             </section>
@@ -856,7 +857,7 @@ function mountItem(host, props, ctx) {
                     </div>
                 </div>
             </section>
-            <section class="td-group">
+            <section class="td-group" data-sec="desc">
                 <div class="td-group__title">Description
                     <span class="td-group__actions" data-slot="descactions"></span>
                 </div>
@@ -1396,7 +1397,7 @@ function mountItem(host, props, ctx) {
             box.hidden = false;
             title.textContent = 'Effort';
             planCtl = null;
-            mountEffortGrid(slot, { item, status: statusLine, onSaved: (saved) => applyFresh(saved) });
+            mountEffortList(slot, { item, status: statusLine, onSaved: async (saved) => { applyFresh(saved); await broadcast(); } });
             return;
         }
         const planned = (item.childItems || []).some((c) => isPlanRecord(c.type));
@@ -1710,6 +1711,18 @@ function mountItem(host, props, ctx) {
     // post, save, cancel, live reload and initial load. The lookup is host-scoped, so
     // two open item tiles cannot cross-toggle each other's tabs.
     let recordTab = 'comments';
+    /** An allocation or booking is a line of a plan, not a piece of work: no
+     *  refinement, criteria, description or comments — its effort and history. */
+    const planLayout = () => {
+        const plan = isPlanRecord(item?.type);
+        for (const k of ['refinement', 'acceptance', 'desc']) {
+            const sec = host.querySelector(`[data-sec="${k}"]`);
+            if (sec) sec.hidden = plan;
+        }
+        const tab = host.querySelector('[data-tab="comments"]');
+        if (tab) tab.hidden = plan;
+        if (plan) recordTab = 'history';
+    };
     const showTab = (name) => {
         recordTab = name === 'history' ? 'history' : 'comments';
         host.querySelectorAll('.td-tab').forEach((b) => {
@@ -1837,6 +1850,7 @@ function mountItem(host, props, ctx) {
         renderDesc();
         renderComments();
         renderHistoryPane(item);
+        planLayout();
         // Last, so the History tab stays open across a comment post or a save.
         showTab(recordTab);
         setDirty(false);
@@ -2574,5 +2588,6 @@ export function createBacklogContent({ eventBus, kindPrefix } = {}) {
         [KIND.item]: shell(KIND.item, mountItem),
         // The tracker's copy has no capacity page of its own.
         ...(KIND.capacity ? { [KIND.capacity]: shell(KIND.capacity, (h, p, c) => mountCapacity(h, p, c)) } : {}),
+        ...(KIND.bookings ? { [KIND.bookings]: shell(KIND.bookings, (h, p, c) => mountBookingAssistant(h, p, c)) } : {}),
     });
 }

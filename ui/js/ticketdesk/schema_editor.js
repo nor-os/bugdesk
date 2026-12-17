@@ -213,6 +213,8 @@ function schemaDraft(stores) {
                 }),
                 // The children it takes (STORY-0082): absent is any type.
                 ...(Array.isArray(spec.children) ? { children: [...spec.children] } : {}),
+                // Whether New offers it: off for a type made elsewhere (an Allocation).
+                offerNew: spec.offerNew !== false,
                 fields: (spec.fields || []).map((f) => ({ ...f, values: [...(f.values || [])], saved: true })),
                 hidden: [...(spec.hidden || [])],
                 statuses: (spec.statuses || []).map((x) => ({ ...x, saved: true })),
@@ -626,7 +628,10 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
                 <span class="td-dim">A rule: New child, a move and a retype offer and accept only these. Records already under it stay where they are.</span></div>
             ${custom ? `<label class="ea-modal__row bd-schema__num"><span>Lifecycle</span>
                 <span><input type="checkbox" data-lifecycle="1"${sp.lifecycle === false ? '' : ' checked'}> Walks a lifecycle of its own</span>
-                <span class="td-dim">Off: one status, no moves; its records follow the record they sit under, never hold it open, and are not work of their own on a board (like an Allocation).</span></label>` : ''}`;
+                <span class="td-dim">Off: one status, no moves; its records follow the record they sit under, never hold it open, and are not work of their own on a board (like an Allocation).</span></label>` : ''}
+            <label class="ea-modal__row bd-schema__num"><span>New</span>
+                <span><input type="checkbox" data-offernew="1"${sp.offerNew === false ? '' : ' checked'}> Offered under New</span>
+                <span class="td-dim">Off: the lists' New buttons and menus leave it out; its records are made where they belong (an Allocation from its parent's table).</span></label>`;
     };
 
     /** What the type is: its label, plural, icon, colour and parents, and
@@ -1151,6 +1156,11 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
             syncBar();
             return;
         }
+        if (d.offernew) {
+            spec().offerNew = e.target.checked;
+            syncBar();
+            return;
+        }
         // A resolution named or relabelled is offered to the statuses once typed.
         if (d.rk) { render(); return; }
         if (d.endmode || d.enddef || d.endpick) {
@@ -1307,7 +1317,8 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
                         ...(String(sp.color || '').trim() ? { color: String(sp.color).trim() } : {}),
                         ...(sp.from ? { from: sp.from } : {}),
                         parents: (sp.parents || []).filter((p) => here.has(p) && p !== t), ...children,
-                        ...(sp.lifecycle === false ? { lifecycle: false } : {}), retired: !!sp.retired,
+                        ...(sp.lifecycle === false ? { lifecycle: false } : {}),
+                        ...(sp.offerNew === false ? { offerNew: false } : {}), retired: !!sp.retired,
                         fields, hidden: sp.hidden, statuses,
                     };
                     continue;
@@ -1322,6 +1333,7 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
                     ...(said(sp.color) ? { color: said(sp.color) } : {}),
                     ...(Array.isArray(sp.parents) ? { parents: sp.parents.filter((p) => here.has(p) && p !== t) } : {}),
                     ...(sp.retired ? { retired: true } : {}),
+                    ...(sp.offerNew === false ? { offerNew: false } : {}),
                     ...children,
                 };
                 if (!fields.length && !statuses.length && !sp.hidden.length && !overrides && !Object.keys(look).length) continue;

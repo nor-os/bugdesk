@@ -28,7 +28,7 @@ import { registerRecordHierarchy } from '../tiling/kind_taxonomy.js';
 import { apiUrl, CONFIG, KIND } from './instance.js';
 import {
     builtinStatusNames, childTypes, containerTypes, customStatus, customStatuses, isCustomType, isFinished, isHidden, ladderOf,
-    offeredTypes, parentTypes, recordIcon, recordTypes, roleStatus, seedContainers, startStatus, statusLabelIn, statusLook,
+    newTypes, offeredTypes, parentTypes, recordIcon, recordTypes, roleStatus, seedContainers, startStatus, statusLabelIn, statusLook,
     storeStatusNames, storeStatuses, typeInfo, hasLifecycle,
 } from './schema.js';
 import { lifecycleMoves } from './lifecycle_moves.js';
@@ -237,6 +237,8 @@ export const ALL_TYPES = recordTypes('backlog').map((t) => t.name);
  * merely because this deployment would not create one.
  */
 export const TYPES = offeredTypes('backlog').map((t) => t.name);
+/** The types the New buttons offer: not those made elsewhere (`offerNew: false`). */
+export const NEW_TYPES = newTypes('backlog').map((t) => t.name);
 
 export const TYPE_LABEL = Object.fromEntries(recordTypes('backlog').map((t) => [t.name, t.label]));
 export const TYPE_ICON = Object.fromEntries(recordTypes('backlog').map((t) => [t.name, t.icon]));

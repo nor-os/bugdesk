@@ -419,9 +419,14 @@ project has turned it on:
   - `start`: the first period
   - `commitment`: tentative or confirmed
 
+  Every allocation under one record shares the record's table: the same
+  `grain` and `start`. Add one in that grain, or change them all together.
+
   It has an `## Effort` section, one line per period, in that grain:
   `- 2027-01: 5` (month), `- 2027-01-05: 1` (day), `- 2027: 120` (year). Each
   period appears once.
+- Allocations and bookings have no description, acceptance criteria or
+  comments, and are never refined.
 - A **booking** is the same for effort actually spent. To log effort, add the
   amount to the period's line of that person's booking under the record. If it
   has none, file one with the record as its parent, the same `grain`, and the

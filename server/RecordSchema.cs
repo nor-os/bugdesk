@@ -250,8 +250,12 @@ static class RecordSchema
         /// Null where the entry does not say, which is the seed's own (true).</summary>
         public bool? Lifecycle { get; init; }
 
+        /// <summary>False: New does not offer the type (its records are made
+        /// elsewhere, as an allocation is from its parent's table). Null: the seed's (true).</summary>
+        public bool? OfferNew { get; init; }
+
         public bool IsEmpty => Label is null && Plural is null && Icon is null && Color is null && Parents is null && !Retired
-            && Children is null && Lifecycle is null;
+            && Children is null && Lifecycle is null && OfferNew is null;
     }
 
     public record TypeSpec(List<Field> Fields, List<string> Hidden, List<Status> Statuses,
@@ -306,6 +310,10 @@ static class RecordSchema
         /// <summary>False: a type with no lifecycle of its own (STORY-0083) — one
         /// status, no moves, and its records follow the record they sit under.</summary>
         public bool Lifecycle { get; init; } = true;
+
+        /// <summary>False: New does not offer the type; its records are made where
+        /// they belong (an allocation from its parent's table).</summary>
+        public bool OfferNew { get; init; } = true;
     }
 
     /// <summary>The default example field: a record whose date is still ahead is
@@ -368,6 +376,7 @@ static class RecordSchema
                         to["parents"] = new JsonArray(m.Parents.Select(p => (JsonNode)JsonValue.Create(p)!).ToArray());
                         if (m.Children is not null) to["children"] = Names(m.Children);
                         if (!m.Lifecycle) to["lifecycle"] = false;
+                        if (!m.OfferNew) to["offerNew"] = false;
                         to["retired"] = m.Retired;
                     }
                     else if (spec.Look is { IsEmpty: false } look)
@@ -382,6 +391,7 @@ static class RecordSchema
                             to["parents"] = new JsonArray(look.Parents.Select(p => (JsonNode)JsonValue.Create(p)!).ToArray());
                         if (look.Children is not null) to["children"] = Names(look.Children);
                         if (look.Lifecycle is false) to["lifecycle"] = false;
+                        if (look.OfferNew is false) to["offerNew"] = false;
                         if (look.Retired) to["retired"] = true;
                     }
                     to["fields"] = FieldsJson(spec.Fields);
@@ -936,6 +946,7 @@ static class RecordSchema
             {
                 Children = ParseChildren(spec, where, problems),
                 Lifecycle = ParseLifecycle(spec, where, problems) ?? true,
+                OfferNew = ParseBool(spec, "offerNew", where, problems) ?? true,
             },
         };
     }
@@ -977,6 +988,7 @@ static class RecordSchema
         {
             Children = ParseChildren(spec, where, problems),
             Lifecycle = ParseLifecycle(spec, where, problems),
+            OfferNew = ParseBool(spec, "offerNew", where, problems),
         };
     }
 
@@ -998,6 +1010,15 @@ static class RecordSchema
         if (spec["lifecycle"] is null) return null;
         if (spec["lifecycle"] is JsonValue lv && lv.TryGetValue<bool>(out var l)) return l;
         problems.Add($"{where}.lifecycle must be true or false; the type keeps its lifecycle.");
+        return null;
+    }
+
+    /// <summary>A yes/no key of a type's entry: null when absent.</summary>
+    static bool? ParseBool(JsonObject spec, string key, string where, List<string> problems)
+    {
+        if (spec[key] is null) return null;
+        if (spec[key] is JsonValue v && v.TryGetValue<bool>(out var b)) return b;
+        problems.Add($"{where}.{key} must be true or false; it is left as it was.");
         return null;
     }
 

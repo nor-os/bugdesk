@@ -11,10 +11,12 @@
  * (STORY-0081), worked out by the bridge and rolled up the tree.
  *
  * What this module draws:
- *   - `mountAllocations`: on a record that takes allocations, its plan — each
- *     allocation and booking as a row, unfolding to its period grid — with Add
- *     allocation, Log effort and Export CSV.
- *   - `mountEffortGrid`: on an allocation's or booking's own page, its periods.
+ *   - `mountAllocations`: on a record that takes allocations, its plan — the
+ *     allocation table (./effort_table.js: one grain and first period for the
+ *     table, a line per person, edited like a spreadsheet), what was logged,
+ *     Log effort and Export CSV.
+ *   - `mountEffortList`: on an allocation's or booking's own page, its periods
+ *     as a list, like acceptance criteria.
  *
  * Periods are written as the record files them (`## Effort`, `- 2027-01: 5`)
  * through POST /api/backlog/{id}/effort, the whole list at once, guarded by the
@@ -25,6 +27,7 @@
 import { esc, HUMAN_AUTHOR, assigneeChoices } from './data.js';
 import { CONFIG, apiUrl } from './instance.js';
 import { typeInfo, formatNumber } from './schema.js';
+import { mountAllocationTable } from './effort_table.js';
 
 const icon = (name) => `<span class="material-symbols-outlined">${name}</span>`;
 
@@ -138,19 +141,6 @@ export function periodInput(grain, value, attrs = '') {
     return `<input type="date" ${attrs} value="${esc(value || '')}">`;
 }
 
-/** The periods a grid shows: from the first row (or `start`) to the last, at
- *  least `min` of them, so there is always room to type into the next one. */
-export function gridPeriods(rows, start, min = 6) {
-    const have = (rows || []).map((r) => r.period).filter(grainOf).sort();
-    let first = have[0] || start;
-    if (start && grainOf(start) && start < first) first = start;
-    if (!first) return [];
-    const last = have[have.length - 1] || first;
-    const out = [];
-    for (let p = first; out.length < 400 && (p <= last || out.length < min); p = nextPeriod(p)) out.push(p);
-    return out;
-}
-
 /* ── talking to the bridge ────────────────────────────────────────── */
 
 async function post(path, body) {
@@ -178,106 +168,98 @@ export const logEffort = async (id, { assignee, period, amount }) =>
 /** The CSV of a record's subtree, or of the whole backlog (STORY-0090). */
 export const effortCsvUrl = (root = 0) => apiUrl(`/backlog/effort.csv${root ? `?root=${root}` : ''}`);
 
-/* ── the period grid ──────────────────────────────────────────────── */
+/* ── an allocation's or booking's own page: its effort as a list ─── */
 
 /**
- * The periods of one allocation or booking, as one row of inputs. Typing marks
- * it changed; Save sends the whole list. Returns `{ el, dirty, rows }`.
- */
-function periodGrid(rec, { start = '', onDirty = () => {} } = {}) {
-    const grain = String(rec.fields?.grain || grainOf(start) || 'month');
-    const first = rec.fields?.start || start || currentPeriod(grain);
-    let rows = (rec.rows || []).map((r) => ({ period: r.period, amount: r.amount }));
-    let periods = gridPeriods(rows, grainOf(first) === grain ? first : '', grain === 'day' ? 10 : 6);
-    if (!periods.length) periods = gridPeriods([], currentPeriod(grain), 6);
-    const before = JSON.stringify(rows);
-
-    const el = document.createElement('div');
-    el.className = 'bd-plan__gridwrap';
-    const draw = () => {
-        const by = new Map(rows.map((r) => [r.period, r.amount]));
-        const total = rows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
-        el.innerHTML = `<div class="bd-plan__periods" style="--cols:${periods.length + 2}">
-                <button type="button" class="bd-plan__shift" data-shift="-1" title="An earlier ${grain}">${icon('chevron_left')}</button>
-                ${periods.map((p) => `<span class="bd-plan__ph">${esc(periodLabel(p))}</span>`).join('')}
-                <button type="button" class="bd-plan__shift" data-shift="1" title="A later ${grain}">${icon('chevron_right')}</button>
-                <span></span>
-                ${periods.map((p) => `<input type="number" min="0" step="any" class="bd-plan__cell" data-period="${p}"
-                    value="${by.has(p) ? esc(String(by.get(p))) : ''}" aria-label="${esc(periodLabel(p))}">`).join('')}
-                <span class="bd-plan__total">${esc(effortText(total))}</span>
-            </div>`;
-    };
-    el.addEventListener('input', (e) => {
-        const p = e.target.dataset?.period;
-        if (!p) return;
-        const v = e.target.value.trim();
-        rows = rows.filter((r) => r.period !== p);
-        if (v !== '' && Number(v) !== 0) rows.push({ period: p, amount: Number(v) });
-        rows.sort((a, b) => (a.period < b.period ? -1 : 1));
-        const t = el.querySelector('.bd-plan__total');
-        if (t) t.textContent = effortText(rows.reduce((s, r) => s + (Number(r.amount) || 0), 0));
-        onDirty();
-    });
-    el.addEventListener('click', (e) => {
-        const b = e.target.closest('[data-shift]');
-        if (!b) return;
-        // One more period on that side; the grid only grows, so nothing typed scrolls away.
-        if (b.dataset.shift === '1') periods.push(nextPeriod(periods[periods.length - 1]));
-        else periods.unshift(nextPeriod(periods[0], -1));
-        draw();
-    });
-    draw();
-    return { el, dirty: () => JSON.stringify(rows) !== before, rows: () => rows };
-}
-
-/* ── an allocation's or booking's own page ────────────────────────── */
-
-/**
- * The period grid of a plan record, on its own page, with its own Save.
+ * The effort of one allocation or booking, as a list like acceptance criteria:
+ * a line per period, its amount typed in place, × takes it off, and a line at
+ * the foot adds one. Every change is saved at once, guarded by `updated`.
+ * The grain is the record's: for an allocation the table on its parent picks it.
  * @param {HTMLElement} slot
- * @param {{ item: object, onSaved: (item: object) => void, status?: (msg: string) => void }} o
+ * @param {{ item: object, onSaved: (item: object) => void, status?: (m: string) => void }} o
  */
-export function mountEffortGrid(slot, { item, onSaved, status = () => {} }) {
-    const grid = periodGrid(item, { onDirty: () => sync() });
-    slot.innerHTML = `<div class="bd-plan__own">
-        <div class="bd-plan__ownhead"><span class="td-dim">${esc(GRAINS.find(([g]) => g === (item.fields?.grain || 'month'))?.[1] || '')} by ${esc(String(item.fields?.grain || 'month'))}${item.assignee ? ` · ${esc(assigneeText(item.assignee))}` : ''}</span>
-            <span class="bd-plan__ownact"><button type="button" class="ea-btn ea-btn--small ea-btn--primary" data-plan="save" disabled>${icon('save')} Save effort</button></span></div>
-        </div>`;
-    slot.querySelector('.bd-plan__own').append(grid.el);
-    const btn = slot.querySelector('[data-plan="save"]');
-    const sync = () => { btn.disabled = !grid.dirty(); };
-    btn.addEventListener('click', async () => {
-        btn.disabled = true;
+export function mountEffortList(slot, { item, onSaved, status = () => {} }) {
+    const rows = [...(item.rows || [])].sort((a, b) => (a.period < b.period ? -1 : 1));
+    const grain = String(item.fields?.grain || grainOf(rows[0]?.period) || 'month');
+    const next = rows.length ? nextPeriod(rows[rows.length - 1].period) : (grainOf(item.fields?.start) === grain ? item.fields.start : currentPeriod(grain));
+    const total = rows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    const booking = item.type === BOOKING;
+    slot.innerHTML = `
+        <div class="td-dim bd-effort__head">By ${esc(grain)}${item.assignee ? ` · ${esc(assigneeText(item.assignee))}` : ''}${booking ? ' · logged' : (item.fields?.commitment ? ` · ${esc(item.fields.commitment)}` : '')}
+            ${booking ? '' : `<span class="bd-effort__note">The grain and the first ${esc(grain)} are the table's, on the record above.</span>`}</div>
+        ${rows.length ? `<ul class="bd-crit-list bd-effort">${rows.map((r, i) => `<li class="bd-crit-row bd-effort__row">
+            <span class="bd-effort__period">${esc(periodLabel(r.period))}</span>
+            <input type="text" inputmode="decimal" class="ea-tin bd-effort__amount" data-eff-amount="${i}" value="${esc(formatNumber(Number(r.amount)))}" aria-label="${esc(periodLabel(r.period))}">
+            <span class="td-dim">${PLAN.unit === 'hour' ? 'h' : 'd'}</span>
+            <button type="button" class="bd-crit-row__rm" data-eff-remove="${i}" title="Take this period off">${icon('close')}</button>
+        </li>`).join('')}</ul>` : '<div class="td-dim bd-crit-empty">No effort entered yet.</div>'}
+        <div class="bd-crit-add bd-effort__add">
+            ${icon('add')}
+            ${periodInput(grain, next, 'class="ea-tin" data-eff-period')}
+            <input type="text" inputmode="decimal" class="ea-tin bd-effort__amount" data-eff-new placeholder="${PLAN.unit === 'hour' ? 'hours' : 'days'}">
+            <button type="button" class="ea-btn ea-btn--small" data-eff-add>Add</button>
+        </div>
+        <div class="bd-acceptance__foot"><span class="td-dim">Total <b>${esc(effortText(total))}</b></span></div>`;
+
+    const amount = (s) => {
+        const t = String(s ?? '').trim().replace(/\s/g, '');
+        const n = Number(/^-?\d+,\d+$/.test(t) ? t.replace(',', '.') : t);
+        return t === '' ? 0 : n;
+    };
+    const write = async (next, msg) => {
         try {
-            const saved = await saveEffort(item.id, grid.rows(), item.updated);
-            status('Effort saved.');
+            const saved = await saveEffort(item.id, next, item.updated);
+            status(msg);
             onSaved(saved);
         } catch (err) {
             status(err.conflict ? 'Somebody else saved this record meanwhile: reload it and enter the effort again.' : `Not saved: ${err.message}`);
-            sync();
         }
-    });
+    };
+    const add = () => {
+        let period = String(slot.querySelector('[data-eff-period]')?.value || '').trim();
+        if (grain === 'year') period = period.slice(0, 4);
+        const n = amount(slot.querySelector('[data-eff-new]')?.value);
+        if (grainOf(period) !== grain) { status(`Pick the ${grain}.`); return; }
+        if (!Number.isFinite(n) || n <= 0) { status('Enter how much, more than nothing.'); return; }
+        const have = rows.find((r) => r.period === period);
+        const next = have ? rows.map((r) => (r.period === period ? { period, amount: Number(r.amount) + n } : r)) : [...rows, { period, amount: n }];
+        write(next, have ? `Added to ${periodLabel(period)}.` : `${periodLabel(period)} added.`);
+    };
+    slot.onclick = (e) => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        if (b.dataset.effRemove != null) { const i = Number(b.dataset.effRemove); write(rows.filter((_, k) => k !== i), `${periodLabel(rows[i].period)} taken off.`); }
+        if (b.dataset.effAdd != null) add();
+    };
+    slot.onchange = (e) => {
+        const i = e.target.dataset?.effAmount;
+        if (i == null) return;
+        const n = amount(e.target.value);
+        if (!Number.isFinite(n) || n < 0) { status(`"${e.target.value}" is not an amount.`); return; }
+        write(rows.map((r, k) => (k === Number(i) ? { period: r.period, amount: n } : r)).filter((r) => r.amount), 'Effort saved.');
+    };
+    slot.onkeydown = (e) => {
+        if (e.key === 'Enter' && e.target.matches('[data-eff-new], [data-eff-period]')) { e.preventDefault(); add(); }
+        if (e.key === 'Enter' && e.target.dataset?.effAmount != null) { e.preventDefault(); e.target.blur(); }
+    };
 }
 
 /* ── the plan on a record that takes allocations ──────────────────── */
 
 /**
- * The Allocations section of an epic, story or task.
+ * The Allocations section of an epic, story or task: the totals, the
+ * allocation table (./effort_table.js), what was logged, Log effort and CSV.
  * @param {HTMLElement} slot  the section's body
  * @param {object} o
  * @param {object} o.item          the record, as the bridge sends it (childItems with fields and rows)
- * @param {(item: object|null, unfold?: number) => void} o.onChanged  after any write: the record as saved,
- *        or null to re-read it; and the plan record to keep unfolded
+ * @param {(item: object|null) => void} o.onChanged  after any write: the record as saved, or null to re-read it
  * @param {(msg: string) => void} [o.status]
  * @param {(id: number) => void} [o.open]  open a plan record's own page
- * @param {number} [o.unfold]  the plan record whose grid starts unfolded
  */
-export function mountAllocations(slot, { item, onChanged, status = () => {}, open = () => {}, unfold = 0 }) {
-    let openRow = Number(unfold) || 0;   // the plan record whose grid is unfolded
-    let grid = null;
-    let adding = false;
+export function mountAllocations(slot, { item, onChanged, status = () => {}, open = () => {} }) {
     let logging = false;
-    const kids = () => (item.childItems || []).filter((c) => isPlanRecord(c.type));
+    let table = null;
+    const bookings = () => (item.childItems || []).filter((c) => c.type === BOOKING);
 
     const totals = () => {
         const f = item.fields || {};
@@ -287,34 +269,17 @@ export function mountAllocations(slot, { item, onChanged, status = () => {}, ope
             cell('Remaining', f.remaining)].join('');
     };
 
-    const row = (c) => {
-        const booking = c.type === BOOKING;
+    const bookingRow = (c) => {
         const sum = (c.rows || []).reduce((s, r) => s + (Number(r.amount) || 0), 0);
-        const cost = booking ? c.fields?.actual_cost : c.fields?.cost;
-        const firm = c.fields?.commitment;
-        return `<div class="bd-plan__row${booking ? ' bd-plan__row--booking' : ''}${openRow === Number(c.id) ? ' is-open' : ''}" data-planrow="${c.id}">
-            <button type="button" class="bd-plan__fold" data-fold="${c.id}" aria-expanded="${openRow === Number(c.id)}">${icon(openRow === Number(c.id) ? 'expand_more' : 'chevron_right')}</button>
-            <span class="bd-plan__kind" title="${booking ? 'Actual: logged effort' : 'Planned'}">${icon(booking ? 'history' : 'event_available')}</span>
-            <span class="bd-plan__who">${esc(assigneeText(c.assignee) || 'Nobody yet')}</span>
-            <span class="td-dim">${booking ? 'actual' : esc(firm || '')}</span>
+        return `<div class="bd-plan__row bd-plan__row--booking">
+            <span class="bd-plan__kind" title="Actual: logged effort">${icon('history')}</span>
+            <span class="bd-plan__who">${esc(assigneeText(c.assignee) || 'Nobody')}</span>
             <span class="td-dim">${esc(c.fields?.grain ? `by ${c.fields.grain}` : '')}</span>
             <span class="bd-plan__num">${esc(effortText(sum))}</span>
-            <span class="bd-plan__num td-dim">${esc(c.fields?.rate ? `${moneyText(c.fields.rate)}/d` : '')}</span>
-            <span class="bd-plan__num">${esc(moneyText(cost))}</span>
+            <span class="bd-plan__num">${esc(moneyText(c.fields?.actual_cost))}</span>
             <button type="button" class="bd-schema__rm" data-goto-plan="${c.id}" title="Open it">${icon('open_in_new')}</button>
-        </div>${openRow === Number(c.id) ? '<div class="bd-plan__unfold" data-unfold></div>' : ''}`;
+        </div>`;
     };
-
-    const addForm = () => `<div class="bd-plan__form" data-form="add">
-        <label><span>Who</span><select data-k="assignee">${planAssigneeChoices().map((c) =>
-            `<option value="${esc(c.value)}">${esc(c.label)}</option>`).join('')}</select></label>
-        <label><span>Entered by</span><select data-k="grain">${GRAINS.map(([g, l]) => `<option value="${g}"${g === 'month' ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-        <label><span>First period</span><span data-slot="first">${periodInput('month', currentPeriod('month'), 'data-k="start"')}</span></label>
-        <label><span>Commitment</span><select data-k="commitment"><option value="tentative">tentative</option><option value="confirmed">confirmed</option></select></label>
-        <span class="bd-plan__formact"><button type="button" class="ea-btn ea-btn--primary" data-plan="create">${icon('add')} Add</button>
-            <button type="button" class="ea-btn" data-plan="cancel">Cancel</button></span>
-        <span class="td-dim bd-plan__formhint">Chosen once: every period of this allocation is a day, a month or a year, from the first one on.</span>
-    </div>`;
 
     const logForm = () => `<div class="bd-plan__form" data-form="log">
         <label><span>Who</span><select data-k="assignee">${assigneeChoices().filter((c) => c.value).map((c) =>
@@ -328,101 +293,58 @@ export function mountAllocations(slot, { item, onChanged, status = () => {}, ope
     </div>`;
 
     const draw = () => {
-        const list = kids();
+        const books = bookings();
         slot.innerHTML = `
             <div class="bd-plan__tots">${totals() || '<span class="td-dim">No effort planned yet.</span>'}</div>
-            ${list.length ? `<div class="bd-plan__rows">${list.map(row).join('')}</div>` : ''}
-            ${adding ? addForm() : ''}${logging ? logForm() : ''}
+            <div data-slot="alloctable"></div>
+            ${books.length ? `<div class="bd-plan__sub td-dim">Logged</div><div class="bd-plan__rows">${books.map(bookingRow).join('')}</div>` : ''}
+            ${logging ? logForm() : ''}
             <div class="bd-plan__acts">
-                <button type="button" class="ea-btn ea-btn--small" data-plan="add"${adding ? ' disabled' : ''}>${icon('add')} Add allocation</button>
                 <button type="button" class="ea-btn ea-btn--small" data-plan="logopen"${logging ? ' disabled' : ''}>${icon('history')} Log effort</button>
                 <a class="ea-btn ea-btn--small" href="${esc(effortCsvUrl(item.id))}" download title="Every period of every allocation and booking under this, as CSV">${icon('download')} CSV</a>
             </div>`;
-        if (openRow) {
-            const rec = list.find((c) => Number(c.id) === openRow);
-            const host = slot.querySelector('[data-unfold]');
-            if (rec && host) {
-                grid = periodGrid(rec, { onDirty: () => { const b = host.querySelector('[data-plan="saverows"]'); if (b) b.disabled = !grid.dirty(); } });
-                host.append(grid.el);
-                host.insertAdjacentHTML('beforeend', `<div class="bd-plan__unfoldact">
-                    <button type="button" class="ea-btn ea-btn--small ea-btn--primary" data-plan="saverows" disabled>${icon('save')} Save</button></div>`);
-            }
-        }
+        table = mountAllocationTable(slot.querySelector('[data-slot="alloctable"]'), { item, status, open, onSaved: (saved) => onChanged(saved) });
     };
 
-    const val = (form, k) => slot.querySelector(`[data-form="${form}"] [data-k="${k}"]`)?.value?.trim() ?? '';
+    const val = (k) => slot.querySelector(`[data-form="log"] [data-k="${k}"]`)?.value?.trim() ?? '';
 
     slot.addEventListener('change', (e) => {
-        // The first period's calendar follows the grain picked.
-        if (e.target.dataset?.k !== 'grain') return;
-        const form = e.target.closest('[data-form]');
+        // When's calendar follows the grain picked.
+        if (e.target.dataset?.k !== 'grain' || !e.target.closest('[data-form="log"]')) return;
         const g = e.target.value;
-        const k = form.dataset.form === 'add' ? 'start' : 'period';
-        form.querySelector('[data-slot="first"]').innerHTML = periodInput(g, currentPeriod(g), `data-k="${k}"`);
+        e.target.closest('[data-form]').querySelector('[data-slot="first"]').innerHTML = periodInput(g, currentPeriod(g), 'data-k="period"');
     });
 
     slot.addEventListener('click', async (e) => {
         const b = e.target.closest('button');
-        if (!b) return;
-        if (b.dataset.fold) {
-            if (grid?.dirty() && !confirm('Leave this grid? What you typed in it is not saved.')) return;
-            openRow = openRow === Number(b.dataset.fold) ? 0 : Number(b.dataset.fold);
+        if (!b || b.closest('.bd-alloc')) return;
+        if (b.dataset.gotoPlan) { open(Number(b.dataset.gotoPlan)); return; }
+        const act = b.dataset.plan;
+        if (act === 'logopen' || act === 'cancel') {
+            if (table?.dirty() && !confirm('The allocation table has changes that are not saved. Drop them?')) return;
+            logging = act === 'logopen';
             draw();
             return;
         }
-        if (b.dataset.gotoPlan) { open(Number(b.dataset.gotoPlan)); return; }
-        const act = b.dataset.plan;
-        if (act === 'add') { adding = true; logging = false; draw(); return; }
-        if (act === 'logopen') { logging = true; adding = false; draw(); return; }
-        if (act === 'cancel') { adding = false; logging = false; draw(); return; }
+        if (act !== 'log') return;
         try {
-            if (act === 'create') {
-                const grain = val('add', 'grain');
-                let start = val('add', 'start');
-                if (grain === 'year') start = String(start).slice(0, 4);
-                if (!grainOf(start) || grainOf(start) !== grain) { status(`Pick the first ${grain}.`); return; }
-                const who = val('add', 'assignee');
-                b.disabled = true;
-                const { createItem } = await import('./backlog_data.js');
-                const made = await createItem({
-                    type: ALLOCATION, parent: item.id, title: `${assigneeText(who) || 'Someone'} on ${item.title}`,
-                    assignee: who, fields: { grain, start, commitment: val('add', 'commitment') },
-                });
-                adding = false;
-                status('Allocation added: enter its effort period by period.');
-                onChanged(null, Number(made.id));
-                return;
-            }
-            if (act === 'log') {
-                const grain = val('log', 'grain');
-                let period = val('log', 'period');
-                if (grain === 'year') period = String(period).slice(0, 4);
-                const amount = Number(val('log', 'amount'));
-                if (!grainOf(period)) { status('Pick when.'); return; }
-                if (!(amount > 0)) { status('Log more than nothing.'); return; }
-                b.disabled = true;
-                const saved = await logEffort(item.id, { assignee: val('log', 'assignee'), period, amount });
-                logging = false;
-                status(`Logged ${effortText(amount)} for ${periodLabel(period)}.`);
-                onChanged(saved);
-                return;
-            }
-            if (act === 'saverows' && grid) {
-                const rec = kids().find((c) => Number(c.id) === openRow);
-                b.disabled = true;
-                await saveEffort(openRow, grid.rows(), rec?.updated || '');
-                status('Effort saved.');
-                grid = null;
-                onChanged(null, openRow);
-            }
+            const grain = val('grain');
+            let period = val('period');
+            if (grain === 'year') period = String(period).slice(0, 4);
+            const amount = Number(val('amount'));
+            if (!grainOf(period)) { status('Pick when.'); return; }
+            if (!(amount > 0)) { status('Log more than nothing.'); return; }
+            b.disabled = true;
+            const saved = await logEffort(item.id, { assignee: val('assignee'), period, amount });
+            logging = false;
+            status(`Logged ${effortText(amount)} for ${periodLabel(period)}.`);
+            onChanged(saved);
         } catch (err) {
-            status(err.conflict ? 'That record was saved somewhere else meanwhile: unfold it again for the new values.' : `Not saved: ${err.message}`);
+            status(`Not logged: ${err.message}`);
             b.disabled = false;
         }
     });
 
     draw();
-    return {
-        dirty: () => !!grid?.dirty(),
-    };
+    return { dirty: () => !!table?.dirty() };
 }

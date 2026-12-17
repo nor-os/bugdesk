@@ -17,12 +17,21 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     to parents;
   - a dated **Day rate** and **Capacity** on the team.
 
-  A record's page has an **Allocations** section: each allocation's periods as a
-  grid, **Add allocation** (assignee, grain and first period), **Log effort**
-  (adds to that person's booking, filing one the first time) and **CSV**. A
+  A record's page has an **Allocations** section: one table per record (one
+  grain and first period), a line per person with tentative/confirmed, edited
+  like a spreadsheet (ranges, a fill handle dragged in any direction, paste, undo; Who typed into its cell,
+  Status from a dropdown; a finer grain spreads the effort evenly) with **Confirm all** and the
+  other shorthands, saved as one; **Log effort** (adds to that person's
+  booking, filing one the first time) and **CSV**. An allocation's own page
+  shows its effort as a list, without refinement, criteria, description or
+  comments. **Book effort…** in the menu books one person's week, month or
+  year across every record they work on, in the same grid. A
   **Capacity** page in the Backlog rail shows each person's planned days per
   month against their capacity, with over-capacity in red. See
   [docs/planning.md](docs/planning.md).
+- **Offered under New.** A record type can be left out of New (the lists'
+  buttons, New item, New child) with `"offerNew": false`, in Settings › Record
+  types. Allocation and Booking are, when planning is turned on.
 - **Calculated fields.** A custom field can be a formula, as in Tables:
   - fields: `[Points]`;
   - lookups: `[Assignee].[Day rate]`;

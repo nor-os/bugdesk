@@ -147,6 +147,11 @@ try {
         const alloc = s.recordTypes.backlog.find((x) => x.name === 'allocation');
         assert.equal(alloc.lifecycle, false);
         assert.equal(alloc.prefix, 'ALLOC');
+        // Made where they belong, so New does not offer them.
+        assert.equal(d.schema.backlog.allocation.offerNew, false);
+        assert.equal(d.schema.backlog.booking.offerNew, false);
+        assert.equal(alloc.offerNew, false);
+        assert.equal(s.recordTypes.backlog.find((x) => x.name === 'story').offerNew, true);
     });
 
     await t('turning it on again changes nothing the project chose', async () => {
@@ -300,6 +305,74 @@ try {
         const a = await itemOf(allocRole.id);
         assert.deepEqual(a.rows, [{ period: '2027', amount: 3 }, { period: '2028', amount: 1 }]);
         assert.equal(a.fields.effort, '4');
+    });
+
+    await t('the allocation table saves as one: new lines, changed lines, a new grain, a line taken off', async () => {
+        const made = await post('/api/backlog', { type: 'task', title: 'Planned task', parent: 1 });
+        assert.equal(made.status, 200, JSON.stringify(made.body));
+        const id = made.body.item.id;
+        let r = await post(`/api/backlog/${id}/allocations`, { grain: 'month', start: '2027-01', lines: [
+            { assignee: 'alice', commitment: 'tentative', rows: [{ period: '2027-01', amount: 2 }, { period: '2027-02', amount: 3 }] },
+            { assignee: 'role:dev', commitment: 'confirmed', rows: [{ period: '2027-01', amount: 1 }] }] });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        let lines = r.body.item.childItems.filter((c) => c.type === 'allocation');
+        assert.equal(lines.length, 2);
+        assert.equal(r.body.item.fields.effort, '6');
+        const [a, b] = lines;
+        assert.equal(a.fields.grain, 'month');
+        assert.equal(a.fields.start, '2027-01');
+        assert.equal(b.fields.commitment, 'confirmed');
+        // Coarser: the client adds up; the server takes the grain for every line.
+        r = await post(`/api/backlog/${id}/allocations`, { grain: 'year', start: '2027', lines: [
+            { id: a.id, assignee: 'bob', commitment: 'confirmed', expectUpdated: a.updated, rows: [{ period: '2027', amount: 5 }] }],
+            remove: [b.id] });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        lines = r.body.item.childItems.filter((c) => c.type === 'allocation');
+        assert.equal(lines.length, 1);
+        assert.equal(lines[0].assignee, 'bob');
+        assert.equal(lines[0].title, 'bob on Planned task');   // the title the table made follows
+        assert.equal(lines[0].fields.grain, 'year');
+        assert.deepEqual(lines[0].rows, [{ period: '2027', amount: 5 }]);
+        assert.equal(r.body.item.fields.effort, '5');
+        // A row in another grain refuses the whole save; nothing is written.
+        const bad = await post(`/api/backlog/${id}/allocations`, { grain: 'year', start: '2027', lines: [
+            { id: lines[0].id, assignee: 'bob', rows: [{ period: '2027-03', amount: 1 }] },
+            { assignee: 'alice', rows: [{ period: '2027', amount: 1 }] }] });
+        assert.equal(bad.status, 400);
+        assert.equal((await itemOf(id)).childItems.filter((c) => c.type === 'allocation').length, 1);
+        // An outdated `updated` is a conflict, not an overwrite.
+        const stale = await post(`/api/backlog/${id}/allocations`, { grain: 'year', start: '2027', lines: [
+            { id: lines[0].id, assignee: 'bob', expectUpdated: '2000-01-01T00:00Z', rows: [] }] });
+        assert.equal(stale.status, 409);
+    });
+
+    await t('the booking assistant lists my records and sets amounts across them in one save', async () => {
+        await post('/api/backlog/3', { assignee: 'alice', actor: 'alice' });
+        let r = await post('/api/backlog/bookings', { assignee: 'alice', grain: 'day', cells: [
+            { id: 3, period: '2027-02-01', amount: 1 }, { id: 3, period: '2027-02-02', amount: 0.5 }, { id: 1, period: '2027-02-01', amount: 0.25 }] });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        r = await get('/api/backlog/bookings?assignee=alice&grain=day&from=2027-02-01&to=2027-02-07');
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        assert.ok(r.body.items.some((i) => i.id === 3 && i.assigned));
+        assert.ok(r.body.items.some((i) => i.id === 1 && !i.assigned), 'a record booked on is listed though not assigned');
+        assert.deepEqual(r.body.cells.filter((c) => c.id === 3).map((c) => [c.period, c.amount]), [['2027-02-01', 1], ['2027-02-02', 0.5]]);
+        assert.equal((await itemOf(3)).fields.actual, '1.5');
+        // Setting, not adding; nothing left takes the booking away.
+        await post('/api/backlog/bookings', { assignee: 'alice', grain: 'day', cells: [{ id: 3, period: '2027-02-01', amount: 2 }] });
+        assert.equal((await itemOf(3)).fields.actual, '2.5');
+        await post('/api/backlog/bookings', { assignee: 'alice', grain: 'day', cells: [{ id: 1, period: '2027-02-01', amount: 0 }] });
+        assert.equal((await itemOf(1)).childItems.filter((c) => c.type === 'booking' && c.assignee === 'alice' && c.fields.grain === 'day').length, 0);
+        const bad = await post('/api/backlog/bookings', { assignee: 'alice', grain: 'day', cells: [{ id: 3, period: '2027-02', amount: 1 }] });
+        assert.equal(bad.status, 400);
+    });
+
+    await t('an allocation is in no workflow: it cannot be marked a duplicate', async () => {
+        const story = await itemOf(2);
+        const alloc = story.childItems.find((c) => c.type === 'allocation');
+        const r = await post(`/api/backlog/${alloc.id}/duplicate-of`, { target: '3' });
+        assert.equal(r.status, 400);
+        assert.match(r.body.error, /no lifecycle/);
+        assert.equal((await itemOf(alloc.id)).status, alloc.status);
     });
 } finally {
     proc.kill();

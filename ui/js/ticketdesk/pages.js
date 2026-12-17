@@ -729,7 +729,7 @@ export function statusTag(note, type = null) {
 const WORKFLOW_ACTIONS = [
     // Closed or dropped as the type's roles say (STORY-0066): the label is the
     // default action's own, so the button names where the flow it runs ends.
-    { id: 'duplicate', label: (type) => defaultActions('bugs', type)[0].label, icon: 'content_copy',
+    { id: 'duplicate', label: (type) => defaultActions('bugs', type)[0]?.label || 'Mark as duplicate', icon: 'content_copy',
       title: (type) => `Pick the record this duplicates, link it, and ${
           roleOf('bugs', type, putDownStatus('bugs', type)) === 'dropped' ? 'drop' : 'close'} this one`,
       when: (closed, type) => !closed && !typeActions('bugs', type) && duplicateAllowed('bugs', type) },

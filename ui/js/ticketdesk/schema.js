@@ -256,6 +256,7 @@ function customEntry(store, name, spec, order, catalogue) {
         custom: true, retired: !!spec.retired, from: spec.from || '', order,
         statuses, ladder: statuses.filter((x) => x.role !== 'dropped').map((x) => x.name),
         lifecycle: spec.lifecycle !== false,
+        offerNew: spec.offerNew !== false,
         ...(Array.isArray(spec.children) ? { children: [...spec.children] } : {}),
     };
 }
@@ -308,6 +309,7 @@ function seedEntry(store, seed, name, order, spec, catalogue) {
         statuses: checkRoles(placeCustom(store, statuses, spec?.statuses, catalogue)),
         ladder: seed.ladder.filter((n) => !removed.includes(n)), removed,
         lifecycle: spec?.lifecycle !== false,
+        offerNew: spec?.offerNew !== false,
         ...(Array.isArray(spec?.children) ? { children: [...spec.children] } : {}),
     };
 }
@@ -428,6 +430,7 @@ function finishEntry(store, t, i, list = null) {
         // it walks a lifecycle of its own.
         children: Array.isArray(t.children) ? t.children : null,
         lifecycle: t.lifecycle !== false,
+        offerNew: t.offerNew !== false,
         order: Number.isInteger(t.order) ? t.order : i,
         statuses,
         ladder: Array.isArray(t.ladder) ? t.ladder : statuses.filter((x) => x.role !== 'dropped' && !x.custom).map((x) => x.name),
@@ -488,6 +491,10 @@ function typeOrFallback(store, type) {
  */
 export const offeredTypes = (store) =>
     recordTypes(store).filter((t) => !t.retired && (!t.trackerOnly || CONFIG.mode === 'tracker'));
+
+/** The types New offers: the offered ones, less those made elsewhere
+ *  (`offerNew: false`, like an Allocation, made from its parent's table). */
+export const newTypes = (store) => offeredTypes(store).filter((t) => t.offerNew !== false);
 
 /** A type's statuses in order, as entries `{name, label, category, role, …}`:
  *  its ladder, `dropped` in the backlog, and the ones the project added. */
@@ -637,7 +644,7 @@ export function childTypes(store, type) {
     // parent's page (an allocation from Allocations), never as a child to work.
     // A type that names the children it takes (STORY-0082) offers only those.
     const rule = typeInfo(store, type)?.children;
-    return recordTypes(store).filter((t) => !t.retired && t.lifecycle !== false
+    return recordTypes(store).filter((t) => !t.retired && t.lifecycle !== false && t.offerNew !== false
         && (Array.isArray(rule) ? rule.includes(t.name) : (t.parents[0] === type || (top && t.parents.includes(type)))))
         .map((t) => t.name);
 }

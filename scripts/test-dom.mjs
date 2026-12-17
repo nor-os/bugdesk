@@ -2226,7 +2226,6 @@ await t('planning: periods step by their grain, a year row spreads over its mont
     assert.equal(plan.nextPeriod('2027-02-28'), '2027-03-01');
     assert.equal(plan.nextPeriod('2027'), '2028');
     assert.equal(plan.grainOf('2027-1'), null);
-    assert.deepEqual(plan.gridPeriods([{ period: '2027-03', amount: 1 }], '2027-01', 2), ['2027-01', '2027-02', '2027-03']);
     const m = cap.byMonth([{ period: '2027', amount: 24 }, { period: '2027-01-05', amount: 1 }, { period: '2027-01', amount: 3 }]);
     assert.equal(m.get('2027-01'), 6);
     assert.equal(m.get('2027-12'), 2);
@@ -2240,6 +2239,77 @@ await t('planning: periods step by their grain, a year row spreads over its mont
     assert.equal(cap.teamValueAt(team, 'bob', 'capacity', '2027-02-01'), '15', 'not the role\'s');
     assert.equal(cap.teamValueAt(team, 'role:dev', 'capacity', '2027-02-01'), '15');
     assert.equal(cap.teamValueAt(team, 'carol', 'capacity', '2027-02-01'), null);
+});
+
+await t('allocation table and booking assistant: one grain per table, coarser adds up, numbers and pastes read as typed', async () => {
+    const tbl = await import(pathToFileURL(join(UI, 'ticketdesk', 'effort_table.js')).href);
+    const grid = await import(pathToFileURL(join(UI, 'ticketdesk', 'cell_grid.js')).href);
+    const book = await import(pathToFileURL(join(UI, 'ticketdesk', 'booking_assistant.js')).href);
+    assert.equal(tbl.coarsen('2027-01-05', 'month'), '2027-01');
+    assert.equal(tbl.coarsen('2027-01', 'year'), '2027');
+    assert.equal(tbl.coarsen('2027', 'month'), null, 'a year cannot be split');
+    const t = tbl.tableOf([
+        { id: 4, assignee: 'alice', fields: { grain: 'month', start: '2027-01', commitment: 'confirmed' }, rows: [{ period: '2027-02', amount: 3 }] },
+        { id: 5, assignee: 'bob', fields: { grain: 'day' }, rows: [{ period: '2026-12-30', amount: 1 }, { period: '2026-12-31', amount: 1 }] },
+        { id: 6, assignee: 'carol', fields: { grain: 'year' }, rows: [{ period: '2027', amount: 9 }] },
+    ], new Date('2026-12-17T00:00:00Z'));
+    assert.equal(t.grain, 'month');
+    assert.equal(t.start, '2026-12', 'the earliest effort opens the table');
+    assert.deepEqual(t.lines[1].cells, { '2026-12': 2 }, 'a finer line is added up');
+    assert.equal(t.lines[2].locked, true, 'a coarser line cannot be split');
+    assert.equal(tbl.tablePeriods(t).length, 12);
+    const d = tbl.regrain(tbl.tableOf([{ id: 4, assignee: 'a', fields: { grain: 'year' }, rows: [{ period: '2027', amount: 10 }] }]), 'month');
+    assert.equal(d.spread, true);
+    assert.equal(d.table.start, '2027-01');
+    assert.equal(Object.keys(d.table.lines[0].cells).length, 12);
+    assert.equal(Math.round(Object.values(d.table.lines[0].cells).reduce((a, b) => a + b, 0) * 100) / 100, 10, 'the total stays');
+    assert.deepEqual(tbl.splitPeriod('2027-01', 'day').slice(0, 3), ['2027-01-01', '2027-01-04', '2027-01-05'], 'working days only');
+    assert.deepEqual(tbl.spread(10, 3), [3.34, 3.33, 3.33]);
+    assert.deepEqual(tbl.spread(2, 12).filter((x) => x === 0.17).length, 8);
+    const y = tbl.regrain(t, 'year');
+    assert.equal(y.ok, true);
+    assert.deepEqual(y.table.lines.map((l) => l.cells), [{ 2027: 3 }, { 2026: 2 }, { 2027: 9 }]);
+    assert.equal(y.table.lines[2].locked, false, 'the year line opens in a year table');
+    const pay = tbl.savePayload(y.table, [7]);
+    assert.equal(pay.grain, 'year');
+    assert.deepEqual(pay.lines[0], { id: 4, expectUpdated: '', assignee: 'alice', commitment: 'confirmed', rows: [{ period: '2027', amount: 3 }] });
+    assert.deepEqual(pay.remove, [7]);
+    assert.equal(grid.parseAmount('1,5'), 1.5);
+    assert.equal(grid.parseAmount(' '), null);
+    assert.ok(Number.isNaN(grid.parseAmount('x')));
+    assert.deepEqual(grid.fillValues([5], 3), [5, 5, 5], 'one value is copied');
+    assert.deepEqual(grid.fillValues([2, 4], 2), [6, 8], 'a step is continued');
+    assert.deepEqual(grid.fillValues([2, 4], 2, { copy: true }), [2, 4], 'Ctrl copies');
+    assert.deepEqual(grid.fillValues([2, 4], 2, { backward: true }), [null, null], 'below nothing is empty');
+    assert.deepEqual(grid.fillValues([6, 8], 2, { backward: true }), [4, 2], 'backwards, nearest first');
+    assert.deepEqual(grid.fillValues([1, 5, 2], 4), [1, 5, 2, 1], 'anything else repeats');
+    assert.deepEqual(grid.parseTsv('1\t2\r\n3\t\n'), [['1', '2'], ['3', '']]);
+    assert.deepEqual(book.windowOf('day', '2026-12-17'), ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20']);
+    assert.equal(book.windowOf('month', '2027-05')[0], '2027-01');
+    assert.equal(book.windowOf('year', '2027').length, 5);
+});
+
+await t('Record types: a type can be left out of New, and is still a type', async () => {
+    const schemaMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    const booking = { custom: true, label: 'Booking', plural: 'Bookings', parents: ['story'], children: [], lifecycle: false, offerNew: false,
+        fields: [], hidden: [], statuses: [{ name: 'logged', label: 'Logged', category: 'finished' }] };
+    schemaMod.setSchema({ types: { backlog: { booking } }, warnings: [] });
+    try {
+        assert.ok(schemaMod.offeredTypes('backlog').some((x) => x.name === 'booking'));
+        assert.ok(!schemaMod.newTypes('backlog').some((x) => x.name === 'booking'));
+        assert.ok(schemaMod.newTypes('backlog').some((x) => x.name === 'story'));
+        // No lifecycle, no workflow: no moves, actions, duplicate or mass actions.
+        const wf = await import(pathToFileURL(join(UI, 'ticketdesk', 'workflow.js')).href);
+        assert.equal(wf.inWorkflow('backlog', 'booking'), false);
+        assert.equal(wf.inWorkflow('backlog', 'story'), true);
+        assert.equal(wf.duplicateAllowed('backlog', 'booking'), false);
+        assert.deepEqual(wf.defaultActions('backlog', 'booking'), []);
+        assert.deepEqual(wf.movesFor('backlog', 'booking', 'logged', [['Move', 'x']]), []);
+        assert.deepEqual(wf.actionsFor('backlog', 'booking', 'logged'), []);
+        assert.deepEqual(wf.massActionsOf('backlog', 'booking'), []);
+    } finally {
+        schemaMod.setSchema(null);
+    }
 });
 
 await t('Record types: taking off a store\'s last customisation is saved — the store is sent as {}, not left out for the bridge to keep', async () => {

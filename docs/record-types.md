@@ -65,6 +65,7 @@ already taken twice: by `workflow.types.<store>.<type>` (action lists) and by th
 | `retired` | may be `true` (STORY-0073) | may be `true` |
 | `children` | optional: the types that may sit under it (STORY-0082). `[]` is none; absent is any | the same |
 | `lifecycle` | — | `false`: one finished status, no moves, not work of its own (STORY-0083) |
+| `offerNew` | optional: `false` leaves it out of New (the lists' buttons, New item's Type, New child) | the same |
 | `fields`, `hidden` | as today | as today. `hidden` lists the built-in fields the type does not use, from the store's Hideable list |
 | `statuses` | custom statuses ADDED to the built-in ladder, placed by `after`, as today | the type's WHOLE lifecycle, in order |
 | `overrides` | `{ "<builtin status>": { "label"?, "role"?, "resolutions"?, "resolution"?, "removed"? } }` (`label`, `removed`: STORY-0073, see *Built-in types are editable*) | — |
@@ -99,7 +100,10 @@ already taken twice: by `workflow.types.<store>.<type>` (action lists) and by th
   it; records already there stay. A type with `"lifecycle": false` has exactly
   one status, which is finished, and no role rules. It never holds its parent
   open, and lists, boards and counts leave it out. See
-  [planning.md](planning.md).
+  [planning.md](planning.md). A type with `"offerNew": false` is still a type
+  in every way, but New does not offer it: its records are made where they
+  belong (an Allocation from its parent's table). Settings › Record types has
+  it as **Offered under New**.
 - **Calculated fields** (STORY-0081): `"type": "calculated"` with a `formula`,
   worked out when read and never written. The language, roll-ups and the circle
   check are in [planning.md](planning.md).

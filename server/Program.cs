@@ -2398,6 +2398,10 @@ app.MapPost("/api/backlog/{id:int}/duplicate-of", async (int id, HttpRequest req
 {
     var self = LoadBacklog(Req.Store.BacklogDir).FirstOrDefault(i => i.Id == id);
     if (self is null) return Results.Json(new { ok = false, error = "not found" }, json, statusCode: 404);
+    // A type with no lifecycle of its own (an Allocation, STORY-0083) is in no
+    // workflow: it has one status and is never put down as a duplicate.
+    if (Req.Store.Project.RecordTypes().Find("backlog", self.Type) is { Lifecycle: false } noLife)
+        return Results.Json(new { ok = false, error = $"{noLife.Label} has no lifecycle of its own: it cannot be marked a duplicate" }, json, statusCode: 400);
     var path = Path.Combine(Req.Store.BacklogDir, self.FileName);
 
     var body = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body, json) ?? new();
@@ -2976,6 +2980,240 @@ app.MapPost("/api/backlog/{id:int}/effort", async (int id, HttpRequest req) =>
     }
     var reloaded = LoadBacklog(Req.Store.BacklogDir);
     return Results.Json(new { ok = true, item = FullItem(reloaded, reloaded.First(i => i.Id == id)) }, json);
+});
+
+// The allocation table of a record, saved as one (STORY-0087): `{ grain, start,
+// lines: [{ id, assignee, commitment, expectUpdated, rows }], remove: [id] }`.
+// One table is one grain and one first period: every line takes both. A line
+// with no id files a new allocation under the record; `remove` sends the ones
+// taken off the table to the trash. Everything is checked before anything is
+// written, so a refused save changes nothing.
+app.MapPost("/api/backlog/{id:int}/allocations", async (int id, HttpRequest req) =>
+{
+    var all = LoadBacklog(Req.Store.BacklogDir);
+    var item = all.FirstOrDefault(i => i.Id == id);
+    if (item is null) return Results.Json(new { ok = false, error = "not found" }, json, statusCode: 404);
+    IResult Bad(string error, int code = 400) => Results.Json(new { ok = false, error }, json, statusCode: code);
+    var body = JsonNode.Parse(await new StreamReader(req.Body).ReadToEndAsync()) as JsonObject ?? new JsonObject();
+    static string Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim() : "";
+
+    var types = Req.Store.Project.RecordTypes();
+    if (types.Find("backlog", "allocation") is null)
+        return Bad("this project has no Allocation type; turn planning on in Settings › Planning");
+    if (types.ChildProblem("backlog", item.Type, "allocation") is { } notChild) return Bad(notChild);
+
+    var grain = Str(body["grain"]).ToLowerInvariant();
+    if (!Effort.Grains.Contains(grain)) return Bad("grain must be day, month or year");
+    var start = Str(body["start"]);
+    if (Effort.GrainOf(start) != grain) return Bad($"the first period '{start}' is not a {grain}");
+
+    var mine = all.Where(i => i.Parent == id && i.Type == "allocation").ToDictionary(i => i.Id);
+    var plans = new List<(BacklogItem? Old, string Assignee, string Commitment, string Expect, List<EffortRow> Rows)>();
+    if (body["lines"] is not null && body["lines"] is not JsonArray) return Bad("lines must be a list");
+    foreach (var line in (body["lines"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
+    {
+        var lineId = line["id"] is JsonValue iv && iv.TryGetValue<int>(out var n) ? n : 0;
+        BacklogItem? old = null;
+        if (lineId > 0 && !mine.TryGetValue(lineId, out old)) return Bad($"#{lineId} is not an allocation under #{id}");
+        var commitment = Str(line["commitment"]).ToLowerInvariant();
+        if (commitment is not ("" or "tentative" or "confirmed")) return Bad($"commitment '{commitment}' is neither tentative nor confirmed");
+        var (rows, rowError) = EffortRowsOf(line["rows"]);
+        if (rowError is not null) return Bad(rowError);
+        if (Effort.Problem(grain, rows) is { } bad) return Bad(bad);
+        plans.Add((old, Str(line["assignee"]), commitment, Str(line["expectUpdated"]), rows));
+    }
+    var remove = new List<BacklogItem>();
+    foreach (var r in (body["remove"] as JsonArray ?? new JsonArray()))
+    {
+        var rid = r is JsonValue rv && rv.TryGetValue<int>(out var rn) ? rn : 0;
+        if (!mine.TryGetValue(rid, out var doomed)) return Bad($"#{rid} is not an allocation under #{id}");
+        if (all.Any(i => i.Parent == rid)) return Bad($"#{rid} has records under it; open it to move them first");
+        if (plans.Any(p => p.Old?.Id == rid)) return Bad($"#{rid} is both kept and removed");
+        remove.Add(doomed);
+    }
+    // Somebody else's save since the table was opened is not saved over.
+    foreach (var p in plans.Where(p => p.Old is not null && p.Expect.Length > 0))
+    {
+        var text = await Store.ReadRecordText(Path.Combine(Req.Store.BacklogDir, p.Old!.FileName));
+        var actual = (Md.GetFrontmatter(text, "updated") ?? "").Trim();
+        if (actual != p.Expect)
+            return Results.Json(new { ok = false, conflict = true, error = $"#{p.Old.Id} changed on disk since the table was opened; not saved over it" }, json, statusCode: 409);
+    }
+
+    string TitleFor(string who) => $"{(who.Length > 0 ? who : "Someone")} on {item.Title}";
+    var taken = all.Select(i => i.Id).ToList();
+    foreach (var p in plans)
+    {
+        if (p.Old is null)
+        {
+            var nextId = RecordIds.NextFor("backlog", Req.Store.BacklogDir, Path.Combine(Req.Store.ConfigDir, "trash"), taken);
+            taken.Add(nextId);
+            var fresh = new BacklogItem
+            {
+                Id = nextId, Type = "allocation", Title = TitleFor(p.Assignee),
+                Status = types.StartOf("backlog", "allocation"), Parent = id, Assignee = p.Assignee,
+                Reporter = Req.Store.Users.HumanAuthor, Subsystem = item.Subsystem,
+                Created = Md.Today(), Updated = Md.Now(), Effort = Effort.Render(p.Rows),
+            };
+            fresh.Fields["grain"] = grain;
+            fresh.Fields["start"] = start;
+            if (p.Commitment.Length > 0) fresh.Fields["commitment"] = p.Commitment;
+            await Req.Store.WriteRecord(Path.Combine(Req.Store.BacklogDir, fresh.FileName), fresh.Render());
+            continue;
+        }
+        var old = p.Old;
+        await Req.Store.UpdateRecord(Path.Combine(Req.Store.BacklogDir, old.FileName), t =>
+        {
+            t = Effort.Set(t, p.Rows);
+            t = Md.SetFrontmatter(t, "grain", grain);
+            t = Md.SetFrontmatter(t, "start", start);
+            t = p.Commitment.Length > 0 ? Md.SetFrontmatter(t, "commitment", p.Commitment) : Md.RemoveFrontmatter(t, "commitment");
+            if (!string.Equals(old.Assignee.Trim(), p.Assignee, StringComparison.Ordinal))
+            {
+                t = Md.SetFrontmatter(t, "assignee", p.Assignee);
+                // A title the table made follows its assignee; one a person wrote stays.
+                if (old.Title == TitleFor(old.Assignee.Trim())) t = Md.SetFrontmatter(t, "title", TitleFor(p.Assignee));
+            }
+            return Md.SetFrontmatter(t, "updated", Md.Now());
+        });
+    }
+    if (remove.Count > 0)
+    {
+        var trash = Path.Combine(Req.Store.ConfigDir, "trash");
+        Directory.CreateDirectory(trash);
+        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+        foreach (var doom in remove)
+        {
+            var from = Path.Combine(Req.Store.BacklogDir, doom.FileName);
+            using (await Req.Store.HoldRecord(from))
+            {
+                if (!File.Exists(from)) continue;
+                Req.Store.Watcher.NoteDeletion(from);
+                File.Move(from, Path.Combine(trash, $"{stamp}-{doom.FileName}"), overwrite: true);
+            }
+        }
+    }
+    var reloaded = LoadBacklog(Req.Store.BacklogDir);
+    return Results.Json(new { ok = true, item = FullItem(reloaded, reloaded.First(i => i.Id == id)) }, json);
+});
+
+// The booking assistant (STORY-0088): one person's bookings across every
+// record, a window of periods at a time. GET lists the records they can book
+// on — the open ones assigned to them that take a booking, and any that
+// already hold one of theirs in the window — with what is booked there.
+app.MapGet("/api/backlog/bookings", (string? assignee, string? grain, string? from, string? to) =>
+{
+    var who = (assignee ?? "").Trim();
+    if (who.Length == 0) who = Req.Store.Users.HumanAuthor;
+    var g = (grain ?? "day").Trim().ToLowerInvariant();
+    if (!Effort.Grains.Contains(g)) return Results.Json(new { ok = false, error = "grain must be day, month or year" }, json, statusCode: 400);
+    var lo = (from ?? "").Trim();
+    var hi = (to ?? "").Trim();
+    if (Effort.GrainOf(lo) != g || Effort.GrainOf(hi) != g)
+        return Results.Json(new { ok = false, error = $"from and to must both be a {g}" }, json, statusCode: 400);
+    var all = LoadBacklog(Req.Store.BacklogDir);
+    var types = Req.Store.Project.RecordTypes();
+    bool Mine(BacklogItem i) => string.Equals(i.Assignee.Trim(), who, StringComparison.OrdinalIgnoreCase);
+    var books = all.Where(i => i.Type == "booking" && Mine(i) && i.Fields.GetValueOrDefault("grain", "").Trim().ToLowerInvariant() == g).ToList();
+    var cells = books.SelectMany(b => b.EffortRows().Where(r => string.CompareOrdinal(r.Period, lo) >= 0 && string.CompareOrdinal(r.Period, hi) <= 0)
+                                       .Select(r => new { id = b.Parent, period = r.Period, amount = r.Amount }))
+                     .GroupBy(c => (c.id, c.period)).Select(x => new { id = x.Key.id, period = x.Key.period, amount = x.Sum(c => c.amount) }).ToList();
+    var held = cells.Select(c => c.id).ToHashSet();
+    var items = all.Where(i => types.ChildProblem("backlog", i.Type, "booking") is null && types.Find("backlog", i.Type)?.Lifecycle != false
+                               && ((Mine(i) && !types.IsFinished("backlog", i.Type, i.Status)) || held.Contains(i.Id)))
+                   .OrderBy(i => i.Id)
+                   .Select(i => new { id = i.Id, type = i.Type, title = i.Title, status = i.Status, parent = i.Parent,
+                                      assigned = Mine(i), finished = types.IsFinished("backlog", i.Type, i.Status) })
+                   .ToList();
+    return Results.Json(new { ok = true, assignee = who, grain = g, items, cells }, json);
+});
+
+// What the booking assistant saves: `{ assignee, grain, cells: [{ id, period,
+// amount }] }`. Each amount is SET (0 or empty takes the period off) in that
+// person's booking of that grain under the record; one is filed where there is
+// none, and one left with nothing booked goes to the trash. Every cell is
+// checked before anything is written.
+app.MapPost("/api/backlog/bookings", async (HttpRequest req) =>
+{
+    var body = JsonNode.Parse(await new StreamReader(req.Body).ReadToEndAsync()) as JsonObject ?? new JsonObject();
+    static string Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim() : "";
+    IResult Bad(string error) => Results.Json(new { ok = false, error }, json, statusCode: 400);
+    var who = Str(body["assignee"]);
+    if (who.Length == 0) who = Req.Store.Users.HumanAuthor;
+    var grain = Str(body["grain"]).ToLowerInvariant();
+    if (!Effort.Grains.Contains(grain)) return Bad("grain must be day, month or year");
+    var all = LoadBacklog(Req.Store.BacklogDir);
+    var types = Req.Store.Project.RecordTypes();
+    if (types.Find("backlog", "booking") is null) return Bad("this project has no Booking type; turn planning on in Settings › Planning");
+    var byId = all.ToDictionary(i => i.Id);
+    var wanted = new Dictionary<int, Dictionary<string, double>>();
+    if (body["cells"] is not JsonArray arr) return Bad("cells must be a list of { id, period, amount }");
+    foreach (var c in arr.OfType<JsonObject>())
+    {
+        var id = c["id"] is JsonValue iv && iv.TryGetValue<int>(out var n) ? n : 0;
+        if (!byId.TryGetValue(id, out var rec)) return Bad($"#{id} is not a record");
+        if (types.ChildProblem("backlog", rec.Type, "booking") is { } notChild) return Bad($"#{id}: {notChild}");
+        var period = Str(c["period"]);
+        if (Effort.GrainOf(period) != grain) return Bad($"'{period}' is not a {grain}");
+        double amount = 0;
+        if (c["amount"] is JsonValue av && av.TryGetValue<double>(out var ad)) amount = ad;
+        else if (Str(c["amount"]) is { Length: > 0 } s && !double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out amount))
+            return Bad($"the amount for #{id} in {period} is not a number");
+        if (amount < 0 || double.IsNaN(amount) || double.IsInfinity(amount)) return Bad($"the amount for #{id} in {period} is not an amount");
+        (wanted.TryGetValue(id, out var m) ? m : wanted[id] = new())[period] = amount;
+    }
+    var taken = all.Select(i => i.Id).ToList();
+    var trash = Path.Combine(Req.Store.ConfigDir, "trash");
+    foreach (var (id, set) in wanted)
+    {
+        var rec = byId[id];
+        var booking = all.Where(i => i.Parent == id && i.Type == "booking"
+                                     && string.Equals(i.Assignee.Trim(), who, StringComparison.OrdinalIgnoreCase)
+                                     && i.Fields.GetValueOrDefault("grain", "").Trim().ToLowerInvariant() == grain)
+                         .OrderBy(i => i.Id).FirstOrDefault();
+        List<EffortRow> Merge(IEnumerable<EffortRow> current) => current.Where(r => !set.ContainsKey(r.Period))
+            .Concat(set.Where(kv => kv.Value > 0).Select(kv => new EffortRow(kv.Key, kv.Value)))
+            .OrderBy(r => r.Period, StringComparer.Ordinal).ToList();
+        if (booking is null)
+        {
+            var rows = Merge(Array.Empty<EffortRow>());
+            if (rows.Count == 0) continue;
+            var nextId = RecordIds.NextFor("backlog", Req.Store.BacklogDir, trash, taken);
+            taken.Add(nextId);
+            var fresh = new BacklogItem
+            {
+                Id = nextId, Type = "booking", Title = $"{who} on {rec.Title}",
+                Status = types.StartOf("backlog", "booking"), Parent = id, Assignee = who,
+                Reporter = Req.Store.Users.HumanAuthor, Subsystem = rec.Subsystem,
+                Created = Md.Today(), Updated = Md.Now(), Effort = Effort.Render(rows),
+            };
+            fresh.Fields["grain"] = grain;
+            await Req.Store.WriteRecord(Path.Combine(Req.Store.BacklogDir, fresh.FileName), fresh.Render());
+            continue;
+        }
+        var path = Path.Combine(Req.Store.BacklogDir, booking.FileName);
+        var empty = false;
+        await Req.Store.UpdateRecord(path, t =>
+        {
+            var rows = Merge(BacklogItem.ParseText(path, t)?.EffortRows() ?? new List<EffortRow>());
+            empty = rows.Count == 0;
+            return Md.SetFrontmatter(Effort.Set(t, rows), "updated", Md.Now());
+        });
+        // A booking with nothing booked in it is no booking: it goes, unless records sit under it.
+        if (empty && !all.Any(i => i.Parent == booking.Id))
+        {
+            Directory.CreateDirectory(trash);
+            using (await Req.Store.HoldRecord(path))
+            {
+                if (File.Exists(path))
+                {
+                    Req.Store.Watcher.NoteDeletion(path);
+                    File.Move(path, Path.Combine(trash, $"{DateTime.Now:yyyyMMdd-HHmmss}-{booking.FileName}"), overwrite: true);
+                }
+            }
+        }
+    }
+    return Results.Json(new { ok = true, saved = wanted.Sum(w => w.Value.Count) }, json);
 });
 
 // Log effort on a record without opening a child (STORY-0088): `{ assignee,
