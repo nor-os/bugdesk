@@ -12,6 +12,7 @@ app alike. See `ui/index.html`'s `<link>`/`<script>` tags and its import map.
 |---|---|---|---|---|
 | [FlexDesk](https://github.com/nor-os/FlexDesk) (`ui/vendor/flexdesk/`) | 0.18.1 | MIT | nor-os | `ui/vendor/flexdesk/LICENSE` |
 | [Plotly.js](https://github.com/plotly/plotly.js) (`ui/vendor/plotly/`, loaded only when a dashboard opens) | 2.35.2 | MIT | Plotly, Inc. | `ui/vendor/plotly/LICENSE` |
+| [Monaco Editor](https://github.com/microsoft/monaco-editor) (`ui/vendor/monaco/`, trimmed; loaded only when a formula is edited) | 0.52.2 | MIT | Microsoft Corporation | `ui/vendor/monaco/LICENSE` |
 | [Material Symbols (Outlined)](https://github.com/google/material-design-icons) (`ui/vendor/material-symbols/`) | — | Apache-2.0 | Google LLC | upstream `LICENSE` |
 | [Marck Script](https://fonts.google.com/specimen/Marck+Script) (Latin subset, `ui/vendor/marck-script/`), the BugDesk wordmark | v22 | OFL-1.1 | Denis Masharov & Marck Fogel | `ui/vendor/marck-script/OFL.txt` |
 | [Sonsie One](https://fonts.google.com/specimen/Sonsie+One) (Latin subset, `ui/vendor/sonsie-one/`), the TicketDesk wordmark | v22 | OFL-1.1 | Sorkin Type Co | `ui/vendor/sonsie-one/OFL.txt` |

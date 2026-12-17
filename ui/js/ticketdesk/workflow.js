@@ -58,6 +58,7 @@ import {
     resolutionCatalogue, resolutionLabel, resolutionsFor, roleOf, statusLabelIn, statusesOf as typeStatuses, typeInfo,
 } from './schema.js';
 import { lifecycleMoves } from './lifecycle_moves.js';
+import { enterForm, enterPatch } from './enter_rules.js';
 import { bugRef, formatRef, itemRefOf } from './refs.js';
 import { automationFailed, configuredAutomations, outputInputs, runAutomationNow } from './automation_runs.js';
 
@@ -1302,15 +1303,23 @@ export async function planMove({ store, record, move, ask, askMessage, pick = nu
     const decides = !touchesResolution(graph) && !isHidden(store, type, 'resolution');
     const planned = move.to || statusStep(graph);
     let resolution = null;
+    // What the status it goes to asks for (Settings › Record types › Status
+    // rules), asked in the message's dialog when there is one: `ruleFor` is
+    // the status those answers were given for.
+    let ruleAnswers = null;
+    let ruleFor = null;
     const message = async (prompt) => {
         const offer = decides && resolution == null && endsRecord(store, type, record?.status, planned)
             ? { resolution: defaultResolution(store, planned, type) } : {};
+        const rule = planned && planned !== record?.status ? enterForm(store, type, planned, record) : null;
+        if (rule) offer.rule = rule;
         // The third argument says where the move goes, so the dialog offers
         // what that status allows (resolutionField(store, type, to)).
         const r = await askMessage(prompt, offer, { store, type, to: planned });
         if (!r) return null;
         msg = r;
         if (r.resolution) resolution = r.resolution;
+        if (rule && r.rule) { ruleAnswers = r.rule; ruleFor = planned; }
         return r.comment || '';
     };
     if (move.message) {
@@ -1354,6 +1363,25 @@ export async function planMove({ store, record, move, ask, askMessage, pick = nu
         patch[k] = k === 'labels' ? String(v).split(',').map((s) => s.trim()).filter(Boolean) : v;
     }
     if (run && Object.keys(run.fields).length) patch.fields = run.fields;
+    // The status's rule: asked now when the message's dialog did not ask it
+    // for where the record ends up (no message, a mass move, or a flow that
+    // sent it elsewhere). Its answers win over what a flow set.
+    if (patch.status && !converted) {
+        const form = enterForm(store, type, patch.status, record);
+        if (form && ruleFor !== patch.status) {
+            const r = await ask({
+                title: `${move.label || 'Move'} — ${statusLabelOf(store, type, patch.status)}`,
+                fields: form.fields, defaults: form.defaults, submitLabel: move.label || 'Move',
+            });
+            if (!r) return null;
+            ruleAnswers = r;
+        }
+        if (form && ruleAnswers) {
+            const { fields: ruleFields, ...builtins } = enterPatch(store, type, record, ruleAnswers);
+            Object.assign(patch, builtins);
+            if (ruleFields) patch.fields = { ...(patch.fields || {}), ...ruleFields };
+        }
+    }
     const parts = [msg?.comment, ...(run?.comments || [])].filter((s) => String(s || '').trim());
     if (parts.length) patch.comment = parts.join('\n\n');
     else if (msg?.tagRecentComment) patch.tagRecentComment = true;

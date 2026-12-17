@@ -389,6 +389,83 @@ try {
         assert.equal(ok.body.item.childItems.find((c) => c.id === alloc.id).fields.location, 'remote');
     });
 
+    await t('the formula catalogue names every function, field, link and roll-up a formula can read', async () => {
+        const c = (await get('/api/formula/catalogue?store=backlog')).body;
+        assert.equal(c.ok, true);
+        const fns = c.functions.map((f) => f.name);
+        for (const name of ['SUM', 'COUNT', 'AVG', 'MIN', 'MAX', 'IF', 'COALESCE', 'ROUND', 'ABS', 'ISBLANK', 'NOT', 'DAYS', 'TODAY']) {
+            assert.ok(fns.includes(name), `${name} is in the catalogue`);
+        }
+        assert.ok(c.functions.every((f) => f.signature && f.description && Array.isArray(f.params)));
+        // Every function the catalogue names, the check reads.
+        for (const f of c.functions) {
+            const call = `${f.name}(${f.params.filter((p) => !/optional|…/.test(p)).map(() => '1').join(', ')})`;
+            assert.equal((await post('/api/formula/check', { formula: call })).body.ok, true, call);
+        }
+        const names = (list) => list.map((x) => x.label);
+        assert.ok(names(c.fields).includes('Title'));
+        assert.ok(names(c.fields).includes('Effort'), 'a field of the store\'s types');
+        const assignee = c.links.find((l) => l.name === 'Assignee');
+        assert.ok(names(assignee.fields).includes('Day rate'), 'a team field behind the Assignee');
+        assert.ok(names(c.collections).includes('Children'));
+        assert.ok(names(c.collections.find((x) => x.name === 'Rows').fields).includes('Amount'));
+        const allocations = c.collections.find((x) => x.name === 'Allocations');
+        assert.ok(allocations && names(allocations.fields).includes('Cost'), 'a type, by its plural, with its fields');
+    });
+
+    await t('a view\'s formula columns are worked out on every record, with Tables\' functions', async () => {
+        const r = await post('/api/backlog/formulas', { formulas: [
+            { id: 'a', formula: 'UPPER(LEFT([Title], 3)) & "-" & LEN([Title])' },
+            { id: 'b', formula: 'DATEDIFF("2026-12-01", DATEADD("2026-12-01", 1, "month"))' },
+            { id: 'c', formula: 'SWITCH([Type], "epic", 1, "story", 2, 0)' },
+            { id: 'd', formula: 'MAX(3, 7) + MIN(2, [ID])' },
+            { id: 'e', formula: 'FORMATDATE("2026-03-05", "DD.MM.YYYY") & " " & QUARTER("2026-08-01") & " " & MOD(-7, 3)' },
+            { id: 'f', formula: 'AND([ID] > 0, NOT(ISBLANK([Title]))) & "/" & TONUMBER("x") & "/" & SUBSTITUTE("a-b-c", "-", "+")' },
+            { id: 'g', formula: 'SUM(' },
+            { id: 'h', formula: '[Title] * 2' },
+        ] });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        const { values, kinds, errors, problems } = r.body;
+        assert.equal(values['1'].a, 'EPI-4');
+        assert.equal(values['1'].b, '31');
+        assert.deepEqual([values['1'].c, values['2'].c, values['3'].c], ['1', '2', '0'], 'the default, and 0 is a value');
+        assert.equal(values['1'].d, '8');
+        assert.equal(values['1'].e, '05.03.2026 3 2');
+        assert.equal(values['1'].f, 'true//a+b+c');
+        assert.equal(kinds.a, 'text');
+        assert.equal(kinds.b, 'number');
+        assert.match(problems.g.error, /ends|closed/);
+        assert.equal(values['1'].g, undefined);
+        assert.match(errors.h['1'], /is text, where a number belongs/);
+    });
+
+    await t('a bug\'s calculated field is worked out when the bug is sent, with the team behind its assignee', async () => {
+        const saved = await post('/api/project/schema', { schema: { bugs: { bug: { fields: [
+            { name: 'tag', label: 'Tag', type: 'calculated', formula: 'UPPER([Severity]) & " " & [Assignee].[Name]', required: false, values: [] },
+            { name: 'broken', label: 'Broken', type: 'calculated', formula: '[Severity] * 2', required: false, values: [] },
+        ], hidden: [], statuses: [] } } } });
+        assert.equal(saved.status, 200, JSON.stringify(saved.body));
+        const made = await post('/api/bugs', { title: 'Crash on save', severity: 'high', assignee: 'alice' });
+        assert.equal(made.status, 200, JSON.stringify(made.body));
+        assert.equal(made.body.bug.fields.tag, 'HIGH alice');
+        const id = made.body.bug.id;
+        const one = (await get(`/api/bugs/${id}`)).body.bug;
+        assert.equal(one.fields.tag, 'HIGH alice');
+        assert.match(one.calcErrors.broken, /is text/);
+        const listed = (await get('/api/bugs')).body.bugs.find((b) => b.id === id);
+        assert.equal(listed.fields.tag, 'HIGH alice');
+        const file = readdirSync(join(demo, 'bugs')).find((f) => f.endsWith('.md'));
+        assert.doesNotMatch(readFileSync(join(demo, 'bugs', file), 'utf8'), /^tag:/m, 'a calculated value is never written');
+    });
+
+    await t('the bug store\'s formula catalogue offers its own values and the team, and nothing to roll up', async () => {
+        const c = (await get('/api/formula/catalogue?store=bugs')).body;
+        assert.ok(c.fields.some((f) => f.label === 'Severity'));
+        assert.ok(!c.fields.some((f) => f.label === 'Points'));
+        assert.deepEqual(c.links.map((l) => l.name), ['Assignee', 'Reporter']);
+        assert.deepEqual(c.collections, []);
+    });
+
     await t('an allocation is in no workflow: it cannot be marked a duplicate', async () => {
         const story = await itemOf(2);
         const alloc = story.childItems.find((c) => c.type === 'allocation');

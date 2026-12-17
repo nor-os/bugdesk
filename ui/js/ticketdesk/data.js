@@ -484,6 +484,8 @@ function mapBug(b) {
         links: Array.isArray(b.links) ? b.links : [],
         // Custom fields (schema.js): name -> value, as strings.
         fields: b.fields && typeof b.fields === 'object' ? b.fields : {},
+        // Why a calculated field shows blank, by field name (the full record only).
+        calcErrors: b.calcErrors && typeof b.calcErrors === 'object' ? b.calcErrors : {},
         // Converted already (STORY-0077): its menus offer no converting action.
         convertedTo: b.convertedTo || '',
         created: b.created || '',

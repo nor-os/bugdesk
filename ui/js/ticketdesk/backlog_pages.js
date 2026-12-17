@@ -66,7 +66,7 @@ import { renderHistory } from './history.js';
 import {
     BUILTIN_FILTERS, DEFAULT_FILTER, FILTER_FIELDS, MODEL, SCOPE,
     adhocFilter, copyFilter, deleteFilter, describeFilter, detailTypesAsked, duplicateFilter, epicExpr,
-    getFilter, listFilters, matcherFor, projectExpr, resolveFilter,
+    getFilter, listFilters, matcherFor, projectExpr, resolveFilter, saveFilter,
 } from './backlog_filters.js';
 import {
     ITEMS, NEW_TYPES, PHASES, TRACKER, TYPES,
@@ -215,16 +215,22 @@ export async function planItemMove(it, move) {
         askMessage: async (prompt, offer = {}, { to = move.to } = {}) => {
             // How it ended (STORY-0050), in the same dialog, when the move ends
             // it — offering what the status it goes to allows (STORY-0064).
+            // What the status asks for (Settings › Record types › Status rules) too.
             const r = await askItem({
                 title: `${move.label} — ${itemRef(it)}`,
                 fields: [...(offer.resolution ? [resolutionField('backlog', it.type, to)] : []),
+                    ...(offer.rule?.fields || []),
                     { name: 'message', label: prompt || 'Message', type: 'textarea', rows: 6, required: true }],
-                ...(offer.resolution ? { defaults: { resolution: offer.resolution } } : {}),
+                defaults: { ...(offer.rule?.defaults || {}), ...(offer.resolution ? { resolution: offer.resolution } : {}) },
                 submitLabel: move.label || 'Move',
             });
             const text = String(r?.message || '').trim();
             if (!text) return null;
-            return offer.resolution && r?.resolution ? { comment: text, resolution: r.resolution } : { comment: text };
+            return {
+                comment: text,
+                ...(offer.resolution && r?.resolution ? { resolution: r.resolution } : {}),
+                ...(offer.rule ? { rule: r } : {}),
+            };
         },
     });
 }
@@ -253,6 +259,14 @@ export async function runItemAction(it, id, given = null) {
     }
 }
 
+/** A cell's value as a number for a total, or null when it is none. */
+const toNum = (v) => {
+    const s = String(v ?? '').trim();
+    if (!s) return null;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : null;
+};
+
 const BOARD_COLS = [
     // `filter` names the filter field a right-click "Filter by" uses, and
     // `filterValue` the value it matches, read from the ITEM rather than the
@@ -266,7 +280,8 @@ const BOARD_COLS = [
     // their configured place (Settings › Record types) — not alphabetically.
     { key: 'status', label: 'Status', get: (i) => i.statusLabel, filter: 'status', filterValue: (i) => i.status,
       sortKey: (i) => statusRank(i) },
-    { key: 'points', label: 'Pts', get: (i) => i.points || '', filter: 'points', filterValue: (i) => i.points },
+    { key: 'points', label: 'Pts', get: (i) => i.points || '', filter: 'points', filterValue: (i) => i.points,
+      num: (i) => toNum(i.points) },
     { key: 'criteria', label: 'Criteria',
       get: (i) => (i.criteriaTotal ? `${i.criteriaDone}/${i.criteriaTotal}` : '') },
     { key: 'assignee', label: 'Assignee', get: (i) => i.assignee,
@@ -285,24 +300,167 @@ const BOARD_COLS = [
         get: (i) => displayValue(f, i.fields?.[f.name]),
         sortKey: (i) => schemaSortValue(f, i.fields?.[f.name]),
         ...(f.type === 'text' ? {} : { filter: `cf.${f.name}`, filterValue: (i) => String(i.fields?.[f.name] ?? '') }),
+        // A number, or a calculated value that is one, adds up in a total.
+        ...(['number', 'calculated'].includes(f.type) ? { num: (i) => toNum(i.fields?.[f.name]) } : {}),
     })),
     // The record it sits under. LAST, so the columns before it keep the
     // places a remembered layout knows them by. The tree shows the parent
     // already, so it is hidden there; a flat list shows it (BOARD_HIDDEN).
     { key: 'parent', label: 'Parent', get: (i) => i.parentRef || '',
       filter: 'parent', filterValue: (i) => i.parentRef },
+    // Its title, beside the reference: hidden until picked, in either layout.
+    { key: 'parentTitle', label: 'Parent title', get: (i) => i.parentTitle || '',
+      filter: 'parentTitle', filterValue: (i) => i.parentTitle },
 // A built-in the project hides on every type (Settings › Record types) has no
 // column: a board column empty on every row by decision is only noise.
 ].filter((c) => !(['points', 'due', 'phase'].includes(c.key) && hiddenForAll('backlog', c.key)));
 /** Indices of the custom-field columns (hidden by default), and a key part so a
  *  remembered hidden set never lands on the wrong columns after a schema change. */
 const BOARD_CUSTOM_IDX = BOARD_COLS.map((c, i) => (c.custom ? i : -1)).filter((i) => i >= 0);
-/** The columns a layout starts without: the project's fields, and in the tree
- *  the Parent column too. */
-const BOARD_HIDDEN = (flat) => (flat ? BOARD_CUSTOM_IDX
-    : [...BOARD_CUSTOM_IDX, BOARD_COLS.findIndex((c) => c.key === 'parent')]);
-const BOARD_COLS_SIG = BOARD_CUSTOM_IDX.length ? `:${BOARD_CUSTOM_IDX.map((i) => BOARD_COLS[i].key).join(',')}` : '';
-const BOARD_HEADERS = BOARD_COLS.map((c) => c.label);
+/** The columns a layout starts without: the project's fields and the parent's
+ *  title, and in the tree the Parent column too. */
+const BOARD_HIDDEN = (flat) => [...BOARD_CUSTOM_IDX, BOARD_COLS.findIndex((c) => c.key === 'parentTitle'),
+    ...(flat ? [] : [BOARD_COLS.findIndex((c) => c.key === 'parent')])];
+/** The column keys a layout shows when the view names none, in order: a
+ *  view's formula columns (after the built-in ones) are shown too. */
+export const boardDefaultColumns = (flat, cols = BOARD_COLS) => cols
+    .filter((_c, i) => !BOARD_HIDDEN(flat).includes(i)).map((c) => c.key);
+/** Every column a view can show, for the view editor's picker. Its own
+ *  formula columns the editor adds as they are written. */
+export const boardColumnChoices = (cols = BOARD_COLS) => cols.map((c) => ({ key: c.key, label: c.label }));
+
+/**
+ * A view's columns: every board column, then its formula columns (`fx.<id>`),
+ * LAST so the others keep their places. A formula column's value is the
+ * bridge's (POST /api/backlog/formulas), held in `fx` by the board.
+ */
+export function boardColsFor(view, fx = { values: {}, kinds: {} }) {
+    const own = Array.isArray(view?.formulas) ? view.formulas : [];
+    if (!own.length) return BOARD_COLS;
+    return [...BOARD_COLS, ...own.map((f) => {
+        const read = (i) => fx.values?.[String(i.id)]?.[f.id] ?? '';
+        return {
+            key: `fx.${f.id}`, label: f.label, formula: f,
+            get: read,
+            // Numbers sort as numbers once the bridge says the column is one.
+            sortKey: (i) => { const v = read(i); return fx.kinds?.[f.id] === 'number' && v !== '' ? Number(v) : v; },
+            num: (i) => (fx.kinds?.[f.id] === 'number' ? toNum(read(i)) : null),
+            filter: null,
+        };
+    })];
+}
+
+/**
+ * The table's columns for a view: `hiddenColumns` and `columnOrder` for the
+ * view's own `columns` (keys, in order), or the layout's defaults when it has
+ * none. A key the schema no longer has is skipped. The tree always shows its
+ * Title: the folding is drawn in it.
+ */
+function boardColumnSetup(columns, flat, cols = BOARD_COLS) {
+    const shown = (columns || []).map((k) => cols.findIndex((c) => c.key === k)).filter((i) => i >= 0);
+    if (!shown.length) return { hiddenColumns: BOARD_HIDDEN(flat), columnOrder: null };
+    if (!flat && !shown.includes(COL.title)) shown.splice(Math.min(1, shown.length), 0, COL.title);
+    const rest = cols.map((_c, i) => i).filter((i) => !shown.includes(i));
+    return { hiddenColumns: rest, columnOrder: [...shown, ...rest] };
+}
+
+/* ── groups and totals ───────────────────────────────────────────── */
+
+/** The columns a view can be grouped by: not the record's own name, title,
+ *  criteria or last change, which are one value per record. */
+const UNGROUPABLE = new Set(['ref', 'title', 'criteria', 'updated']);
+export const boardGroupChoices = (cols = BOARD_COLS) => cols
+    .filter((c) => !UNGROUPABLE.has(c.key)).map((c) => ({ key: c.key, label: c.label }));
+
+/** How a total adds the numbers of a column up. */
+export const TOTALS = [['sum', 'Sum'], ['avg', 'Average'], ['min', 'Minimum'], ['max', 'Maximum']];
+const AGG = {
+    sum: (xs) => xs.reduce((a, b) => a + b, 0),
+    avg: (xs) => xs.reduce((a, b) => a + b, 0) / xs.length,
+    min: (xs) => Math.min(...xs),
+    max: (xs) => Math.max(...xs),
+};
+const showNum = (x) => String(Math.round(x * 100) / 100);
+
+/** A group's or the view's totals: per number column (`num`), over the
+ *  records that have a number there. Empty when no total is asked for. */
+function totalsOf(models, cols, how) {
+    const out = {};
+    if (!AGG[how]) return out;
+    for (const c of cols) {
+        if (!c.num) continue;
+        const xs = models.map((m) => c.num(m)).filter((x) => x != null);
+        if (xs.length) out[c.key] = showNum(AGG[how](xs));
+    }
+    return out;
+}
+
+/** A synthetic row's reference: a character no record reference has. */
+const SYNTH = '\u2063';
+export const isSynthRef = (ref) => String(ref || '').startsWith(SYNTH);
+
+/**
+ * The rows of a board with its groups and totals: a header row before each
+ * group (`synthetic: 'group'`, its label, how many records and their totals;
+ * folded, its records left out), and a Total row last (`synthetic: 'total'`)
+ * over `all` (every record the view matches, folded or not). Groups are in
+ * the column's own order (a status by its place on the ladder), blanks last.
+ */
+export function groupedRows(list, cols, { groupBy = null, totals = '', folded = new Set(), all = null } = {}) {
+    const col = groupBy ? cols.find((c) => c.key === groupBy) : null;
+    let out = list;
+    if (col) {
+        const groups = new Map();
+        for (const m of list) {
+            const label = String(col.get(m) ?? '').trim();
+            const key = String((col.filterValue ? col.filterValue(m) : label) ?? '');
+            const k = label ? key : '';
+            if (!groups.has(k)) groups.set(k, { key: k, label: label || 'None', blank: !label, rows: [] });
+            groups.get(k).rows.push(m);
+        }
+        const rank = (g) => (col.sortKey ? col.sortKey(g.rows[0]) : g.label);
+        const ordered = [...groups.values()].sort((a, b) => {
+            if (a.blank !== b.blank) return a.blank ? 1 : -1;
+            const ra = rank(a), rb = rank(b);
+            return typeof ra === 'number' && typeof rb === 'number' ? ra - rb
+                : String(ra ?? '').localeCompare(String(rb ?? ''), undefined, { numeric: true, sensitivity: 'base' });
+        });
+        out = [];
+        for (const g of ordered) {
+            const isFolded = folded.has(g.key);
+            out.push({ synthetic: 'group', ref: `${SYNTH}g:${g.key}`, key: g.key, label: g.label, blank: g.blank,
+                count: g.rows.filter((m) => !m.context).length, folded: isFolded, values: totalsOf(g.rows, cols, totals) });
+            if (!isFolded) out.push(...g.rows);
+        }
+    }
+    if (AGG[totals]) {
+        const over = (all || list).filter((m) => !m.context && !m.synthetic);
+        out = [...out, { synthetic: 'total', ref: `${SYNTH}total`, label: 'Total', count: over.length, values: totalsOf(over, cols, totals) }];
+    }
+    return out;
+}
+
+/** The view editor's column picker, for an editor opened from the rail. */
+const RAIL_EDITOR_COLUMNS = {
+    columnChoices: boardColumnChoices(), defaultColumns: (layout) => boardDefaultColumns(layout === 'flat'),
+    groupChoices: boardGroupChoices(),
+};
+
+/** A short, stable tag of a column list, for a remembered-layout key. */
+const columnsTag = (columns) => {
+    if (!columns?.length) return '';
+    let h = 0;
+    for (const ch of columns.join(',')) h = (Math.imul(h, 31) + ch.charCodeAt(0)) | 0;
+    return `:c${(h >>> 0).toString(36)}`;
+};
+/* Every column's key, so a remembered layout (hidden columns, order, widths —
+   by POSITION) is set aside when a column is added, removed or moved in the
+   spec, the project's fields included, rather than landing on the wrong ones. */
+const BOARD_COLS_SIG = columnsTag(BOARD_COLS.map((c) => c.key)).replace(':c', ':k');
+
+/** The page bar's Levels choices, `n` selected (0: all). */
+const levelOptions = (n) => [0, 1, 2, 3, 4, 5, 6]
+    .map((v) => `<option value="${v}"${(n || 0) === v ? ' selected' : ''}>${v ? v : 'All'}</option>`).join('');
 
 /** A status's place in the canonical order, custom statuses included. */
 function statusRank(item) {
@@ -316,7 +474,6 @@ const COL = Object.fromEntries(BOARD_COLS.map((c, i) => [c.key, i]));
    it is the only cell that survives a sort as a stable key into the store. */
 const REF_COL = COL.ref;
 
-const boardRow = (i) => BOARD_COLS.map((c) => c.get(i));
 
 /**
  * The tree drawing for one row's Title cell: guide lines for every ancestor
@@ -364,17 +521,60 @@ function mountBacklogBoard(host, props, ctx) {
     // A saved view can ask for it too (its `layout`, set in the view editor).
     const flat = props?.flat === true || view.layout === 'flat';
 
+    // The view's own formula columns, worked out by the bridge: the values
+    // arrive after the first paint and again after every change to the backlog.
+    const fx = { values: {}, kinds: {}, errors: {}, problems: {} };
+    const cols = boardColsFor(view, fx);
+    const fxIdx = cols.map((c, i) => (c.formula ? i : -1)).filter((i) => i >= 0);
+    // A synthetic row (a group's header, the Total) shows its label in the
+    // title, its totals in the number columns, and nothing else.
+    const boardRow = (i) => (i.synthetic
+        ? cols.map((c) => (c.key === 'ref' ? i.ref : c.key === 'title' ? i.label : (i.values?.[c.key] ?? '')))
+        : cols.map((c) => c.get(i)));
+    // Grouped (a flat list) and totals: the view's, until the page bar changes them.
+    let groupBy = flat && view.groupBy && cols.some((c) => c.key === view.groupBy) ? view.groupBy : null;
+    let totals = view.totals || '';
+    const groupFolded = new Set();
+    let fxAsked = 0;
+    const loadFormulas = async () => {
+        if (!fxIdx.length) return;
+        const ask = ++fxAsked;
+        try {
+            const res = await fetch(apiUrl('/backlog/formulas'), {
+                method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ formulas: view.formulas.map(({ id, formula }) => ({ id, formula })) }),
+            });
+            const j = await res.json();
+            if (ask !== fxAsked || !host.isConnected || !j?.ok) return;
+            Object.assign(fx, { values: j.values || {}, kinds: j.kinds || {}, errors: j.errors || {}, problems: j.problems || {} });
+            const bad = Object.entries(fx.problems);
+            if (bad.length) {
+                const f = view.formulas.find((x) => x.id === bad[0][0]);
+                statusLine(`The column “${f?.label || bad[0][0]}” cannot be worked out: ${bad[0][1].error} Edit the view to fix it.`);
+            }
+            refresh();
+        } catch { /* offline: the columns stay blank */ }
+    };
+
     host.innerHTML = `
     <div class="td-page">
         <div class="td-page__bar">
             <span class="td-page__title" data-slot="title">${icon(esc(view.icon))} ${esc(view.label)}</span>
             <span class="td-dim" data-slot="count"></span>
             <span class="td-spacer"></span>
+ ${flat ? `<label class="bd-levels" title="Group the rows by a column (the view's own setting: Edit view › Group by)">
+                Group <select data-slot="group"></select></label>` : ''}
+            <label class="bd-levels" title="A total of each number column, per group and for the view (Edit view › Totals)">
+                Totals <select data-slot="totals"></select></label>
             ${flat ? '' : `
+            <label class="bd-levels" title="How many levels of the tree are open (the view's own setting: Edit view › Levels open). A folded row opens with a click.">
+                Levels <select data-slot="levels">${levelOptions(view.levels)}</select></label>
             <button class="ea-btn" data-a="expand" title="Expand every item">${icon('unfold_more')}</button>
             <button class="ea-btn" data-a="collapse" title="Collapse every item">${icon('unfold_less')}</button>`}
             <button class="ea-btn" data-a="select" aria-pressed="false" hidden></button>
             <button class="ea-btn" data-a="savefilter" title="Save this filter as one of your personal views">${icon('filter_alt')} Save as view</button>
+            ${view.builtin || view.adhoc ? '' : `<button class="ea-btn" data-a="keepcols"
+                title="Save the columns shown now, in this order, with the view: it opens with them, for everyone who has it">${icon('view_column')} Keep these columns</button>`}
             <span class="bd-newgroup">
                 <span class="td-dim">New</span>
                 ${NEW_TYPES.map((t) => `<button class="ea-btn" data-a="new-${t}"
@@ -400,6 +600,7 @@ function mountBacklogBoard(host, props, ctx) {
      *  the item behind a row — the row index after a sort is not the store
      *  index. Rebuilt on every rows() call. */
     let byRef = new Map();
+    let byId = new Map();
 
     /** The chosen column sort as a comparator over ITEMS, for the tree — which
      *  sorts siblings under their parent rather than letting the table sort
@@ -408,7 +609,7 @@ function mountBacklogBoard(host, props, ctx) {
      *  text naturally ("TASK-9" before "TASK-10"). */
     const siblingOrder = () => {
         const sort = table?.getSort?.();
-        const col = sort?.column == null ? null : BOARD_COLS[sort.column];
+        const col = sort?.column == null ? null : cols[sort.column];
         if (!col) return null;
         const dir = sort.ascending ? 1 : -1;
         return (a, b) => {
@@ -424,9 +625,26 @@ function mountBacklogBoard(host, props, ctx) {
         };
     };
 
+    /* How deep the tree is open: the view's levels, until the page bar's
+       picker changes them for this page; rows opened past them by hand. */
+    let levels = view.levels || 0;
+    const opened = new Set();
+
+    const synth = new Map();
     const rows = () => {
-        const list = flat ? flatRows(view.match, view.asked) : treeRows(view.match, _collapsed, siblingOrder(), view.asked);
+        const order = siblingOrder();
+        const list = flat ? flatRows(view.match, view.asked)
+            : treeRows(view.match, _collapsed, order, view.asked, { max: levels, opened });
+        // A flat list sorts itself too (the table keeps the arrow): its
+        // groups' headers and the Total stay where they belong.
+        if (flat && order) list.sort(order);
         byRef = new Map(list.map((i) => [i.ref, i]));
+        byId = new Map(list.map((i) => [Number(i.id), i]));
+        const shown = groupBy || totals
+            ? groupedRows(list, cols, { groupBy, totals, folded: groupFolded, all: flat ? null : flatRows(view.match, view.asked) })
+            : list;
+        synth.clear();
+        for (const m of shown) if (m.synthetic) synth.set(m.ref, m);
         const matched = list.filter((i) => !i.context).length;
         const context = list.length - matched;
         const countEl = host.querySelector('[data-slot="count"]');
@@ -435,21 +653,54 @@ function mountBacklogBoard(host, props, ctx) {
                 ? `${matched} item${matched === 1 ? '' : 's'} · ${context} shown for context`
                 : `${matched} item${matched === 1 ? '' : 's'}`;
         }
-        return list.map(boardRow);
+        return shown.map(boardRow);
+    };
+    const groupSelect = () => {
+        const sel = host.querySelector('[data-slot="group"]');
+        if (sel) {
+            sel.innerHTML = `<option value="">None</option>${boardGroupChoices(cols)
+                .map((c) => `<option value="${esc(c.key)}"${c.key === groupBy ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}`;
+        }
+        const tot = host.querySelector('[data-slot="totals"]');
+        if (tot) {
+            tot.innerHTML = `<option value="">None</option>${TOTALS
+                .map(([k, l]) => `<option value="${k}"${k === totals ? ' selected' : ''}>${l}</option>`).join('')}`;
+        }
+    };
+    groupSelect();
+    host.querySelector('[data-slot="group"]')?.addEventListener('change', (e) => {
+        groupBy = e.target.value || null; groupFolded.clear(); refresh();
+    });
+    host.querySelector('[data-slot="totals"]')?.addEventListener('change', (e) => { totals = e.target.value || ''; refresh(); });
+    const toggleGroup = (key) => {
+        if (groupFolded.has(key)) groupFolded.delete(key); else groupFolded.add(key);
+        refresh();
     };
 
     const refresh = () => table.setData({ rows: rows() });
 
+    // A row folded by the view's levels opens for this page only; one you
+    // fold yourself stays folded, remembered with your other folds.
     const toggleFold = (id) => {
-        if (_collapsed.has(id)) _collapsed.delete(id); else _collapsed.add(id);
+        const row = byId.get(id);
+        if (row ? row.isCollapsed : _collapsed.has(id)) { _collapsed.delete(id); opened.add(id); }
+        else { _collapsed.add(id); opened.delete(id); }
         saveCollapsed();
         refresh();
     };
+    const setLevels = (n) => {
+        levels = n;
+        opened.clear();
+        const sel = host.querySelector('[data-slot="levels"]');
+        if (sel) sel.innerHTML = levelOptions(levels);
+        refresh();
+    };
+    host.querySelector('[data-slot="levels"]')?.addEventListener('change', (e) => setLevels(Number(e.target.value) || 0));
 
     /** The right-clicked CELL as a filter clause on the item behind its row, or
      *  null for a column with no filter field or an empty value. */
     const cellClause = (cm) => {
-        const col = cm.colIdx == null ? null : BOARD_COLS[cm.colIdx];
+        const col = cm.colIdx == null ? null : cols[cm.colIdx];
         const model = cm.row ? byRef.get(cm.row[REF_COL]) : null;
         if (!col?.filter || !model) return null;
         const value = col.filterValue(model);
@@ -464,12 +715,18 @@ function mountBacklogBoard(host, props, ctx) {
     const andGroup = (children) => ({ kind: 'group', op: 'AND', children });
 
     const menuRefs = (cm) => (cm.selectedRows?.length ? cm.selectedRows : (cm.row ? [cm.row] : []))
-        .map((r) => r?.[REF_COL]).filter(Boolean);
+        .map((r) => r?.[REF_COL]).filter((ref) => ref && !isSynthRef(ref));
 
     // Remembered per view, as on the bug queue — and per LAYOUT: the flat list
     // and the tree are the same columns laid out for different reading, and a
     // sort chosen for one should not rearrange the other.
-    const persistKey = `backlog:board:${view.key || 'adhoc'}${flat ? ':flat' : ''}${BOARD_COLS_SIG}`;
+    //
+    // And per COLUMN SET of the view: a view whose columns were changed (in
+    // its editor, or "Keep these columns") starts everyone from the new ones,
+    // rather than each person's memory of the old ones hiding them.
+    const persistKey = `backlog:board:${view.key || 'adhoc'}${flat ? ':flat' : ''}${BOARD_COLS_SIG}${columnsTag(view.columns)}`
+        + (fxIdx.length ? columnsTag(cols.slice(BOARD_COLS.length).map((c) => c.key)).replace(':c', ':f') : '');
+    const columnSetup = boardColumnSetup(view.columns, flat, cols);
     if (view.key === 'snoozed') {
         const notice = snoozeNotice('backlog', _eventBus);
         if (notice) host.querySelector('.td-tablehost').before(notice);
@@ -490,19 +747,22 @@ function mountBacklogBoard(host, props, ctx) {
         // custom fields by their type (dates as dates, numbers as numbers).
         sortValue: {
             [COL.status]: (_v, _c, row) => { const m = byRef.get(row[REF_COL]); return m ? statusRank(m) : 999; },
-            ...Object.fromEntries(BOARD_CUSTOM_IDX.map((i) => [i, (_v, _c, row) => {
+            ...Object.fromEntries([...BOARD_CUSTOM_IDX, ...fxIdx].map((i) => [i, (_v, _c, row) => {
                 const m = byRef.get(row[REF_COL]);
-                return m ? (BOARD_COLS[i].sortKey(m) ?? undefined) : undefined;
+                return m ? (cols[i].sortKey(m) ?? undefined) : undefined;
             }])),
         },
-        hiddenColumns: BOARD_HIDDEN(flat), columnChooser: true,
+        // The view's columns (or the defaults); the header's right-click menu
+        // shows, hides and moves them, remembered for you per view.
+        hiddenColumns: columnSetup.hiddenColumns, columnChooser: true, reorderable: true,
+        ...(columnSetup.columnOrder ? { columnOrder: columnSetup.columnOrder } : {}),
         ...(ctx?.tableStore ? { stateStore: ctx.tableStore, persistKey } : {}),
         // The CSV button: the native Save dialog in the desktop app (STORY-0026).
         host: ctx?.host,
         exportFilename: () => `${fileSlug(view.label, 'backlog')}.csv`,
         // Ad-hoc views share one slot; see the bug queue.
         persistPage: !!view.key,
-        headers: BOARD_HEADERS,
+        headers: cols.map((c) => c.label),
         rows: [],
         // A board can outgrow one page; the strip appears only when it does.
         pagination: true,
@@ -514,7 +774,9 @@ function mountBacklogBoard(host, props, ctx) {
         // by Updated scattered epics away from their projects and stories away
         // from their epics. The table then only keeps the choice and the arrow.
         sortable: true,
-        ...(flat ? {} : { onSort: () => refresh() }),
+        // A flat list sorts itself as well (rows() above), so a group's
+        // records stay under its header and the Total stays last.
+        onSort: () => refresh(),
         filterable: true,
         mode: 'compact',
         emptyMessage: 'Nothing in this view',
@@ -607,6 +869,7 @@ function mountBacklogBoard(host, props, ctx) {
                         openFilterEditor({
                             model: MODEL, scope: SCOPE, seedExpr: andGroup([cc.clause]),
                             items: ITEMS, onSaved: openSavedFilter, layouts: true, layout: flat ? 'flat' : 'tree',
+                            ...editorColumns, columns: chosenColumns(),
                         });
                     }
                     break;
@@ -624,6 +887,7 @@ function mountBacklogBoard(host, props, ctx) {
                     if (!kind) break;
                     // A new child under a folded parent would land invisible.
                     _collapsed.delete(Number(model.id));
+                    opened.add(Number(model.id));
                     openNewItem(ctx.wm, { kind, parent: model.id, ctx });
                     break;
                 }
@@ -649,6 +913,22 @@ function mountBacklogBoard(host, props, ctx) {
             }
         },
         renderCell: (td, value, colIdx, rowIdx, row) => {
+            const sm = synth.get(row[REF_COL]);
+            if (sm) {
+                td.classList.add(sm.synthetic === 'total' ? 'bd-grp--total' : 'bd-grp');
+                if (colIdx === REF_COL) {
+                    td.innerHTML = sm.synthetic === 'group'
+                        ? `<button type="button" class="bd-caret" data-gfold="${esc(sm.key)}" aria-expanded="${!sm.folded}"
+                               aria-label="${sm.folded ? 'Open' : 'Fold'} ${esc(sm.label)}">${icon(sm.folded ? 'chevron_right' : 'expand_more')}</button>`
+                        : '';
+                } else if (colIdx === COL.title) {
+                    td.innerHTML = `<span class="bd-grp__label${sm.blank ? ' td-dim' : ''}">${esc(sm.label)}</span>
+                        <span class="bd-grp__count">${sm.count}</span>`;
+                } else {
+                    td.innerHTML = value ? `<span class="bd-fx--num">${esc(value)}</span>` : '';
+                }
+                return true;
+            }
             const model = byRef.get(row[REF_COL]);
             // Every cell is a drag handle, carrying the row's reference. Marked
             // on the CELL because DataTable renders it detached — see
@@ -677,6 +957,14 @@ function mountBacklogBoard(host, props, ctx) {
                 td.innerHTML = criteriaCell(model?.criteriaDone || 0, model?.criteriaTotal || 0);
                 return true;
             }
+            if (cols[colIdx]?.formula && model) {
+                // A formula column: its value, or why the record has none.
+                const why = fx.errors?.[cols[colIdx].formula.id]?.[String(model.id)];
+                td.innerHTML = why
+                    ? `<span class="bd-fx bd-fx--error" title="${esc(why)}">${icon('error')}</span>`
+                    : `<span class="bd-fx${fx.kinds?.[cols[colIdx].formula.id] === 'number' ? ' bd-fx--num' : ''}">${esc(value)}</span>`;
+                return true;
+            }
             if (COL.due !== undefined && colIdx === COL.due) {
                 const over = model ? dueOverrun(model) : null;
                 td.innerHTML = (model ? duePill(model) : '')
@@ -689,6 +977,9 @@ function mountBacklogBoard(host, props, ctx) {
         // The item reference is the row's identity; see the bug queue.
         rowKey: (row) => String(row[REF_COL]),
         onRowOpen: (rowIdx, row, how) => {
+            // A group's header opens and folds the group; the Total opens nothing.
+            const sm = synth.get(row[REF_COL]);
+            if (sm) { if (sm.synthetic === 'group') toggleGroup(sm.key); return; }
             const model = byRef.get(row[REF_COL]);
             if (!model) return;
             openRecordAs(ctx.wm, ctx, KIND.item, {
@@ -709,6 +1000,8 @@ function mountBacklogBoard(host, props, ctx) {
     // The caret lives INSIDE a row, so its click would also open the item.
     // Caught in the capture phase, before DataTable's own row handler sees it.
     const onCaret = (e) => {
+        const g = e.target.closest?.('[data-gfold]');
+        if (g) { e.stopPropagation(); e.preventDefault(); toggleGroup(g.dataset.gfold); return; }
         const btn = e.target.closest?.('[data-fold]');
         if (!btn) return;
         e.stopPropagation();
@@ -731,10 +1024,37 @@ function mountBacklogBoard(host, props, ctx) {
     table.render();
     mass.attach(table);
     loadCollapsed().then(() => { if (host.isConnected) refresh(); });
+    loadFormulas();
     requestAnimationFrame(() => { if (host.isConnected) table.focus(); });
 
+    /** The column keys the table shows now, in the order drawn. */
+    const shownColumns = () => {
+        const hidden = new Set(table.getHiddenColumns());
+        return table.getColumnOrder().filter((i) => !hidden.has(i)).map((i) => cols[i].key);
+    };
+    /** The same, or null when it is just the layout's defaults. */
+    const chosenColumns = () => {
+        const now = shownColumns();
+        return now.join() === boardDefaultColumns(flat, cols).join() ? null : now;
+    };
+    const editorColumns = {
+        columnChoices: boardColumnChoices(), defaultColumns: (layout) => boardDefaultColumns(layout === 'flat'),
+        groupChoices: boardGroupChoices(),
+    };
+
     const actions = {
-        expand: () => { _collapsed.clear(); saveCollapsed(); refresh(); },
+        expand: () => { _collapsed.clear(); saveCollapsed(); setLevels(0); },
+        keepcols: async () => {
+            const f = view.key ? getFilter(view.key) : null;
+            if (!f || f.builtin) return;
+            const columns = chosenColumns();
+            try {
+                await saveFilter({ ...f, columns });
+                statusLine(columns
+                    ? `“${f.label}” opens with ${columns.length} column${columns.length === 1 ? '' : 's'} now.`
+                    : `“${f.label}” opens with the default columns now.`);
+            } catch (err) { statusLine(`Could not keep the columns: ${err?.message || err}`); }
+        },
         collapse: () => {
             for (const id of collapsibleIds()) _collapsed.add(id);
             saveCollapsed();
@@ -742,7 +1062,11 @@ function mountBacklogBoard(host, props, ctx) {
         },
         savefilter: () => openFilterEditor({
             model: MODEL, scope: SCOPE,
-            seedExpr: view.expr, items: ITEMS, layouts: true, layout: flat ? 'flat' : 'tree',
+            seedExpr: view.expr, items: ITEMS, layouts: true, layout: flat ? 'flat' : 'tree', levels,
+            // What you see is what the new view keeps.
+            ...editorColumns, columns: chosenColumns(),
+            // …and its formula columns, groups and totals.
+            formulas: view.formulas, groupBy, totals,
             rowLabel: (i) => ({ id: i.ref, title: i.title, status: i.statusLabel, dot: i.type }),
             onSaved: openSavedFilter,
         }),
@@ -759,7 +1083,32 @@ function mountBacklogBoard(host, props, ctx) {
     // their expression, so nothing in the store can move them.
     const unsub = onFiltersChanged(() => {
         if (view.adhoc) return;
+        const before = view;
         view = resolveFilter(view.key);
+        // Its layout or its formula columns changed: the page is drawn for
+        // them, so open it again.
+        const formulasOf = (v) => JSON.stringify(v.formulas || []);
+        if (view.key === before.key && props?.flat !== true
+                && ((view.layout === 'flat') !== flat || formulasOf(view) !== formulasOf(before))) {
+            openBoard({ filter: view.key, label: view.label });
+            return;
+        }
+        // Its levels changed: open the tree to them.
+        if ((view.levels || 0) !== (before.levels || 0)) { levels = view.levels || 0; opened.clear(); }
+        const sel = host.querySelector('[data-slot="levels"]');
+        if (sel) sel.innerHTML = levelOptions(levels);
+        // Its groups or totals changed: show them.
+        if ((view.groupBy || null) !== (before.groupBy || null) || (view.totals || '') !== (before.totals || '')) {
+            groupBy = flat && view.groupBy && cols.some((c) => c.key === view.groupBy) ? view.groupBy : null;
+            totals = view.totals || '';
+            groupFolded.clear();
+            groupSelect();
+        }
+        // Its columns changed: show the new ones.
+        if (String(view.columns || '') !== String(before.columns || '')) {
+            const next = boardColumnSetup(view.columns, flat, cols);
+            table.setData({ hiddenColumns: next.hiddenColumns, columnOrder: next.columnOrder });
+        }
         const titleEl = host.querySelector('[data-slot="title"]');
         if (titleEl) titleEl.innerHTML = `${icon(esc(view.icon))} ${esc(view.label)}`;
         refresh();
@@ -774,6 +1123,8 @@ function mountBacklogBoard(host, props, ctx) {
     const sub = _eventBus?.on?.(ev('backlog:changed'), () => {
         if (!view.adhoc) view = resolveFilter(view.key);
         refresh();
+        // A change anywhere can move a formula's value (a roll-up, a parent's).
+        loadFormulas();
     });
 
     return {
@@ -2473,7 +2824,7 @@ export function mountBacklogRail(host, ctx) {
     render();
 
     const newFilter = (place) => openFilterEditor({
-        model: MODEL, scope: SCOPE, place, items: ITEMS, layouts: true,
+        model: MODEL, scope: SCOPE, place, items: ITEMS, layouts: true, ...RAIL_EDITOR_COLUMNS,
         rowLabel: (i) => ({ id: i.ref, title: i.title, status: i.statusLabel, dot: i.type }),
         onSaved: openFilter,
     });
@@ -2487,7 +2838,7 @@ export function mountBacklogRail(host, ctx) {
             case 'edit':
                 // Builtins have no editor path — they are duplicated instead.
                 if (custom) openFilterEditor({
-                    model: MODEL, scope: SCOPE, filter: f, items: ITEMS, layouts: true,
+                    model: MODEL, scope: SCOPE, filter: f, items: ITEMS, layouts: true, ...RAIL_EDITOR_COLUMNS,
                     rowLabel: (i) => ({ id: i.ref, title: i.title, status: i.statusLabel, dot: i.type }),
                     onSaved: openFilter,
                 });
@@ -2495,7 +2846,7 @@ export function mountBacklogRail(host, ctx) {
             case 'duplicate': {
                 const draft = duplicateFilter(key);  // id-less draft → editor opens as "New filter"
                 if (draft) openFilterEditor({
-                    model: MODEL, scope: SCOPE, filter: draft, items: ITEMS, layouts: true,
+                    model: MODEL, scope: SCOPE, filter: draft, items: ITEMS, layouts: true, ...RAIL_EDITOR_COLUMNS,
                     rowLabel: (i) => ({ id: i.ref, title: i.title, status: i.statusLabel, dot: i.type }),
                     onSaved: openFilter,
                 });

@@ -61,15 +61,89 @@ static class Formula
         public int Len { get; } = len;
     }
 
-    public static readonly string[] Aggregates = { "SUM", "COUNT", "AVG", "MIN", "MAX" };
+    public static readonly string[] Aggregates = { "SUM", "COUNT", "AVG", "MIN", "MAX", "MEDIAN", "COUNT_DISTINCT" };
 
     /// <summary>Every function, with how many arguments it takes (min, max).</summary>
     public static readonly Dictionary<string, (int Min, int Max)> Functions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["SUM"] = (1, 2), ["COUNT"] = (1, 2), ["AVG"] = (1, 2), ["MIN"] = (1, 2), ["MAX"] = (1, 2),
+        ["SUM"] = (1, 2), ["COUNT"] = (1, 2), ["AVG"] = (1, 2), ["MIN"] = (1, 16), ["MAX"] = (1, 16),
+        ["MEDIAN"] = (1, 2), ["COUNT_DISTINCT"] = (1, 2),
         ["IF"] = (2, 3), ["COALESCE"] = (1, 16), ["ROUND"] = (1, 2), ["ABS"] = (1, 1),
         ["ISBLANK"] = (1, 1), ["NOT"] = (1, 1), ["DAYS"] = (1, 1), ["TODAY"] = (0, 0),
+        // From ../Tables' catalogue (docs/18-expressions.md there), same names and meaning.
+        ["CEILING"] = (1, 1), ["FLOOR"] = (1, 1), ["POWER"] = (2, 2), ["SQRT"] = (1, 1), ["MOD"] = (2, 2), ["SIGN"] = (1, 1),
+        ["CONCAT"] = (1, 16), ["LEFT"] = (2, 2), ["RIGHT"] = (2, 2), ["MID"] = (3, 3), ["LEN"] = (1, 1),
+        ["LOWER"] = (1, 1), ["UPPER"] = (1, 1), ["TRIM"] = (1, 1), ["REPLACE"] = (4, 4), ["SUBSTITUTE"] = (3, 3),
+        ["FIND"] = (2, 2), ["TEXT"] = (1, 1),
+        ["YEAR"] = (1, 1), ["MONTH"] = (1, 1), ["QUARTER"] = (1, 1), ["YEARMONTH"] = (1, 1), ["DAY"] = (1, 1),
+        ["HOUR"] = (1, 1), ["MINUTE"] = (1, 1), ["DATEADD"] = (2, 3), ["DATEDIFF"] = (2, 2), ["FORMATDATE"] = (2, 2),
+        ["AND"] = (1, 16), ["OR"] = (1, 16), ["BLANK"] = (0, 0), ["SWITCH"] = (3, 33),
+        ["TONUMBER"] = (1, 1), ["TOTEXT"] = (1, 1), ["TODATE"] = (1, 1), ["TOBOOL"] = (1, 1),
     };
+
+    /// <summary>
+    /// What each function is, for the formula editor's completion and
+    /// parameter hints (<c>GET /api/formula/catalogue</c>): its call as written,
+    /// one line on what it gives, its parameters, and a group. One entry per key
+    /// of <see cref="Functions"/>; the server tests say so.
+    /// </summary>
+    public static readonly (string Name, string Signature, string Description, string Category, string[] Params)[] Docs =
+    {
+        ("SUM", "SUM(values, filter)", "The total of a roll-up: SUM([Children].[Effort]). The filter, if given, keeps the elements it is true for.", "Roll-up", new[] { "values", "filter (optional)" }),
+        ("COUNT", "COUNT(values, filter)", "How many: COUNT([Children]) counts the records below, COUNT([Children].[Points]) those with a value.", "Roll-up", new[] { "values", "filter (optional)" }),
+        ("AVG", "AVG(values, filter)", "The average of a roll-up, blanks left out.", "Roll-up", new[] { "values", "filter (optional)" }),
+        ("MIN", "MIN(values, filter)", "The smallest value of a roll-up (numbers, or dates as ISO text). Given plain values instead, MIN([A], [B]) is the smaller of them.", "Roll-up", new[] { "values, or a", "filter (optional), or b" }),
+        ("MAX", "MAX(values, filter)", "The largest value of a roll-up (numbers, or dates as ISO text). Given plain values instead, MAX([A], [B]) is the larger of them.", "Roll-up", new[] { "values, or a", "filter (optional), or b" }),
+        ("MEDIAN", "MEDIAN(values, filter)", "The middle value of a roll-up, blanks left out.", "Roll-up", new[] { "values", "filter (optional)" }),
+        ("COUNT_DISTINCT", "COUNT_DISTINCT(values, filter)", "How many different values a roll-up takes: COUNT_DISTINCT([Children].[Assignee]).", "Roll-up", new[] { "values", "filter (optional)" }),
+        ("IF", "IF(condition, then, else)", "The second value when the condition holds, else the third (blank when there is none).", "Logic", new[] { "condition", "then", "else (optional)" }),
+        ("COALESCE", "COALESCE(value, …)", "The first value that is not blank.", "Logic", new[] { "value", "…" }),
+        ("ISBLANK", "ISBLANK(value)", "Yes when the value is blank.", "Logic", new[] { "value" }),
+        ("NOT", "NOT(condition)", "Yes when the condition does not hold.", "Logic", new[] { "condition" }),
+        ("ROUND", "ROUND(number, digits)", "The number rounded to so many decimal places (0 when not given).", "Number", new[] { "number", "digits (optional)" }),
+        ("ABS", "ABS(number)", "The number without its sign.", "Number", new[] { "number" }),
+        ("DAYS", "DAYS(amount)", "An effort amount in days: divided by the hours in a day when the project counts effort in hours.", "Planning", new[] { "amount" }),
+        ("TODAY", "TODAY()", "Today's date, as ISO text (2026-12-17).", "Date", Array.Empty<string>()),
+        ("CEILING", "CEILING(number)", "Rounded up to the next whole number.", "Number", new[] { "number" }),
+        ("FLOOR", "FLOOR(number)", "Rounded down to the previous whole number.", "Number", new[] { "number" }),
+        ("POWER", "POWER(number, exponent)", "The number raised to a power.", "Number", new[] { "number", "exponent" }),
+        ("SQRT", "SQRT(number)", "The square root; blank for a negative number.", "Number", new[] { "number" }),
+        ("MOD", "MOD(number, divisor)", "The remainder after division, with the divisor's sign; blank when dividing by 0.", "Number", new[] { "number", "divisor" }),
+        ("SIGN", "SIGN(number)", "-1, 0 or 1.", "Number", new[] { "number" }),
+        ("CONCAT", "CONCAT(text, …)", "The values joined into one text, as & does.", "Text", new[] { "text", "…" }),
+        ("LEFT", "LEFT(text, count)", "The first so many characters.", "Text", new[] { "text", "count" }),
+        ("RIGHT", "RIGHT(text, count)", "The last so many characters.", "Text", new[] { "text", "count" }),
+        ("MID", "MID(text, start, count)", "So many characters from a position (the first is 1).", "Text", new[] { "text", "start", "count" }),
+        ("LEN", "LEN(text)", "How many characters.", "Text", new[] { "text" }),
+        ("LOWER", "LOWER(text)", "In lower case.", "Text", new[] { "text" }),
+        ("UPPER", "UPPER(text)", "In upper case.", "Text", new[] { "text" }),
+        ("TRIM", "TRIM(text)", "Without spaces at either end.", "Text", new[] { "text" }),
+        ("REPLACE", "REPLACE(text, start, count, replacement)", "The text with so many characters from a position (the first is 1) replaced.", "Text", new[] { "text", "start", "count", "replacement" }),
+        ("SUBSTITUTE", "SUBSTITUTE(text, find, replacement)", "The text with every occurrence of one piece replaced by another.", "Text", new[] { "text", "find", "replacement" }),
+        ("FIND", "FIND(needle, haystack)", "Where one text is in another (the first character is 1); 0 when it is not.", "Text", new[] { "needle", "haystack" }),
+        ("TEXT", "TEXT(value)", "Any value as text.", "Text", new[] { "value" }),
+        ("YEAR", "YEAR(date)", "The year of a date.", "Date", new[] { "date" }),
+        ("MONTH", "MONTH(date)", "The month of a date, 1–12.", "Date", new[] { "date" }),
+        ("QUARTER", "QUARTER(date)", "The quarter of the year, 1–4.", "Date", new[] { "date" }),
+        ("YEARMONTH", "YEARMONTH(date)", "The year and month as one text, e.g. 2026-03.", "Date", new[] { "date" }),
+        ("DAY", "DAY(date)", "The day of the month.", "Date", new[] { "date" }),
+        ("HOUR", "HOUR(time)", "The hour of a date and time, such as Updated.", "Date", new[] { "time" }),
+        ("MINUTE", "MINUTE(time)", "The minute of a date and time.", "Date", new[] { "time" }),
+        ("DATEADD", "DATEADD(date, count, unit)", "The date so many days later (or \"week\", \"month\", \"year\"); a negative count goes back.", "Date", new[] { "date", "count", "unit (optional: \"day\")" }),
+        ("DATEDIFF", "DATEDIFF(from, to)", "Whole days from one date to another: DATEDIFF([Created], TODAY()).", "Date", new[] { "from", "to" }),
+        ("FORMATDATE", "FORMATDATE(date, pattern)", "A date written with a pattern of YYYY, YY, MMM, MM, M, DD and D, e.g. \"DD.MM.YYYY\".", "Date", new[] { "date", "pattern" }),
+        ("AND", "AND(a, b, …)", "Yes when every argument holds (as a AND b).", "Logic", new[] { "a", "b", "…" }),
+        ("OR", "OR(a, b, …)", "Yes when any argument holds (as a OR b).", "Logic", new[] { "a", "b", "…" }),
+        ("BLANK", "BLANK()", "The blank value.", "Logic", Array.Empty<string>()),
+        ("SWITCH", "SWITCH(value, match, result, …, default)", "The result beside the first match for the value; the last argument, if there is one over, when none matches.", "Logic", new[] { "value", "match", "result", "…", "default (optional)" }),
+        ("TONUMBER", "TONUMBER(value)", "The value as a number; blank when it is not one.", "Convert", new[] { "value" }),
+        ("TOTEXT", "TOTEXT(value)", "The value as text.", "Convert", new[] { "value" }),
+        ("TODATE", "TODATE(value)", "The value as a date (ISO text); blank when it is not one.", "Convert", new[] { "value" }),
+        ("TOBOOL", "TOBOOL(value)", "The value as yes or no.", "Convert", new[] { "value" }),
+    };
+
+    /// <summary>The operators and words a formula may use besides functions.</summary>
+    public static readonly string[] Keywords = { "AND", "OR", "TRUE", "FALSE" };
 
     /* ── reading ───────────────────────────────────────────────────── */
 
@@ -262,6 +336,30 @@ static class Formula
         }
     }
 
+    /// <summary>
+    /// Whether a call reads a list, as far as the text alone says: every
+    /// aggregate but MIN and MAX given more than two values or no list-looking
+    /// first argument (<c>[X].[Y]</c>, or a bare <c>[X]</c> on its own), which
+    /// is the smaller or larger of plain values. The evaluator decides by the
+    /// record's own lists; this guess only shapes the checks before it.
+    /// </summary>
+    static bool IsRollup(Call c)
+    {
+        if (!Aggregates.Contains(c.Name)) return false;
+        if (c.Name is not ("MIN" or "MAX")) return true;
+        if (c.Args.Count > 2) return false;
+        return c.Args.Count == 1 || ReadsThrough(c.Args[0]);
+    }
+
+    static bool ReadsThrough(Node n) => n switch
+    {
+        Ref r => r.Tail is not null,
+        Call c => !Aggregates.Contains(c.Name) && c.Args.Any(ReadsThrough),
+        Unary u => ReadsThrough(u.X),
+        Binary b => ReadsThrough(b.L) || ReadsThrough(b.R),
+        _ => false,
+    };
+
     /// <summary>Why <paramref name="text"/> is not a formula, with where; or null.</summary>
     public static FormulaError? Problem(string text)
     {
@@ -275,7 +373,7 @@ static class Formula
     {
         switch (n)
         {
-            case Call c when Aggregates.Contains(c.Name):
+            case Call c when IsRollup(c):
                 if (inAggregate) { /* a roll-up of a roll-up's element is fine: nested */ }
                 CheckShape(c.Args[0], true);
                 if (c.Args.Count > 1) CheckShape(c.Args[1], true);
@@ -296,7 +394,7 @@ static class Formula
         {
             case Ref r when r.Tail is null && !inAggregate: yield return r.Head; break;
             case Call c:
-                var agg = Aggregates.Contains(c.Name);
+                var agg = IsRollup(c);
                 foreach (var a in c.Args) foreach (var x in PlainRefs(a, inAggregate || agg)) yield return x;
                 break;
             case Unary u: foreach (var x in PlainRefs(u.X, inAggregate)) yield return x; break;
@@ -448,10 +546,99 @@ static class Formula
 
         object? CallFn(Call c, IScope scope, (IScope Elem, string Coll)? elem)
         {
-            if (Aggregates.Contains(c.Name)) return Aggregate(c, scope);
             object? A(int i) => Eval(c.Args[i], scope, elem);
+            if (Aggregates.Contains(c.Name))
+            {
+                // MIN and MAX of plain values (no list in the first argument):
+                // the smallest or largest of them, blanks left out.
+                if (c.Name is "MIN" or "MAX" && (c.Args.Count > 2 || !Collections(c.Args[0], scope).Any()))
+                {
+                    var vals = Enumerable.Range(0, c.Args.Count).Select(A).Where(v => !IsBlank(v)).ToList();
+                    if (vals.Count == 0) return null;
+                    return c.Name == "MIN" ? vals.Aggregate((a, b) => Compare(a, b) <= 0 ? a : b)
+                                           : vals.Aggregate((a, b) => Compare(a, b) >= 0 ? a : b);
+                }
+                return Aggregate(c, scope);
+            }
+            string S(int i) => Show(A(i));
+            double N(int i) => Number(A(i), c.Args[i]);
+            int Count(int i) => (int)Math.Clamp(Math.Floor(N(i)), 0, int.MaxValue);
             switch (c.Name)
             {
+                case "CEILING": { var v = A(0); return IsBlank(v) ? null : Math.Ceiling(Number(v, c.Args[0])); }
+                case "FLOOR": { var v = A(0); return IsBlank(v) ? null : Math.Floor(Number(v, c.Args[0])); }
+                case "POWER": { var v = Math.Pow(N(0), N(1)); return double.IsFinite(v) ? v : null; }
+                case "SQRT": { var v = A(0); if (IsBlank(v)) return null; var x = Number(v, c.Args[0]); return x < 0 ? null : Math.Sqrt(x); }
+                case "MOD": { var d = N(1); if (d == 0) return null; var x = N(0); return x - d * Math.Floor(x / d); }
+                case "SIGN": { var v = A(0); return IsBlank(v) ? null : (double)Math.Sign(Number(v, c.Args[0])); }
+                case "CONCAT": return string.Concat(Enumerable.Range(0, c.Args.Count).Select(S));
+                case "LEFT": { var t = S(0); return t[..Math.Min(t.Length, Count(1))]; }
+                case "RIGHT": { var t = S(0); var n = Math.Min(t.Length, Count(1)); return t[(t.Length - n)..]; }
+                case "MID":
+                {
+                    var t = S(0);
+                    var from = Math.Max(1, (int)Math.Floor(N(1))) - 1;
+                    if (from >= t.Length) return "";
+                    return t.Substring(from, Math.Min(t.Length - from, Count(2)));
+                }
+                case "LEN": return (double)S(0).Length;
+                case "LOWER": return S(0).ToLowerInvariant();
+                case "UPPER": return S(0).ToUpperInvariant();
+                case "TRIM": return S(0).Trim();
+                case "REPLACE":
+                {
+                    var t = S(0);
+                    var from = Math.Clamp((int)Math.Floor(N(1)) - 1, 0, t.Length);
+                    var n = Math.Min(t.Length - from, Count(2));
+                    return t[..from] + S(3) + t[(from + n)..];
+                }
+                case "SUBSTITUTE": { var t = S(0); var f = S(1); return f.Length == 0 ? t : t.Replace(f, S(2), StringComparison.Ordinal); }
+                case "FIND": { var n = S(0); var h = S(1); return n.Length == 0 ? 0d : (double)(h.IndexOf(n, StringComparison.Ordinal) + 1); }
+                case "TEXT": case "TOTEXT": return S(0);
+                case "YEAR": return DatePart(A(0), c.Args[0], d => d.Year);
+                case "MONTH": return DatePart(A(0), c.Args[0], d => d.Month);
+                case "QUARTER": return DatePart(A(0), c.Args[0], d => (d.Month - 1) / 3 + 1);
+                case "DAY": return DatePart(A(0), c.Args[0], d => d.Day);
+                case "HOUR": return DatePart(A(0), c.Args[0], d => d.Hour);
+                case "MINUTE": return DatePart(A(0), c.Args[0], d => d.Minute);
+                case "YEARMONTH": { var d = AsDate(A(0), c.Args[0]); return d is { } x ? x.ToString("yyyy-MM", CultureInfo.InvariantCulture) : null; }
+                case "DATEADD":
+                {
+                    var d = AsDate(A(0), c.Args[0]);
+                    if (d is null) return null;
+                    var n = (int)Math.Round(N(1));
+                    var unit = c.Args.Count > 2 ? Show(A(2)).Trim().ToLowerInvariant().TrimEnd('s') : "day";
+                    var r = unit switch
+                    {
+                        "day" or "d" => d.Value.AddDays(n),
+                        "week" or "w" => d.Value.AddDays(7 * n),
+                        "month" or "m" => d.Value.AddMonths(n),
+                        "year" or "y" => d.Value.AddYears(n),
+                        _ => throw new FormulaError($"DATEADD counts in day, week, month or year, not '{unit}'.", c.Args[2].Pos, c.Args[2].Len),
+                    };
+                    return r.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                }
+                case "DATEDIFF":
+                {
+                    var a = AsDate(A(0), c.Args[0]);
+                    var b = AsDate(A(1), c.Args[1]);
+                    return a is null || b is null ? null : (double)(b.Value.Date - a.Value.Date).Days;
+                }
+                case "FORMATDATE": { var d = AsDate(A(0), c.Args[0]); return d is null ? null : FormatDate(d.Value, S(1)); }
+                case "AND": return Enumerable.Range(0, c.Args.Count).All(i => Truthy(A(i)));
+                case "OR": return Enumerable.Range(0, c.Args.Count).Any(i => Truthy(A(i)));
+                case "BLANK": return null;
+                case "SWITCH":
+                {
+                    var v = A(0);
+                    var i = 1;
+                    for (; i + 1 < c.Args.Count; i += 2)
+                        if (Compare(v, A(i)) == 0 && !(IsBlank(v) ^ IsBlank(A(i)))) return A(i + 1);
+                    return i < c.Args.Count ? A(i) : null;
+                }
+                case "TONUMBER": return AsNumber(A(0));
+                case "TODATE": { var v = A(0); return TryDate(v) is { } d ? d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null; }
+                case "TOBOOL": return Truthy(A(0));
                 case "IF": return Truthy(A(0)) ? A(1) : c.Args.Count > 2 ? A(2) : null;
                 case "COALESCE":
                     for (var i = 0; i < c.Args.Count; i++) { var v = A(i); if (!IsBlank(v)) return v; }
@@ -503,6 +690,15 @@ static class Formula
                 case "AVG": return present.Count == 0 ? null : present.Average(v => Number(v, c));
                 case "MIN": return present.Count == 0 ? null : present.Aggregate((a, b) => Compare(a, b) <= 0 ? a : b);
                 case "MAX": return present.Count == 0 ? null : present.Aggregate((a, b) => Compare(a, b) >= 0 ? a : b);
+                case "MEDIAN":
+                {
+                    if (present.Count == 0) return null;
+                    var sorted = present.Select(v => Number(v, c)).OrderBy(x => x).ToList();
+                    var mid = sorted.Count / 2;
+                    return sorted.Count % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+                }
+                case "COUNT_DISTINCT":
+                    return (double)present.Select(v => Show(v).ToLowerInvariant()).Distinct().Count();
             }
             return null;
         }
@@ -558,6 +754,44 @@ static class Formula
         }
         throw new FormulaError("A number was expected.", at.Pos, at.Len);
     }
+
+    /// <summary>A value as a date (and time): ISO text such as 2026-12-17 or
+    /// 2026-12-01T10:00Z, as a record holds its dates; null when it is none.</summary>
+    static DateTime? TryDate(object? v)
+    {
+        if (v is not string s || s.Length == 0) return null;
+        s = s.Trim();
+        if (DateTime.TryParseExact(s, new[] { "yyyy-MM-dd", "yyyy-MM", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm" },
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)) return d;
+        // With a zone (Updated's 2026-12-01T10:00Z): read as written, not moved to local time.
+        if (DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var o)) return o.DateTime;
+        return null;
+    }
+
+    static DateTime? AsDate(object? v, Node at)
+    {
+        if (IsBlank(v)) return null;
+        return TryDate(v) ?? throw new FormulaError($"'{Show(v)}' is not a date; dates are written 2026-12-17.", at.Pos, at.Len);
+    }
+
+    static object? DatePart(object? v, Node at, Func<DateTime, int> part) =>
+        AsDate(v, at) is { } d ? (double)part(d) : null;
+
+    static readonly string[] MonthAbbr = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+
+    /// <summary>A date written with YYYY, YY, MMM, MM, M, DD and D; anything
+    /// else in the pattern stays as it is.</summary>
+    static string FormatDate(DateTime d, string pattern) =>
+        System.Text.RegularExpressions.Regex.Replace(pattern, "YYYY|YY|MMM|MM|M|DD|D", m => m.Value switch
+        {
+            "YYYY" => d.Year.ToString("0000", CultureInfo.InvariantCulture),
+            "YY" => (d.Year % 100).ToString("00", CultureInfo.InvariantCulture),
+            "MMM" => MonthAbbr[d.Month - 1],
+            "MM" => d.Month.ToString("00", CultureInfo.InvariantCulture),
+            "M" => d.Month.ToString(CultureInfo.InvariantCulture),
+            "DD" => d.Day.ToString("00", CultureInfo.InvariantCulture),
+            _ => d.Day.ToString(CultureInfo.InvariantCulture),
+        });
 
     static int Compare(object? a, object? b)
     {

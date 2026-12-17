@@ -526,6 +526,7 @@ function mapItem(raw, byId) {
         ...raw,
         ref: itemRef(raw),
         parentRef: parent ? itemRef(parent) : '',
+        parentTitle: parent?.title || '',
         epicRef: epicRefOf(raw, byId),
         projectRef: projectRefOf(raw, byId),
         depth: depthOf(raw, byId),
@@ -693,6 +694,10 @@ function ancestorIds(item, byId) {
  * @param {Set<number>}       collapsed  ids whose children are folded away
  * @param {Function}         [compare]  orders siblings (a column sort)
  * @param {Set<string>}       [asked]    detail types the view asks for by name (see listed)
+ * @param {object}            [levels]   how deep the tree is drawn open: `max` levels
+ *                   (1 = the top level alone; none or 0 = every level), and
+ *                   `opened`, ids opened past that depth by hand. A row at the
+ *                   last level with children is folded like a collapsed one.
  * @returns {Array} rows carrying:
  *    depth          how far to indent
  *    ancestorsLast  per ancestor level, whether it was the last of its siblings
@@ -703,7 +708,8 @@ function ancestorIds(item, byId) {
  *    hidden         descendants folded away, for the "(3 hidden)" hint
  *    context        kept as an ancestor, did not match
  */
-export function treeRows(match, collapsed = new Set(), compare = null, asked = NO_DETAILS) {
+export function treeRows(match, collapsed = new Set(), compare = null, asked = NO_DETAILS,
+    { max = 0, opened = new Set() } = {}) {
     const byId = new Map(ITEMS.map((i) => [Number(i.id), i]));
     const matched = ITEMS.filter((i) => listed(i, asked) && match(i));
 
@@ -748,10 +754,12 @@ export function treeRows(match, collapsed = new Set(), compare = null, asked = N
         list.forEach((item, idx) => {
             const isLast = idx === list.length - 1;
             const kids = byParent.get(item.id) || [];
-            const isCollapsed = collapsed.has(item.id) && kids.length > 0;
+            const depth = ancestorsLast.length;
+            const levelFolded = max > 0 && depth >= max - 1 && !opened.has(item.id);
+            const isCollapsed = (collapsed.has(item.id) || levelFolded) && kids.length > 0;
             rows.push({
                 ...item,
-                depth: ancestorsLast.length,
+                depth,
                 ancestorsLast: [...ancestorsLast],
                 isLast,
                 hasChildren: kids.length > 0,

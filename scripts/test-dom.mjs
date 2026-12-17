@@ -1822,6 +1822,13 @@ const fakeApi = (routes) => {
     return posts;
 };
 
+/** Open one of the record-type page's tabs (General, Fields, Hierarchy, Statuses, Status rules). */
+const showTab = (el, k) => {
+    const b = el.querySelector(`[data-tab="${k}"]`);
+    assert.ok(b, `no ${k} tab`);
+    b.click();
+};
+
 await t('Record types: a prefix is set beside its type, and Save sends only the numbering that changed', async () => {
     const realFetchLocal = globalThis.fetch;
     const { CONFIG } = await import(pathToFileURL(join(UI, 'ticketdesk', 'instance.js')).href);
@@ -1894,6 +1901,7 @@ await t('Record types: a save keeps the roles and overrides the page does not ed
     const el = document.createElement('div');
     document.body.appendChild(el);
     const cleanup = mountRecordTypes(el, { store: 'backlog', type: 'story' });
+    showTab(el, 'statuses');
     const label = el.querySelector('[data-status="0"] [data-k="label"]');
     label.value = 'Triaging';
     label.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
@@ -1923,6 +1931,7 @@ await t('Record types: a finished status lists its resolutions and a default, sa
     const el = document.createElement('div');
     document.body.appendChild(el);
     const cleanup = mountRecordTypes(el, { store: 'backlog', type: 'story' });
+    showTab(el, 'statuses');
     const change = (sel, value) => {
         const x = el.querySelector(sel);
         assert.ok(x, `no ${sel}`);
@@ -2015,10 +2024,11 @@ await t('Record types: New type, blank — Question in the backlog, with its pre
         // On the new type: what it is, and a lifecycle to begin with — Open, then Done.
         assert.match(el.querySelector('.bd-schema__h').textContent, /Backlog › Question/);
         assert.ok(el.querySelector('[data-store="backlog"][data-type="question"]'), 'not in the list');
-            assert.deepEqual([...el.querySelectorAll('[data-status]')].map((r) => [r.querySelector('[data-k="name"]').value,
+        assert.equal(el.querySelector('[data-num="prefix"]').value, 'Q');
+        showTab(el, 'statuses');
+        assert.deepEqual([...el.querySelectorAll('[data-status]')].map((r) => [r.querySelector('[data-k="name"]').value,
             r.querySelector('[data-lk="category"]').value, r.querySelector('[data-lk="role"]').value]),
         [['open', 'active', 'start'], ['done', 'finished', 'done']]);
-        assert.equal(el.querySelector('[data-num="prefix"]').value, 'Q');
         // A status of its own, put between them, with a role.
         el.querySelector('[data-add="status"]').click();
         typeInput(el, '[data-status="2"] [data-k="label"]', 'Waiting for answer');
@@ -2072,6 +2082,7 @@ await t('Record types: New type from a copy — Decision takes story\'s statuses
     const cleanup = mountRecordTypes(el, { store: 'backlog', type: 'story', reload: () => { reloaded++; } });
     try {
         // A built-in type shows its lifecycle, read-only, with roles and categories.
+        showTab(el, 'statuses');
         const life = [...el.querySelectorAll('.bd-schema__life li')].map((li) => li.textContent.replace(/\s+/g, ' ').trim());
         assert.equal(life.length, 7);
         assert.match(life[0], /Draft draft Active · start/);
@@ -2334,6 +2345,7 @@ await t('Record types: taking off a store\'s last customisation is saved — the
     document.body.appendChild(el);
     const cleanup = mountRecordTypes(el, { store: 'backlog', type: 'story', reload: () => {} });
     try {
+        showTab(el, 'fields');
         const box = el.querySelector('[data-hide="points"]');
         assert.ok(box && !box.checked, 'Points is not shown as hidden');
         box.checked = true;
@@ -2344,6 +2356,54 @@ await t('Record types: taking off a store\'s last customisation is saved — the
         const sent = posts.find((p) => p.path === '/api/project/schema')?.body;
         assert.ok(sent, 'nothing was saved');
         assert.deepEqual(sent.schema.backlog, {}, 'the emptied store must be named, or the bridge keeps the file\'s entry');
+    } finally {
+        cleanup();
+        el.remove();
+        schemaMod.setSchema(null);
+        put('fetch', realFetchLocal);
+    }
+});
+
+await t('Record types: Status rules, and a built-in type\'s Sits under and lifecycle, are set on their tabs and saved', async () => {
+    const realFetchLocal = globalThis.fetch;
+    const schemaMod = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema.js')).href);
+    schemaMod.setSchema({ types: { backlog: { story: { fields: [{ name: 'root_cause', label: 'Root cause', type: 'text', required: false, values: [] },
+        { name: 'size', label: 'Size', type: 'calculated', formula: '1', required: false, values: [] }], hidden: [], statuses: [] } } },
+        ruleBuiltins: { bugs: ['assignee'], backlog: ['assignee', 'due'] }, warnings: [] });
+    const posts = fakeApi({ 'POST /api/project/schema': (b) => ({ ok: true, schema: { types: b.schema, warnings: [] } }) });
+    const { mountRecordTypes } = await import(pathToFileURL(join(UI, 'ticketdesk', 'schema_editor.js')).href);
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const cleanup = mountRecordTypes(el, { store: 'backlog', type: 'story', reload: () => {} });
+    try {
+        showTab(el, 'rules');
+        const add = el.querySelector('[data-ruleadd="done"]');
+        assert.ok(add, 'no picker for done');
+        const offered = [...add.options].map((o) => o.value).filter(Boolean);
+        assert.deepEqual(offered, ['root_cause', 'assignee', 'due'], 'a calculated field is never asked for');
+        typeInput(el, '[data-ruleadd="done"]', 'root_cause', 'change');
+        typeInput(el, '[data-ruleadd="done"]', 'assignee', 'change');
+        const req = el.querySelector('[data-rulereq="done:0"]');
+        req.checked = true;
+        req.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+        el.querySelector('[data-ruleup="done:1"]').click();
+        assert.match(el.querySelector('[data-tab="rules"]').textContent, /2/, 'the tab counts its rules');
+        // Hierarchy: a built-in type starts from its seed's parents.
+        showTab(el, 'hierarchy');
+        const epic = el.querySelector('[data-parent="epic"]');
+        assert.ok(epic.checked, 'a story sits under an epic as shipped');
+        epic.checked = false;
+        epic.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+        const life = el.querySelector('[data-lifecycle]');
+        life.checked = false;
+        life.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+        el.querySelector('[data-act="save"]').click();
+        await tick(); await tick(); await tick();
+        assert.equal(el.querySelector('.bd-schema__problems'), null, el.querySelector('.bd-schema__problems')?.textContent);
+        const story = posts.find((p) => p.path === '/api/project/schema')?.body.schema.backlog.story;
+        assert.deepEqual(story.enter, { done: [{ field: 'assignee' }, { field: 'root_cause', required: true }] });
+        assert.deepEqual(story.parents, ['project'], 'the seed\'s other parent stays');
+        assert.equal(story.lifecycle, false);
     } finally {
         cleanup();
         el.remove();
@@ -2921,6 +2981,61 @@ await t('a flat board lists that person\'s open items and nothing else', async (
     assert.equal(host.querySelector('[data-a="collapse"]'), null,
         'the fold controls are still offered for a list with no hierarchy');
 
+    page.destroy?.();
+    host.remove();
+});
+
+await t('groups come in the column\'s order with their counts and totals, blanks last; a folded one keeps its header', async () => {
+    const { groupedRows } = await import(pathToFileURL(join(UI, 'ticketdesk', 'backlog_pages.js')).href);
+    const cols = [
+        { key: 'ref', get: (m) => m.ref },
+        { key: 'title', get: (m) => m.title },
+        { key: 'who', get: (m) => m.who, filterValue: (m) => m.who || 'none' },
+        { key: 'pts', get: (m) => m.pts, num: (m) => (m.pts === '' ? null : Number(m.pts)) },
+    ];
+    const list = [
+        { ref: 'A', who: 'bob', pts: '3' }, { ref: 'B', who: '', pts: '1' },
+        { ref: 'C', who: 'alice', pts: '2' }, { ref: 'D', who: 'bob', pts: '' },
+    ];
+    const out = groupedRows(list, cols, { groupBy: 'who', totals: 'sum' });
+    assert.deepEqual(out.map((m) => (m.synthetic ? `[${m.label} ${m.count} ${m.values.pts ?? '-'}]` : m.ref)),
+        ['[alice 1 2]', 'C', '[bob 2 3]', 'A', 'D', '[None 1 1]', 'B', '[Total 4 6]']);
+    const folded = groupedRows(list, cols, { groupBy: 'who', totals: 'avg', folded: new Set(['bob']) });
+    assert.deepEqual(folded.map((m) => (m.synthetic ? m.label : m.ref)), ['alice', 'C', 'bob', 'None', 'B', 'Total']);
+    assert.equal(folded.at(-1).values.pts, '2', 'an average of the records with a number, folded ones too');
+    assert.deepEqual(groupedRows(list, cols, {}), list, 'neither asked: the rows as they were');
+});
+
+await t('a flat board grouped from its page bar: a header per group that folds, and a Total row last', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const page = createBacklogContent({ eventBus: null }).backlog(host, { filter: 'all', flat: true }, { wm: null });
+    await tick(); await tick();
+    const refs = () => [...host.querySelectorAll('tbody tr')].map((tr) => tr.querySelector('.bd-item__ref')?.textContent?.trim()).filter(Boolean);
+    const before = refs();
+    const pick = (slot, value) => {
+        const sel = host.querySelector(`[data-slot="${slot}"]`);
+        assert.ok(sel, `no ${slot} picker`);
+        sel.value = value;
+        sel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    };
+    pick('group', 'type');
+    pick('totals', 'sum');
+    await tick();
+    const labels = [...host.querySelectorAll('.bd-grp__label')].map((x) => x.textContent.trim());
+    assert.ok(labels.length >= 2, `no groups: ${labels}`);
+    assert.equal(labels.at(-1), 'Total');
+    assert.deepEqual(refs().sort(), before.sort(), 'grouping lost or added a record');
+    // The Total's count is every record listed.
+    const total = [...host.querySelectorAll('.bd-grp__label')].at(-1).nextElementSibling.textContent.trim();
+    assert.equal(Number(total), before.length);
+    // Fold the first group: its records go, its header stays.
+    const first = host.querySelector('[data-gfold]');
+    const n = Number(first.closest('tr').querySelector('.bd-grp__count').textContent);
+    first.click();
+    await tick();
+    assert.equal(refs().length, before.length - n);
+    assert.ok(host.querySelector(`[data-gfold="${first.dataset.gfold}"]`), 'the folded group lost its header');
     page.destroy?.();
     host.remove();
 });
@@ -7631,6 +7746,9 @@ console.log('\nProject and personal views');
             if (at >= 0) server.project[at] = body.view; else server.project.push(body.view);
             return reply(views());
         }
+        if (path === '/formula/check' && method === 'POST') {
+            return reply(/SUM\($/.test(body.formula) ? { ok: false, error: 'SUM( is not closed.', pos: 0, len: 4 } : { ok: true });
+        }
         if (path.startsWith('/project/views/') && method === 'DELETE') {
             const id = decodeURIComponent(path.slice('/project/views/'.length));
             server.project = server.project.filter((v) => v.id !== id);
@@ -7691,6 +7809,67 @@ console.log('\nProject and personal views');
         assert.deepEqual(writes('/project/views').at(-1), { method: 'DELETE', path: '/project/views/v-team', body: undefined });
         assert.equal(writes('/filters').length, personalBefore);
         assert.equal(store.getFilter('v-team'), undefined);
+    });
+
+    await t('a view\'s formula columns are written in its editor, refused when one does not read, and kept and copied with it', async () => {
+        const fxModel = createFilterModel({ noun: 'item', fields: [{ key: 'title', label: 'Title', type: 'text', get: (r) => r.title }] });
+        const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 30)); };
+        const typeIn = (el, text) => { el.value = text; el.dispatchEvent(new dom.window.Event('input', { bubbles: true })); };
+        let saved = null;
+        const fxExpr = { kind: 'group', op: 'AND', children: [{ kind: 'clause', field: 'title', op: 'contains', value: 'a' }] };
+        const closed = openFilterEditor({
+            model: fxModel, scope: 'backlog', place: 'project', seedExpr: fxExpr, items: [], layouts: true,
+            columnChoices: [{ key: 'ref', label: 'Item' }, { key: 'title', label: 'Title' }], defaultColumns: () => ['ref', 'title'],
+            onSaved: (f) => { saved = f; },
+        });
+        await settle();
+        try {
+            document.querySelector('[data-fxadd]').click();
+            typeIn(document.querySelector('[data-fx="0"] [data-fxk="label"]'), 'Per point');
+            typeIn(document.querySelector('[data-fx="0"] [data-fxk="formula"]'), 'SUM(');
+            const picked = [...document.querySelectorAll('.bd-fcols input:checked')].map((x) => x.value);
+            assert.deepEqual(picked, ['ref', 'title', 'fx.f1'], 'a new formula column is shown, and offered in Columns');
+            typeIn(document.querySelector('.twm-filter-dialog__name input'), 'Costs');
+            await settle();
+            const save = () => [...document.querySelectorAll('button')].find((b) => b.textContent.trim().toLowerCase() === 'save');
+            save().click();
+            await settle();
+            assert.ok(document.querySelector('.twm-filter-dialog'), 'a formula that does not read was saved');
+            assert.match(document.querySelector('.twm-filter-dialog').textContent, /Per point.*SUM\( is not closed/);
+            typeIn(document.querySelector('[data-fx="0"] [data-fxk="formula"]'), 'ROUND([Effort] / [Points], 1)');
+            save().click();
+            await Promise.race([closed, new Promise((_, no) => setTimeout(() => no(new Error('the dialog stayed open')), 2000))]);
+        } finally {
+            // A failed step must not leave the dialog over the next tests.
+            const cancel = [...document.querySelectorAll('.twm-filter-dialog button')].find((b) => b.textContent.trim() === 'Cancel');
+            if (document.querySelector('.twm-filter-dialog')) { cancel?.click(); await settle(); }
+            [...document.querySelectorAll('.twm-filter-dialog button')].find((b) => /discard/i.test(b.textContent))?.click();
+            await settle();
+        }
+        assert.deepEqual(saved.formulas, [{ id: 'f1', label: 'Per point', formula: 'ROUND([Effort] / [Points], 1)' }]);
+        assert.deepEqual(server.project.find((v) => v.id === saved.id).formulas, saved.formulas, 'project.json has them');
+        const copy = await store.copyFilter(saved.id, 'personal');
+        assert.deepEqual(copy.formulas, saved.formulas, 'a copy keeps them');
+        // A view keeps its groups and totals, and nothing else under those names.
+        const grouped = await store.saveFilter({ scope: 'backlog', place: 'project', label: 'By type', icon: 'flag', expr,
+            layout: 'flat', groupBy: 'type', totals: 'avg' }, 'backlog');
+        const kept = server.project.find((v) => v.id === grouped.id);
+        assert.deepEqual([kept.groupBy, kept.totals], ['type', 'avg']);
+        const odd = await store.saveFilter({ scope: 'backlog', place: 'project', label: 'Odd', icon: 'flag', expr,
+            groupBy: 'bad key!', totals: 'median' }, 'backlog');
+        assert.deepEqual(Object.keys(server.project.find((v) => v.id === odd.id)).sort(), ['expr', 'icon', 'id', 'label', 'scope']);
+        // What a view keeps: ids that make a column key, a name and a formula, each id once.
+        assert.deepEqual(store.formulaList([{ id: '1x', label: 'A', formula: '1' }, { id: 'f1', label: '', formula: '1' },
+            { id: 'f2', label: 'B', formula: '2' }, { id: 'f2', label: 'C', formula: '3' }]), [{ id: 'f2', label: 'B', formula: '2' }]);
+        // The board: its columns, then the view's, reading the bridge's values.
+        const { boardColsFor } = await import(pathToFileURL(join(UI, 'ticketdesk', 'backlog_pages.js')).href);
+        const base = boardColsFor({});
+        const cols = boardColsFor({ formulas: saved.formulas }, { values: { 7: { f1: '2.5' } }, kinds: { f1: 'number' } });
+        assert.equal(cols.length, base.length + 1);
+        assert.equal(cols.at(-1).key, 'fx.f1');
+        assert.equal(cols.at(-1).get({ id: 7 }), '2.5');
+        assert.equal(cols.at(-1).sortKey({ id: 7 }), 2.5);
+        assert.equal(cols.at(-1).get({ id: 8 }), '');
     });
 
     await t('the rail has Views, Project views and Personal views, each with its New row', () => {
@@ -8155,9 +8334,10 @@ console.log('\nBuilt-in types are editable (STORY-0073)');
             assert.equal(el.querySelector('[data-typeact="delete"]'), null, 'a built-in type offers Delete');
             assert.ok(el.querySelector('[data-typeact="retire"]'), 'a built-in type offers no Retire');
             assert.equal(el.querySelector('[data-tk="label"]').placeholder, 'Chore');
-            assert.deepEqual([...el.querySelectorAll('[data-bstatus]')].map((x) => x.dataset.bstatus), ['open', 'investigation', 'testing', 'closed']);
             typeInput(el, '[data-tk="label"]', 'Maintenance');
             assert.match(el.querySelector('[data-store="bugs"][data-type="task"]').textContent, /Maintenance/);
+            showTab(el, 'statuses');
+            assert.deepEqual([...el.querySelectorAll('[data-bstatus]')].map((x) => x.dataset.bstatus), ['open', 'investigation', 'testing', 'closed']);
             typeInput(el, '[data-bstatus="open"] [data-bk="label"]', 'New');
             // Typing the seeded label back writes nothing for it.
             typeInput(el, '[data-bstatus="investigation"] [data-bk="label"]', 'Investigation');
@@ -8176,8 +8356,9 @@ console.log('\nBuilt-in types are editable (STORY-0073)');
             assert.deepEqual(sent.overrides, { closed: { resolutions: ['fixed'] }, open: { label: 'New' }, testing: { removed: true } });
             assert.equal(reloaded, 1, 'a relabelled built-in type reloads the page');
             // Retire it, and use testing again: what is left is the seed's.
-            el.querySelector('[data-typeact="retire"]').click();
             el.querySelector('[data-bremove="testing"]').click();
+            showTab(el, 'general');
+            el.querySelector('[data-typeact="retire"]').click();
             el.querySelector('[data-act="save"]').click();
             await tick(); await tick(); await tick();
             const again = posts.filter((p) => p.path === '/api/project/schema').at(-1).body.schema.bugs.task;
@@ -8224,6 +8405,7 @@ console.log('\nBuilt-in types are editable (STORY-0073)');
             typeInput(el, '[data-tk="label"]', 'Theme');
             typeInput(el, '[data-tk="label"]', '');
             assert.ok(el.querySelector('[data-act="save"]').disabled, 'a label typed and cleared again is a change');
+            showTab(el, 'statuses');
             typeInput(el, '[data-bstatus="refined"] [data-bk="label"]', 'Ready');
             el.querySelector('[data-act="save"]').click();
             await tick(); await tick(); await tick();

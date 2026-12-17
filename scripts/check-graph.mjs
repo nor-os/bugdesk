@@ -24,6 +24,7 @@ const IMPORT_MAP = {
     '@flexdesk/canvas': `${UI}/vendor/flexdesk/canvas.js`,
     '@flexdesk/charts': `${UI}/vendor/flexdesk/charts.js`,
     '@flexdesk/core': `${UI}/vendor/flexdesk/core.js`,
+    '@flexdesk/editor': `${UI}/vendor/flexdesk/editor.js`,
     '@flexdesk/flow': `${UI}/vendor/flexdesk/flow.js`,
     '@flexdesk/git': `${UI}/vendor/flexdesk/git.js`,
     '@flexdesk/host': `${UI}/vendor/flexdesk/host.js`,

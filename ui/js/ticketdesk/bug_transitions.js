@@ -188,7 +188,7 @@ export function recentMessage(comments, author, now = Date.now()) {
  */
 export async function resolveMoveMessage({ bugId, from, to, label, title = '', author = HUMAN_AUTHOR, ask = null, type = 'bug',
                                           required = null, prompt: question = '', comments = null, resolution = null,
-                                          resolutionTo = null }) {
+                                          resolutionTo = null, rule = null }) {
     // `required` is the configured move's rule (Settings › Workflow); without one,
     // the built-in rule: every move but starting work.
     if (!(required ?? needsMessage(from, to, type))) return {};
@@ -205,14 +205,20 @@ export async function resolveMoveMessage({ bugId, from, to, label, title = '', a
         title: `${label} — #${bugId}${title ? ` ${title}` : ''}`,
         // What the status it goes to allows (STORY-0064): `resolutionTo` when
         // a flow, not the move's row, says where that is.
+        // What the status asks for (Settings › Record types › Status rules), then the message.
         fields: [...(resolution ? [resolutionField('bugs', type, resolutionTo || to)] : []),
+            ...(rule?.fields || []),
             { name: 'message', label: prompt, type: 'textarea', rows: 6, required: true }],
-        ...(resolution ? { defaults: { resolution } } : {}),
+        defaults: { ...(rule?.defaults || {}), ...(resolution ? { resolution } : {}) },
         submitLabel: label,
     });
     const message = String(result?.message || '').trim();
     if (!message) return null;
-    return resolution && result?.resolution ? { comment: message, resolution: result.resolution } : { comment: message };
+    return {
+        comment: message,
+        ...(resolution && result?.resolution ? { resolution: result.resolution } : {}),
+        ...(rule ? { rule: result } : {}),
+    };
 }
 
 /**
@@ -254,6 +260,7 @@ export async function planBugMove({ bugId, bug, move, from, title = '', author =
         askMessage: (prompt, offer = {}, { to = null } = {}) => resolveMoveMessage({
             bugId, from, to: move.to || from, label: move.label, title, author, ask: open, type: bug?.type || 'bug',
             required: true, prompt, comments: bug?.comments || null, resolution: offer.resolution || null, resolutionTo: to,
+            rule: offer.rule || null,
         }),
     });
 }

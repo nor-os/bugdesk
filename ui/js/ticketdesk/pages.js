@@ -1163,7 +1163,7 @@ function mountTicket(host, props, ctx) {
         if (slot) {
             customFieldsCtl = mountCustomFields(slot, {
                 store: 'bugs', type: unknownBugType(t.rawType) || machineType(typeLabelOf(t.type)) || 'bug',
-                values: t.fields || {}, creating: mode === 'new',
+                values: t.fields || {}, errors: t.calcErrors || {}, creating: mode === 'new',
                 onChange: () => setDirty(true),
             });
         }
@@ -1608,7 +1608,7 @@ function mountTicket(host, props, ctx) {
         }
         setV('updated', formatStamp(bug.updated) || '—');
         state.updated = bug.updated || '';
-        customFieldsCtl?.set(bug.fields || {});
+        customFieldsCtl?.set(bug.fields || {}, bug.calcErrors || {});
         syncTypeRows();
         const conv = host.querySelector('[data-slot="converted"]');
         if (conv) conv.innerHTML = convertedBanner(bug);
@@ -1784,7 +1784,7 @@ function mountTicket(host, props, ctx) {
                     state.savedStatus = updated.status;
                 }
                 if (state.landing?.type === patch.type) state.landing = null;
-                customFieldsCtl?.rebase(updated.fields || {});
+                customFieldsCtl?.rebase(updated.fields || {}, updated.calcErrors || {});
                 setV('updated', formatStamp(updated.updated) || '—');
                 if ((state.edits || 0) === editsAtStart) { state.dirty = false; const a = $('[data-a="save"]'), c = $('[data-a="cancel"]'); if (a) a.disabled = true; if (c) c.disabled = true; }
                 live.clear();

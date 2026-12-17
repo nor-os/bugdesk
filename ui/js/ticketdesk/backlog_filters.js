@@ -123,6 +123,7 @@ export const FILTER_FIELDS = [
         get: (i) => i.projectRef || '',
     },
     { key: 'parent', label: 'Parent', type: 'text', get: (i) => i.parentRef || '' },
+    { key: 'parentTitle', label: 'Parent title', type: 'text', get: (i) => i.parentTitle || '' },
     { key: 'depth', label: 'Depth', type: 'number', get: (i) => i.depth || 0 },
     {
         key: 'assignee', label: 'Assignee', type: 'enum',
@@ -396,6 +397,15 @@ export function resolveFilter(key) {
         expr: f.expr,
         // 'flat' lists the matches alone; anything else is the tree.
         layout: f.layout === 'flat' ? 'flat' : 'tree',
+        // The column keys it shows, in order, or null for the defaults.
+        columns: Array.isArray(f.columns) && f.columns.length ? f.columns : null,
+        // How many levels a tree opens with; 0 is every level.
+        levels: Number.isInteger(f.levels) && f.levels >= 1 ? f.levels : 0,
+        // Its own columns, each a formula worked out from the record.
+        formulas: Array.isArray(f.formulas) ? f.formulas : [],
+        // Grouped by a column (a flat list), and totals ('' for none).
+        groupBy: f.groupBy || null,
+        totals: f.totals || '',
         builtin: !!f.builtin,
         adhoc: false,
         match: matcherFor(f.expr),
@@ -410,7 +420,7 @@ export function adhocFilter(expr, label) {
         key: null,
         label: label || describeFilter(expr) || 'Ad-hoc filter',
         icon: 'filter_alt',
-        expr, layout: 'tree', builtin: false, adhoc: true, match: matcherFor(expr),
+        expr, layout: 'tree', columns: null, levels: 0, formulas: [], groupBy: null, totals: '', builtin: false, adhoc: true, match: matcherFor(expr),
         asked: detailTypesAsked(expr),
     };
 }

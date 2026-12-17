@@ -1585,3 +1585,64 @@ button.bd-cap__fig:hover { border-color: var(--cap-line); }
 .bd-alloc__newf-title { font-weight: 600; }
 .bd-alloc__newf-note { font-size: 11px; }
 .bd-alloc__newf-acts { display: flex; justify-content: flex-end; gap: 6px; }
+
+/* The tree's Levels picker in the page bar. */
+.bd-levels {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 11px; color: var(--text-muted, #888);
+}
+.bd-levels select { font-size: 11px; }
+
+/* A formula in Monaco (formula_editor.js): the box the input was. */
+.bd-formula {
+    min-height: 26px;
+    border: 1px solid var(--ea-border-soft, #2a2a2a);
+    border-radius: 3px;
+    overflow: hidden;
+}
+.bd-formula:focus-within { border-color: var(--ea-accent, #4a8fd8); }
+
+/* Settings › Record types: one tab per part of a type. */
+.bd-schema__tabs {
+    display: flex; flex-wrap: wrap; gap: 2px;
+    margin: 0 0 12px;
+    border-bottom: 1px solid var(--border-subtle, #333);
+}
+.bd-schema__tab {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 6px 10px;
+    border: 0; border-bottom: 2px solid transparent;
+    background: none; color: var(--text-muted, #999);
+    font: inherit; font-size: 12px; cursor: pointer;
+}
+.bd-schema__tab .material-symbols-outlined { font-size: 16px; }
+.bd-schema__tab:hover { color: var(--text-primary, #e0e0e0); }
+.bd-schema__tab--on { color: var(--text-primary, #e0e0e0); border-bottom-color: var(--accent, #0e639c); }
+.bd-schema__tab .bd-schema__count { margin-left: 2px; }
+
+/* Status rules: a box per status, a row per field it asks for. */
+.bd-schema__rule { margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--border-subtle, #333); border-radius: var(--radius-sm, 4px); }
+.bd-schema__rulehead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
+.bd-schema__rulehead select { margin-left: auto; width: auto; min-width: 180px; }
+.bd-schema__rulerow { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 8px; }
+.bd-schema__rulerow label { display: inline-flex; align-items: center; gap: 4px; }
+.bd-schema__prev { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+
+/* A view's formula column: numbers to the right, a cell with no value
+   because of an error shows the reason on hover. */
+.bd-fx--num { display: block; text-align: right; font-variant-numeric: tabular-nums; }
+.bd-fx--error { color: var(--status-error, #f48771); }
+.bd-fx--error .material-symbols-outlined { font-size: 15px; vertical-align: middle; }
+
+/* A grouped view's group headers and its Total row. */
+tr:has(> td.bd-grp), tr:has(> td.bd-grp--total) { background: var(--surface-2, #2d2d2d); }
+td.bd-grp, td.bd-grp--total { background: transparent !important; font-weight: 600; }
+td.bd-grp--total { border-top: 1px solid var(--border-strong, #555); }
+/* The label spills over the header's empty cells when the Title column is narrow. */
+td.bd-grp:has(> .bd-grp__label), td.bd-grp--total:has(> .bd-grp__label) {
+    overflow: visible !important; white-space: nowrap; position: relative; z-index: 1;
+}
+.bd-grp__count {
+    margin-left: 6px; padding: 0 6px; font-size: 10px; font-weight: 500;
+    color: var(--text-muted, #999); border: 1px solid var(--border-subtle, #333); border-radius: var(--radius-pill, 999px);
+}

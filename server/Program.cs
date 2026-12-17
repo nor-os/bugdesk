@@ -586,9 +586,25 @@ object SchemaPayload(RecordTypes table) => new
         kv => kv.Key, kv => kv.Value.Select(x => new { name = x.Name, category = x.Category })),
     fieldTypes = RecordSchema.FieldTypes,
     categories = RecordSchema.Categories,
+    ruleBuiltins = RecordSchema.RuleBuiltins,
     recordTypes = table.ToJson(),
     resolutions = table.ResolutionsJson(),
 };
+
+/// <summary>
+/// Why a record may not stand in the status a save leaves it in: a field that
+/// status's rule (<c>enter</c>, Settings › Record types › Status rules) requires
+/// is empty. Asked only when the save moves it there, or makes it there, so a
+/// rule added later never stops an edit of a record already in the status.
+/// </summary>
+string? EnterRuleProblem(string store, string type, string text)
+{
+    var status = (Md.GetFrontmatter(text, "status") ?? "").Trim();
+    var spec = Req.Store.Project.Schema().For(store, type);
+    string Label(string name) => spec.Fields.FirstOrDefault(f => f.Name == name)?.Label
+        ?? (name.Length > 0 ? char.ToUpperInvariant(name[0]) + name[1..] : name);
+    return RecordSchema.EnterProblem(Req.Store.Project.Schema(), store, type, status, text, Label);
+}
 
 /// <summary>
 /// Apply a request's <c>fields</c> object to a record's text. Returns an error
@@ -1310,7 +1326,8 @@ string? DuplicateProblem(string store, string? type, string ended)
 
 app.MapGet("/api/bugs", () =>
 {
-    var list = LoadAll(Req.Store.BugsDir).OrderBy(b => b.Pri).ThenByDescending(b => b.Updated).Select(b => b.ToSummary()).ToList();
+    var calc = BugCalc.For(Req.Store.Project);
+    var list = LoadAll(Req.Store.BugsDir).OrderBy(b => b.Pri).ThenByDescending(b => b.Updated).Select(b => calc.With(b).ToSummary()).ToList();
     return Results.Json(new { ok = true, bugs = list }, json);
 });
 
@@ -1319,7 +1336,7 @@ app.MapGet("/api/bugs/{id:int}", (int id) =>
     var bug = LoadOne(Req.Store.BugsDir, id);
     return bug is null
         ? Results.Json(new { ok = false, error = "not found" }, json, statusCode: 404)
-        : Results.Json(new { ok = true, bug }, json);
+        : Results.Json(new { ok = true, bug = BugCalc.For(Req.Store.Project).With(bug) }, json);
 });
 
 // An unset field acquiring its own default is not a decision somebody made, so
@@ -1485,6 +1502,8 @@ app.MapPost("/api/bugs/{id:int}", async (int id, HttpRequest req) =>
     var bugType = prefixType ?? (Md.GetFrontmatter(text, "type") ?? "bug").Trim();
     if (ApplyFields(ref text, "bugs", bugType, patch, creating: false) is { } fieldError)
         return Results.Json(new { ok = false, error = fieldError }, json, statusCode: 400);
+    if (changes.Any(c => c.Field == "status") && EnterRuleProblem("bugs", bugType, text) is { } ruleError)
+        return Results.Json(new { ok = false, error = ruleError }, json, statusCode: 400);
 
     text = RecordHistory.Append(text, actor, changes);
     text = Md.SetFrontmatter(text, "updated", Md.Now());
@@ -1550,7 +1569,7 @@ app.MapPost("/api/bugs/{id:int}", async (int id, HttpRequest req) =>
         return Results.Json(new { ok = false, error = writeError }, json, statusCode: 500);
     hold.Dispose();     // before writing other records (Store.HoldRecord)
     await WriteLinkNotes(linkNotes, actor);
-    return Results.Json(new { ok = true, bug = LoadOne(Req.Store.BugsDir, id), converted = converted?.Json }, json);
+    return Results.Json(new { ok = true, bug = SentBug(LoadOne(Req.Store.BugsDir, id)), converted = converted?.Json }, json);
 });
 
 // Marking a duplicate is ONE act, not four requests a client can get half-way
@@ -1686,7 +1705,7 @@ app.MapPost("/api/bugs/{id:int}/comments", async (int id, HttpRequest req) =>
     // Read and written with no other save of the bug in between: two comments
     // at the same moment both stay (Store.UpdateRecord).
     await Req.Store.UpdateRecord(path, t => Md.AppendComment(t, author ?? Req.Store.Users.HumanAuthor, comment!));
-    return Results.Json(new { ok = true, bug = LoadOne(Req.Store.BugsDir, id) }, json);
+    return Results.Json(new { ok = true, bug = SentBug(LoadOne(Req.Store.BugsDir, id)) }, json);
 });
 
 // Edit one comment's text. Addressed by its position in the thread (oldest first)
@@ -1702,7 +1721,7 @@ app.MapPost("/api/bugs/{id:int}/comments/{index:int}", async (int id, int index,
     var (text, error) = await EditCommentIn(path, index, req);
     if (text is null) return Results.Json(new { ok = false, error }, json, statusCode: 409);
     await Req.Store.WriteRecord(path, text, held: hold);
-    return Results.Json(new { ok = true, bug = LoadOne(Req.Store.BugsDir, id) }, json);
+    return Results.Json(new { ok = true, bug = SentBug(LoadOne(Req.Store.BugsDir, id)) }, json);
 });
 
 // Delete a bug: the file moves to the store's trash, beside it rather than in it
@@ -1784,10 +1803,12 @@ app.MapPost("/api/bugs", async (HttpRequest req) =>
     var created = sb.ToString();
     if (ApplyFields(ref created, "bugs", Get("type", "bug"), body, creating: true, anchor: "links") is { } fieldError)
         return Results.Json(new { ok = false, error = fieldError }, json, statusCode: 400);
+    if (EnterRuleProblem("bugs", Get("type", "bug"), created) is { } ruleError)
+        return Results.Json(new { ok = false, error = ruleError }, json, statusCode: 400);
 
     // Under its type's prefix: the shared one, or a custom type's own.
     await Req.Store.WriteRecord(BugPath(Req.Store.BugsDir, nextId, Get("type", "bug")), created);
-    return Results.Json(new { ok = true, bug = LoadOne(Req.Store.BugsDir, nextId) }, json);
+    return Results.Json(new { ok = true, bug = SentBug(LoadOne(Req.Store.BugsDir, nextId)) }, json);
 });
 
 app.MapGet("/api/meta", () =>
@@ -1939,6 +1960,8 @@ app.MapPost("/api/backlog", async (HttpRequest req) =>
     var rendered = item.Render();
     if (ApplyFields(ref rendered, "backlog", type, body, creating: true, anchor: "links") is { } fieldError)
         return Results.Json(new { ok = false, error = fieldError }, json, statusCode: 400);
+    if (EnterRuleProblem("backlog", type, rendered) is { } ruleError)
+        return Results.Json(new { ok = false, error = ruleError }, json, statusCode: 400);
     await Req.Store.WriteRecord(Path.Combine(Req.Store.BacklogDir, item.FileName), rendered);
 
     var reloaded = LoadBacklog(Req.Store.BacklogDir);
@@ -2148,6 +2171,9 @@ app.MapPost("/api/backlog/{id:int}", async (int id, HttpRequest req) =>
 
     if (ApplyFields(ref text, "backlog", retype ?? item.Type, patch, creating: false) is { } fieldError)
         return Results.Json(new { ok = false, error = fieldError }, json, statusCode: 400);
+    if ((Md.GetFrontmatter(text, "status") ?? "").Trim() != statusBefore
+        && EnterRuleProblem("backlog", retype ?? item.Type, text) is { } ruleError)
+        return Results.Json(new { ok = false, error = ruleError }, json, statusCode: 400);
 
     // A move's message, or a flow's comment, written in the SAME save as the
     // move — as on a bug — so a configured move is one write, all or nothing.
@@ -2950,6 +2976,111 @@ app.MapPost("/api/formula/check", async (HttpRequest req) =>
     if (Formula.Problem(formula) is { } bad)
         return Results.Json(new { ok = false, error = bad.Message, pos = bad.Pos, len = bad.Len }, json);
     return Results.Json(new { ok = true }, json);
+});
+
+// A view's formula columns, worked out on every
+// backlog record: `{ formulas: [{ id, formula }] }` → `{ values: { <record id>:
+// { <column id>: shown } }, kinds: { <column id>: "number" | "text" },
+// errors: { <column id>: { <record id>: why } }, problems: { <column id>:
+// { error, pos, len } } }`. A formula that cannot be read is a problem of its
+// column and gives no values; one that fails on a record leaves that cell
+// blank with the reason. Nothing is stored: a view keeps the formulas, and
+// they are worked out whenever it is shown, as the calculated fields are.
+app.MapPost("/api/backlog/formulas", async (HttpRequest req) =>
+{
+    var body = JsonNode.Parse(await new StreamReader(req.Body).ReadToEndAsync()) as JsonObject ?? new JsonObject();
+    if (body["formulas"] is not JsonArray list || list.Count > 32)
+        return Results.Json(new { ok = false, error = "formulas: a list of at most 32 { id, formula }" }, json, statusCode: 400);
+    var all = LoadBacklog(Req.Store.BacklogDir);
+    var calc = BacklogCalc.For(all, Req.Store.Project);
+    var values = new Dictionary<string, Dictionary<string, string>>();
+    var kinds = new Dictionary<string, string>();
+    var errors = new Dictionary<string, Dictionary<string, string>>();
+    var problems = new Dictionary<string, object>();
+    foreach (var entry in list.OfType<JsonObject>())
+    {
+        var id = entry["id"]?.GetValue<string>() ?? "";
+        var text = entry["formula"]?.GetValue<string>() ?? "";
+        if (id.Length == 0 || id.Length > 40) continue;
+        if (Formula.Problem(text) is { } bad)
+        {
+            problems[id] = new { error = bad.Message, pos = bad.Pos, len = bad.Len };
+            continue;
+        }
+        var node = Formula.Parse(text);
+        var numeric = true;
+        foreach (var item in all)
+        {
+            var (v, err) = calc.Evaluate(item, node);
+            if (err is not null)
+            {
+                if (!errors.TryGetValue(id, out var e)) errors[id] = e = new();
+                e[item.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)] = err;
+            }
+            if (Formula.IsBlank(v)) continue;
+            if (v is not double) numeric = false;
+            var key = item.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (!values.TryGetValue(key, out var row)) values[key] = row = new();
+            row[id] = Formula.Show(v);
+        }
+        kinds[id] = numeric ? "number" : "text";
+    }
+    return Results.Json(new { ok = true, values, kinds, errors, problems }, json);
+});
+
+// What the formula editor offers as you type: the functions, with their calls
+// and what they give, and the names a formula of the store can read — the
+// record's own values and fields, the links (Parent, Assignee, Reporter) and
+// what is behind them, and the collections a roll-up goes over.
+app.MapGet("/api/formula/catalogue", (string? store) =>
+{
+    store = store == "bugs" ? "bugs" : "backlog";
+    var types = Req.Store.Project.RecordTypes();
+    var doc = Req.Store.Project.Document();
+    var team = TeamDirectory.Read(doc, Req.Store.Project.AgentsAssignable);
+    object Ref(string name, string label, string kind, string? detail = null) => new { name, label, kind, detail };
+    // Every field a type of the store has, once, with the types that have it.
+    var fields = types.TypesOf(store)
+        .SelectMany(t => types.Schema.For(store, t.Name).Fields.Select(f => (t, f)))
+        .GroupBy(x => x.f.Name)
+        .Select(g => Ref(g.Key, g.First().f.Label, g.First().f.Type,
+            string.Join(", ", g.Select(x => x.t.Label).Distinct())))
+        .ToList();
+    var bugs = store == "bugs";
+    var builtIns = (bugs ? BugCalc.BuiltIns : BacklogCalc.BuiltIns).Select(b => Ref(b.Name, b.Label, b.Kind)).ToList();
+    var member = new[] { Ref("name", "Name", "text"), Ref("label", "Label", "text"), Ref("kind", "Kind", "text") }
+        .Concat(team.Fields.Select(f => Ref(f.Name, f.Label, f.Type, f.Dated ? "dated: read as of the row's period" : null)))
+        .ToList();
+    return Results.Json(new
+    {
+        ok = true,
+        functions = Formula.Docs.Select(d => new
+        {
+            name = d.Name, signature = d.Signature, description = d.Description, category = d.Category,
+            @params = d.Params,
+        }),
+        keywords = Formula.Keywords,
+        fields = builtIns.Concat(fields),
+        // A bug sits under nothing and has nothing below it: no Parent, no roll-ups.
+        links = (bugs ? Array.Empty<object>() : new object[]
+        {
+            new { name = "Parent", label = "Parent", detail = "the record this one sits under", fields = builtIns.Concat(fields) },
+        }).Concat(new object[]
+        {
+            new { name = "Assignee", label = "Assignee", detail = "the person, role or team assigned (Settings › Team)", fields = member },
+            new { name = "Reporter", label = "Reporter", detail = "who follows it up (Settings › Team)", fields = member },
+        }),
+        collections = bugs ? Enumerable.Empty<object>() : new object[]
+        {
+            new { name = "Children", label = "Children", detail = "every record directly below", fields = builtIns.Concat(fields) },
+            new { name = "Rows", label = "Rows", detail = "the record's effort rows", fields = BacklogCalc.RowFields.Select(r => Ref(r.Name, r.Label, r.Kind)) },
+        }.Concat(types.TypesOf(store).Where(t => !t.Retired).Select(t => (object)new
+        {
+            name = t.Plural, label = t.Plural, detail = $"the {t.Label.ToLowerInvariant()} records directly below",
+            fields = BacklogCalc.BuiltIns.Select(b => Ref(b.Name, b.Label, b.Kind))
+                .Concat(types.Schema.For(store, t.Name).Fields.Select(f => Ref(f.Name, f.Label, f.Type))),
+        })),
+    }, json);
 });
 
 // ---- Effort (STORY-0087, STORY-0088, STORY-0090) -------------------------------
@@ -3994,7 +4125,7 @@ async Task<object> AutomationsPayload(Store s)
         if (!s.HasBugs) return (null, "", "", "", $"{s.Name} has no bug store");
         var bug = LoadOne(s.BugsDir, id);
         if (bug is null) return (null, "", "", "", "no such record");
-        var node = JsonSerializer.SerializeToNode(bug, json) as JsonObject;
+        var node = JsonSerializer.SerializeToNode(BugCalc.For(s.Project).With(bug), json) as JsonObject;
         var bugRef = Path.GetFileNameWithoutExtension(BugPath(s.BugsDir, id));
         if (node is not null) node["ref"] = bugRef;
         return (node, bugRef, bug.Type, bug.Status, null);
@@ -5137,6 +5268,9 @@ static string Article(string word) =>
 
 /// Records come from the per-folder cache (RecordCache.cs): shared between
 /// requests, so read-only — an edit goes to the file and the next load sees it.
+/// A bug as a response sends it: with its calculated fields worked out.
+static Bug? SentBug(Bug? bug) => bug is null ? null : BugCalc.For(Req.Store.Project).With(bug);
+
 static IReadOnlyList<Bug> LoadAll(string dir) =>
     Directory.Exists(dir) ? Records.Bugs(dir).All() : Array.Empty<Bug>();
 

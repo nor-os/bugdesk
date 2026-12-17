@@ -80,12 +80,13 @@ import { appName } from '../core/app_identity.js';
 import { CONFIG, apiUrl } from './instance.js';
 import {
     ANY_RESOLUTION, CATEGORY_LABEL, FIELD_TYPE_LABEL, ROLES, builtinStatusNames, childTypes, defaultPrefixOf, draftStatuses, fieldTypes, hideableFields,
-    recordTypes, resolutionCatalogue, saveSchema, schemaTypes, schemaWarnings, seededStatus, seededType, statusCategories,
+    recordTypes, resolutionCatalogue, ruleBuiltins, saveSchema, schemaTypes, schemaWarnings, seededStatus, seededType, statusCategories,
     statusesOf, typeInfo, typeNameProblem,
 } from './schema.js';
 import { DEFAULT_BACKLOG_PREFIXES, DEFAULT_BUG_PREFIX } from './refs.js';
 import { attachSelect } from './select_field.js';
 import { pageBar, projectFoot } from './page_bar.js';
+import { disposeFormulaEditors, markFormula, upgradeFormulaInputs } from './formula_editor.js';
 
 const icon = (name) => `<span class="material-symbols-outlined">${name}</span>`;
 
@@ -98,6 +99,18 @@ const FIELD_LABEL = {
     severity: 'Severity', subsystem: 'Subsystem', labels: 'Labels', links: 'Links',
     phase: 'Phase', due: 'Due', points: 'Points', resolution: 'Resolution',
 };
+
+/** What a status rule calls the built-in fields it may ask for. */
+const RULE_BUILTIN_LABEL = {
+    assignee: 'Assignee', reporter: 'Reporter', severity: 'Severity', subsystem: 'Subsystem', labels: 'Labels',
+    due: 'Target date', points: 'Points', phase: 'Phase',
+};
+
+/** The tabs of a type, in order. */
+const TABS = [
+    ['general', 'General', 'badge'], ['fields', 'Fields', 'list_alt'], ['hierarchy', 'Hierarchy', 'account_tree'],
+    ['statuses', 'Statuses', 'linear_scale'], ['rules', 'Status rules', 'rule'],
+];
 
 /** What hiding each built-in also switches off, said where the box is ticked. */
 const HIDE_EFFECT = {
@@ -210,7 +223,11 @@ function schemaDraft(stores) {
                     // edited here; a hand-written list is kept as it is.
                     label: spec.label || '', plural: spec.plural || '', icon: spec.icon || '', color: spec.color || '',
                     retired: spec.retired === true, ...(Array.isArray(spec.parents) ? { parents: [...spec.parents] } : {}),
+                    // A built-in type with no lifecycle of its own (STORY-0083).
+                    lifecycle: spec.lifecycle !== false,
                 }),
+                // What a move into each status asks for (Status rules).
+                enter: JSON.parse(JSON.stringify(spec.enter && typeof spec.enter === 'object' ? spec.enter : {})),
                 // The children it takes (STORY-0082): absent is any type.
                 ...(Array.isArray(spec.children) ? { children: [...spec.children] } : {}),
                 // Whether New offers it: off for a type made elsewhere (an Allocation).
@@ -291,9 +308,12 @@ function numberingDraft() {
     const back = { ...NUMBERING_DEFAULT.backlog, ...(cur.backlog || {}),
         prefix: { ...NUMBERING_DEFAULT.backlog.prefix, ...builtin(cur.backlog?.prefix) } };
     const nums = (x) => ({ pad: String(x.pad), start: String(x.start), step: String(x.step) });
+    // The prefixes a save replaced, still read so old references resolve:
+    // shown on Name and number, and sent back as they are.
     return {
-        bugs: { prefix: bugs.prefix, ...nums(bugs) },
-        backlog: { prefix: { ...back.prefix }, ...nums(back) },
+        bugs: { prefix: bugs.prefix, ...nums(bugs), previous: [...(cur.bugs?.previous || [])] },
+        backlog: { prefix: { ...back.prefix }, ...nums(back),
+            previous: JSON.parse(JSON.stringify(cur.backlog?.previous || {})) },
     };
 }
 
@@ -334,6 +354,8 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
     let saving = false;
     // The New type form while it is open: `{store, from, label, name, plural, prefix, icon, touched}`.
     let making = null;
+    // The tab shown for the chosen type; kept when another type is picked.
+    let tab = 'general';
 
     const page = document.createElement('div');
     page.className = 'bd-proj';
@@ -499,7 +521,7 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
                     ${f.type === 'calculated' ? `
                     <div class="bd-schema__values bd-schema__formula">
                         <span class="td-dim">Formula</span>
-                        <input type="text" class="td-mono" data-k="formula" value="${esc(f.formula || '')}"
+                        <input type="text" class="td-mono" data-k="formula" data-formula value="${esc(f.formula || '')}"
                                placeholder="SUM([Children].[Effort])" aria-label="Formula" spellcheck="false">
                         <span class="bd-schema__fcheck td-dim" data-fcheck="${i}">${esc(formulaNote(f.formula))}</span>
                     </div>` : ''}
@@ -626,9 +648,9 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
                     <option value="none"${mode === 'none' ? ' selected' : ''}>Nothing</option></select>
                 ${mode === 'only' ? all.map((t) => `<label><input type="checkbox" data-child="${esc(t)}"${sp.children.includes(t) ? ' checked' : ''}> ${esc(labelOf(curStore, t))}</label>`).join(' ') : ''}</span>
                 <span class="td-dim">A rule: New child, a move and a retype offer and accept only these. Records already under it stay where they are.</span></div>
-            ${custom ? `<label class="ea-modal__row bd-schema__num"><span>Lifecycle</span>
+            <label class="ea-modal__row bd-schema__num"><span>Lifecycle</span>
                 <span><input type="checkbox" data-lifecycle="1"${sp.lifecycle === false ? '' : ' checked'}> Walks a lifecycle of its own</span>
-                <span class="td-dim">Off: one status, no moves; its records follow the record they sit under, never hold it open, and are not work of their own on a board (like an Allocation).</span></label>` : ''}
+                <span class="td-dim">Off: one status, no moves; its records follow the record they sit under, never hold it open, and are not work of their own on a board (like an Allocation).${custom ? '' : ' Built-in types walk one unless this is turned off.'}</span></label>
             <label class="ea-modal__row bd-schema__num"><span>New</span>
                 <span><input type="checkbox" data-offernew="1"${sp.offerNew === false ? '' : ' checked'}> Offered under New</span>
                 <span class="td-dim">Off: the lists' New buttons and menus leave it out; its records are made where they belong (an Allocation from its parent's table).</span></label>`;
@@ -638,7 +660,6 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
      *  Retire / Restore / Delete. Only for a type of the project's own. */
     const typeRows = () => {
         const sp = spec();
-        const others = Object.keys(draft[curStore]).filter((t) => t !== curType);
         const row = (k, label, value, hint, cls = '') => `
             <label class="ea-modal__row bd-schema__num">
                 <span>${esc(label)}</span>
@@ -658,11 +679,27 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
             ${row('label', 'Label', sp.label || '', 'What every list and picker calls it.')}
             ${row('plural', 'Plural', sp.plural || '', 'A list of several.')}
             ${row('icon', 'Icon', sp.icon || '', 'A Material Symbols name. Empty: label.', 'td-mono')}
-            ${row('color', 'Colour', sp.color || '', '#rrggbb, or empty.', 'td-mono')}
-            <div class="ea-modal__row bd-schema__parents"><span>Sits under</span>
-                <span>${others.map((t) => `<label><input type="checkbox" data-parent="${esc(t)}"${(sp.parents || []).includes(t) ? ' checked' : ''}> ${esc(labelOf(curStore, t))}</label>`).join(' ')}</span>
-                <span class="td-dim">The first ticked is where a picker looks first. None: it sits at the top level. A guide, never enforced.</span></div>
-            ${structureRows(true)}`;
+            ${row('color', 'Colour', sp.color || '', '#rrggbb, or empty.', 'td-mono')}`;
+    };
+
+    /**
+     * Where the type stands in the hierarchy: the types it sits under (a guide
+     * for pickers), the types it takes under it (a rule), whether it walks a
+     * lifecycle and whether New offers it. A built-in type sits under its
+     * seed's parents until the project ticks its own; Built-in puts them back.
+     */
+    const hierarchyRows = () => {
+        const sp = spec();
+        const custom = isCustom();
+        const others = Object.keys(draft[curStore]).filter((t) => t !== curType);
+        const own = Array.isArray(sp.parents);
+        const seedParents = custom ? [] : (seededType(curStore, curType)?.parents || typeInfo(curStore, curType)?.parents || []);
+        const parents = own ? sp.parents : seedParents;
+        return `<div class="ea-modal__row bd-schema__parents"><span>Sits under</span>
+                <span>${others.map((t) => `<label><input type="checkbox" data-parent="${esc(t)}"${parents.includes(t) ? ' checked' : ''}> ${esc(labelOf(curStore, t))}</label>`).join(' ')}
+                ${!custom && own ? `<button type="button" class="ea-btn" data-parentsreset="1" title="Sit under the types the built-in ${esc(labelOf(curStore, curType))} sits under">${icon('undo')} Built-in</button>` : ''}</span>
+                <span class="td-dim">The first ticked is where a picker looks first. None: it sits at the top level. A guide, never enforced.${!custom && !own ? ' Built-in: as shipped.' : ''}</span></div>
+            ${structureRows(custom)}`;
     };
 
     /**
@@ -688,8 +725,53 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
             ${row('label', 'Label', sp.label || '', seed.label || curType, `What every list and picker calls it. Empty: ${seed.label || curType}.`)}
             ${row('plural', 'Plural', sp.plural || '', sp.label ? `${sp.label}s` : seed.plural || '', 'A list of several.')}
             ${row('icon', 'Icon', sp.icon || '', seed.icon || '', `A Material Symbols name. Empty: ${seed.icon || 'its own'}.`, 'td-mono')}
-            ${row('color', 'Colour', sp.color || '', '', '#rrggbb, or empty.', 'td-mono')}
-            ${structureRows(false)}`;
+            ${row('color', 'Colour', sp.color || '', '', '#rrggbb, or empty.', 'td-mono')}`;
+    };
+
+    /* ── status rules ────────────────────────────────────────────────── */
+
+    /** The fields a status rule may name on this type: its own (not
+     *  calculated) and the built-in ones a person fills in, unless hidden. */
+    const ruleChoices = () => [
+        ...spec().fields.filter((f) => f.name && f.type !== 'calculated').map((f) => ({ name: f.name, label: f.label || f.name })),
+        ...ruleBuiltins(curStore).filter((b) => !spec().hidden.includes(b))
+            .map((b) => ({ name: b, label: RULE_BUILTIN_LABEL[b] || b })),
+    ];
+
+    /**
+     * Each status of the type, with the fields a move into it asks for: shown
+     * in the move's dialog, filled with what the record has, and with Required
+     * refused when left empty — by the bridge too, whoever saves.
+     */
+    const ruleRows = () => {
+        const sp = spec();
+        const choices = ruleChoices();
+        const labelOfField = (n) => choices.find((c) => c.name === n)?.label || n;
+        const statuses = draftLifecycle(curStore, curType).filter((x) => x.name);
+        return `<div class="td-dim bd-schema__hint">A move into a status asks for the fields listed under it, in this order, filled with what the record has. A required one must be filled in: the move is refused while it is empty, whoever makes it. Finished statuses also ask how a record ended (Statuses tab), and a move's message is set in Settings › Workflow.</div>`
+            + statuses.map((x) => {
+                const list = sp.enter?.[x.name] || [];
+                const free = choices.filter((c) => !list.some((e) => e.field === c.name));
+                return `<div class="bd-schema__rule" data-rule="${esc(x.name)}">
+                    <div class="bd-schema__rulehead"><b>${esc(x.label || x.name)}</b>
+                        <span class="td-dim">${esc(CATEGORY_LABEL[x.category] || x.category || '')}</span>
+                        ${free.length ? `<select data-ruleadd="${esc(x.name)}" aria-label="Ask for a field when moving to ${esc(x.label || x.name)}">
+                            <option value="">Ask for a field…</option>
+                            ${free.map((c) => `<option value="${esc(c.name)}">${esc(c.label)}</option>`).join('')}</select>` : ''}
+                    </div>
+                    ${list.length ? list.map((e, i) => `
+                    <div class="ea-modal__row bd-schema__rulerow" data-rulei="${i}">
+                        <span class="bd-schema__move">
+                            <button type="button" data-ruleup="${esc(x.name)}:${i}" title="Move up" ${i === 0 ? 'disabled' : ''}>${icon('arrow_upward')}</button>
+                            <button type="button" data-ruledown="${esc(x.name)}:${i}" title="Move down" ${i === list.length - 1 ? 'disabled' : ''}>${icon('arrow_downward')}</button>
+                        </span>
+                        <span class="${choices.some((c) => c.name === e.field) ? '' : 'td-unknown'}"
+                              ${choices.some((c) => c.name === e.field) ? '' : 'title="Not a field this type can ask for any more: remove it. The save is refused until then."'}>${esc(labelOfField(e.field))}</span>
+                        <label><input type="checkbox" data-rulereq="${esc(x.name)}:${i}"${e.required ? ' checked' : ''}> Required</label>
+                        <button type="button" class="bd-schema__rm" data-rulerm="${esc(x.name)}:${i}" title="Stop asking for it">${icon('close')}</button>
+                    </div>`).join('') : '<div class="td-dim bd-schema__empty">Asks for nothing more.</div>'}
+                </div>`;
+            }).join('');
     };
 
     const statusRows = () => {
@@ -865,7 +947,89 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
             + row('pad', 'Zero-padding', n.pad, 'Digits the number is padded to; 0 for none.')
             + row('start', 'First number', n.start, 'No new record is numbered below this.')
             + row('step', 'Increment', n.step, 'How far each new number is above the highest ever used.')
-            + `<div class="td-dim bd-schema__sample">Next new one: <code data-slot="sample">${esc(sample)}</code> · existing records keep their names, and references to them keep working.</div>`;
+            + `<div class="td-dim bd-schema__sample">Next new one: <code data-slot="sample">${esc(sample)}</code> · existing records keep their names, and references to them keep working.</div>`
+            + previousRows();
+    };
+
+    /**
+     * The prefixes this type (a bug type: the bug store) was numbered under
+     * before a save replaced them. They are still read, so a typed reference
+     * like US-12 finds the record written then. Shown, never edited: a prefix
+     * once used stays reserved, so no type is ever numbered under it again and
+     * no reference ever finds two records (Numbering.Carry).
+     */
+    const previousRows = () => {
+        const n = num[curStore];
+        const list = curStore === 'bugs' ? (n.previous || []) : (n.previous?.[curType] || []);
+        if (!list.length) return '';
+        return `<div class="ea-modal__row bd-schema__num"><span>Used before</span>
+            <span class="bd-schema__prev">${list.map((p) => `<span class="td-chip"><code>${esc(p)}</code></span>`).join(' ')}</span>
+            <span class="td-dim">Earlier prefixes${curStore === 'bugs' ? ' of the bug types' : ''}: still read, so old references resolve, and reserved for good, so no new record is numbered under one again.</span></div>`;
+    };
+
+    /** A small count beside a tab's name, where one says something. */
+    const tabCount = (k) => {
+        const sp = spec();
+        const n = k === 'fields' ? sp.fields.length
+            : k === 'rules' ? Object.values(sp.enter || {}).reduce((m, l) => m + l.length, 0) : 0;
+        return n ? ` <span class="bd-schema__count">${n}</span>` : '';
+    };
+
+    /** The chosen tab's sections for the current type. */
+    const tabBody = (custom, typeLabel) => {
+        if (tab === 'general') return `
+                <section>
+                    <div class="bd-schema__shead"><h4>Type</h4>
+                        ${spec().retired
+                            ? `<button type="button" class="ea-btn" data-typeact="restore">${icon('unarchive')} Restore</button>`
+                            : `<button type="button" class="ea-btn" data-typeact="retire">${icon('inventory_2')} Retire</button>`}
+                        ${custom ? `<button type="button" class="ea-btn" data-typeact="delete">${icon('delete')} Delete</button>` : ''}</div>
+                    <div class="bd-schema__nums">${custom ? typeRows() : builtinTypeRows()}</div>
+                </section>
+                <section>
+                    <div class="bd-schema__shead"><h4>Name and number</h4></div>
+                    <div class="bd-schema__nums">${numberingRows()}</div>
+                </section>`;
+        if (tab === 'fields') return `
+                <section>
+                    <div class="bd-schema__shead"><h4>Custom fields</h4><span class="bd-schema__cnt">${spec().fields.length}</span>
+                        <button type="button" class="ea-btn" data-add="field">${icon('add')} Add field</button></div>
+                    <div class="bd-schema__fields">${fieldRows()}</div>
+                </section>
+                <section>
+                    <div class="bd-schema__shead"><h4>Built-in fields shown</h4></div>
+                    <div class="td-dim bd-schema__hint">Hiding a field only hides it. Its values stay in the records and come back when it is shown again.</div>
+                    <div class="bd-schema__hides">${hiddenRows()}</div>
+                </section>`;
+        if (tab === 'hierarchy') return `
+                <section>
+                    <div class="bd-schema__shead"><h4>Hierarchy</h4></div>
+                    <div class="bd-schema__nums">${hierarchyRows()}</div>
+                </section>`;
+        if (tab === 'rules') return `
+                <section>
+                    <div class="bd-schema__shead"><h4>Status rules</h4></div>
+                    <div class="bd-schema__rules">${ruleRows()}</div>
+                </section>`;
+        return `${custom ? `<section>
+                    <div class="bd-schema__shead"><h4>Lifecycle</h4><span class="bd-schema__cnt">${spec().statuses.length}</span>
+                        <button type="button" class="ea-btn" data-add="status">${icon('add')} Add status</button></div>
+                    <div class="td-dim bd-schema__hint">Every status a ${esc(typeLabel.toLowerCase())} can be in, in order. It needs one with the role Start, where a new one begins, and at least one that counts as finished. Done and Dropped belong to a finished status; the others do not.</div>
+                    <div class="bd-schema__statuses">${lifecycleRows()}</div>
+                </section>` : `<section>
+                    <div class="bd-schema__shead"><h4>Lifecycle</h4></div>
+                    ${lifecycleList()}
+                    <div class="bd-schema__shead"><h4>Built-in statuses</h4></div>
+                    <div class="td-dim bd-schema__hint">Rename a status, give its part to another status or to none, or stop using it. Its name stays (records hold it) and so does what it counts as. The type still needs a Start status and a finished one; a status records still hold cannot be removed.</div>
+                    <div class="bd-schema__statuses bd-schema__builtins">${builtinStatusRows()}</div>
+                    <div class="bd-schema__shead"><h4>Custom statuses</h4><span class="bd-schema__cnt">${spec().statuses.length}</span>
+                        <button type="button" class="ea-btn" data-add="status">${icon('add')} Add status</button></div>
+                    <div class="bd-schema__statuses">${statusRows()}</div>
+                </section>`}
+                <section>
+                    <div class="bd-schema__shead"><h4>How a record ends</h4></div>
+                    <div class="bd-schema__resolutions">${resolutionRows()}</div>
+                </section>`;
     };
 
     const render = () => {
@@ -890,49 +1054,19 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
                 ${problems.length ? `<div class="bd-schema__problems" role="alert">${icon('error')}<ul>${
                     problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>` : ''}
                 <h3 class="bd-schema__h">${esc(storeLabel(curStore))} › ${esc(typeLabel)}</h3>
-                <section>
-                    <div class="bd-schema__shead"><h4>Type</h4>
-                        ${spec().retired
-                            ? `<button type="button" class="ea-btn" data-typeact="restore">${icon('unarchive')} Restore</button>`
-                            : `<button type="button" class="ea-btn" data-typeact="retire">${icon('inventory_2')} Retire</button>`}
-                        ${custom ? `<button type="button" class="ea-btn" data-typeact="delete">${icon('delete')} Delete</button>` : ''}</div>
-                    <div class="bd-schema__nums">${custom ? typeRows() : builtinTypeRows()}</div>
-                </section>
-                <section>
-                    <div class="bd-schema__shead"><h4>Name and number</h4></div>
-                    <div class="bd-schema__nums">${numberingRows()}</div>
-                </section>
-                <section>
-                    <div class="bd-schema__shead"><h4>Custom fields</h4><span class="bd-schema__cnt">${spec().fields.length}</span>
-                        <button type="button" class="ea-btn" data-add="field">${icon('add')} Add field</button></div>
-                    <div class="bd-schema__fields">${fieldRows()}</div>
-                </section>
-                <section>
-                    <div class="bd-schema__shead"><h4>Built-in fields shown</h4></div>
-                    <div class="td-dim bd-schema__hint">Hiding a field only hides it. Its values stay in the records and come back when it is shown again.</div>
-                    <div class="bd-schema__hides">${hiddenRows()}</div>
-                </section>
-                ${custom ? `<section>
-                    <div class="bd-schema__shead"><h4>Lifecycle</h4><span class="bd-schema__cnt">${spec().statuses.length}</span>
-                        <button type="button" class="ea-btn" data-add="status">${icon('add')} Add status</button></div>
-                    <div class="td-dim bd-schema__hint">Every status a ${esc(typeLabel.toLowerCase())} can be in, in order. It needs one with the role Start, where a new one begins, and at least one that counts as finished. Done and Dropped belong to a finished status; the others do not.</div>
-                    <div class="bd-schema__statuses">${lifecycleRows()}</div>
-                </section>` : `<section>
-                    <div class="bd-schema__shead"><h4>Lifecycle</h4></div>
-                    ${lifecycleList()}
-                    <div class="bd-schema__shead"><h4>Built-in statuses</h4></div>
-                    <div class="td-dim bd-schema__hint">Rename a status, give its part to another status or to none, or stop using it. Its name stays (records hold it) and so does what it counts as. The type still needs a Start status and a finished one; a status records still hold cannot be removed.</div>
-                    <div class="bd-schema__statuses bd-schema__builtins">${builtinStatusRows()}</div>
-                    <div class="bd-schema__shead"><h4>Custom statuses</h4><span class="bd-schema__cnt">${spec().statuses.length}</span>
-                        <button type="button" class="ea-btn" data-add="status">${icon('add')} Add status</button></div>
-                    <div class="bd-schema__statuses">${statusRows()}</div>
-                </section>`}
-                <section>
-                    <div class="bd-schema__shead"><h4>How a record ends</h4></div>
-                    <div class="bd-schema__resolutions">${resolutionRows()}</div>
-                </section>
+                <div class="bd-schema__tabs" role="tablist" aria-label="${esc(typeLabel)}">${TABS.map(([k, label, ic]) => `
+                    <button type="button" role="tab" class="bd-schema__tab${tab === k ? ' bd-schema__tab--on' : ''}" data-tab="${k}"
+                            aria-selected="${tab === k}">${icon(ic)} ${esc(label)}${tabCount(k)}</button>`).join('')}</div>
+                <div class="bd-schema__panel" role="tabpanel">${tabBody(custom, typeLabel)}</div>
             </div>`;
         syncBar();
+        // Formulas in Monaco: highlighting, completion, the problem underlined.
+        // This type's own fields, saved or not, are offered with the store's.
+        upgradeFormulaInputs(body, {
+            store: curStore,
+            extraFields: () => spec().fields.filter((f) => f.name)
+                .map((f) => ({ name: f.name, label: f.label || f.name, kind: f.type, detail: 'this type' })),
+        });
 
         for (const el of body.querySelectorAll('select[data-sel]')) {
             const [kind, idx] = el.dataset.sel.split(':');
@@ -1006,6 +1140,12 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
         curType = Object.keys(draft[curStore])[0];
         confirmRemove = null;
         render();
+    };
+
+    /** `status:index` of a rule row; a status name may hold no colon. */
+    const splitRuleRef = (ref) => {
+        const at = String(ref).lastIndexOf(':');
+        return [ref.slice(0, at), Number(ref.slice(at + 1))];
     };
 
     const rowOf = (el) => {
@@ -1084,7 +1224,7 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
         formulaTimer = setTimeout(async () => {
             const text = input.value;
             if (!note) return;
-            if (!text.trim()) { note.textContent = formulaNote(text); note.classList.remove('bd-schema__fcheck--bad'); return; }
+            if (!text.trim()) { note.textContent = formulaNote(text); note.classList.remove('bd-schema__fcheck--bad'); markFormula(input, null); return; }
             try {
                 const res = await fetch(apiUrl('/formula/check'), {
                     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ formula: text }),
@@ -1093,9 +1233,10 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
                 if (input.value !== text) return;
                 note.textContent = j.ok ? 'Reads.' : `${j.error} (at character ${Number(j.pos) + 1})`;
                 note.classList.toggle('bd-schema__fcheck--bad', !j.ok);
-                if (!j.ok && typeof input.setSelectionRange === 'function' && document.activeElement !== input) {
+                if (!j.ok && !input.dataset.monaco && typeof input.setSelectionRange === 'function' && document.activeElement !== input) {
                     input.setSelectionRange(j.pos, j.pos + Math.max(1, j.len));
                 }
+                markFormula(input, j.ok ? null : j);
             } catch { /* offline: the save checks it */ }
         }, 300);
     };
@@ -1129,7 +1270,10 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
         }
         if (d.parent) {
             const sp = spec();
-            sp.parents = (sp.parents || []).filter((p) => p !== d.parent);
+            // A built-in type's first tick starts from its seed's parents.
+            const from = Array.isArray(sp.parents) ? sp.parents
+                : (sp.custom ? [] : [...(seededType(curStore, curType)?.parents || typeInfo(curStore, curType)?.parents || [])]);
+            sp.parents = from.filter((p) => p !== d.parent);
             if (e.target.checked) sp.parents.push(d.parent);
             syncBar();
             return;
@@ -1153,6 +1297,22 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
         if (d.lifecycle) {
             const sp = spec();
             sp.lifecycle = e.target.checked;
+            syncBar();
+            return;
+        }
+        if (d.ruleadd) {
+            // A field a move into this status asks for, not required at first.
+            if (!e.target.value) return;
+            const sp = spec();
+            sp.enter = sp.enter || {};
+            (sp.enter[d.ruleadd] = sp.enter[d.ruleadd] || []).push({ field: e.target.value, required: false });
+            render();
+            return;
+        }
+        if (d.rulereq) {
+            const [st, i] = splitRuleRef(d.rulereq);
+            const e2 = spec().enter?.[st]?.[i];
+            if (e2) e2.required = e.target.checked;
             syncBar();
             return;
         }
@@ -1209,6 +1369,21 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
             curStore = t.dataset.store; curType = t.dataset.type; confirmRemove = null; making = null; render(); return;
         }
         if (t.dataset.newtype) { openMaking(t.dataset.newtype); return; }
+        if (t.dataset.tab) { tab = t.dataset.tab; confirmRemove = null; render(); return; }
+        if (t.dataset.parentsreset) { delete spec().parents; render(); return; }
+        if (t.dataset.ruleup || t.dataset.ruledown || t.dataset.rulerm) {
+            const [st, i] = splitRuleRef(t.dataset.ruleup || t.dataset.ruledown || t.dataset.rulerm);
+            const list = spec().enter?.[st];
+            if (!list) return;
+            if (t.dataset.rulerm) list.splice(i, 1);
+            else {
+                const j = i + (t.dataset.ruleup ? -1 : 1);
+                if (j >= 0 && j < list.length) [list[i], list[j]] = [list[j], list[i]];
+            }
+            if (!list.length) delete spec().enter[st];
+            render();
+            return;
+        }
         if (t.dataset.make === 'cancel') { making = null; problems = []; render(); return; }
         if (t.dataset.make === 'create') { createType(); return; }
         if (t.dataset.typeact === 'retire' || t.dataset.typeact === 'restore') {
@@ -1296,6 +1471,12 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
                     }));
                 // The children it takes (STORY-0082), only where it names them.
                 const children = Array.isArray(sp.children) ? { children: sp.children.filter((c) => here.has(c)) } : {};
+                // Status rules for the statuses it still walks, empty ones left out.
+                const walks = new Set(draftLifecycle(s, t).map((x) => x.name).filter(Boolean));
+                const enterList = Object.entries(sp.enter || {})
+                    .filter(([st, l]) => walks.has(st) && l.length)
+                    .map(([st, l]) => [st, l.map((x) => ({ field: x.field, ...(x.required ? { required: true } : {}) }))]);
+                const enter = enterList.length ? { enter: Object.fromEntries(enterList) } : {};
                 const statuses = sp.statuses
                     .filter((x) => x.name || x.label)
                     .map(({ name, label, category, after, role, resolutions, resolution }) => ({
@@ -1319,7 +1500,7 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
                         parents: (sp.parents || []).filter((p) => here.has(p) && p !== t), ...children,
                         ...(sp.lifecycle === false ? { lifecycle: false } : {}),
                         ...(sp.offerNew === false ? { offerNew: false } : {}), retired: !!sp.retired,
-                        fields, hidden: sp.hidden, statuses,
+                        fields, hidden: sp.hidden, statuses, ...enter,
                     };
                     continue;
                 }
@@ -1334,10 +1515,11 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
                     ...(Array.isArray(sp.parents) ? { parents: sp.parents.filter((p) => here.has(p) && p !== t) } : {}),
                     ...(sp.retired ? { retired: true } : {}),
                     ...(sp.offerNew === false ? { offerNew: false } : {}),
+                    ...(sp.lifecycle === false ? { lifecycle: false } : {}),
                     ...children,
                 };
-                if (!fields.length && !statuses.length && !sp.hidden.length && !overrides && !Object.keys(look).length) continue;
-                out[s][t] = { ...look, fields, hidden: sp.hidden, statuses, ...(overrides ? { overrides } : {}) };
+                if (!fields.length && !statuses.length && !sp.hidden.length && !overrides && !Object.keys(look).length && !enter.enter) continue;
+                out[s][t] = { ...look, fields, hidden: sp.hidden, statuses, ...(overrides ? { overrides } : {}), ...enter };
             }
         }
         // Keep what this page cannot show (a tracker's own types, say) as it was.
@@ -1363,10 +1545,10 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
         return {
             bugs: { prefix: Object.keys(ownBugs).length ? { '*': num.bugs.prefix, ...ownBugs } : num.bugs.prefix,
                     pad: int(num.bugs.pad), start: int(num.bugs.start), step: int(num.bugs.step),
-                    previous: cur.bugs?.previous || [] },
+                    previous: num.bugs.previous || [] },
             backlog: { prefix: { ...ownBacklog, ...num.backlog.prefix },
                        pad: int(num.backlog.pad), start: int(num.backlog.start), step: int(num.backlog.step),
-                       previous: cur.backlog?.previous || {} },
+                       previous: Object.fromEntries(Object.entries(num.backlog.previous || {}).filter(([, l]) => l.length)) },
         };
     };
 
@@ -1408,6 +1590,7 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
         // A built-in type is redescribed by its label, plural, icon, colour,
         // retired flag and the statuses it relabels or stops using (STORY-0073).
         : [t, ...['label', 'plural', 'icon'].map((k) => builtinLook(s, t, sp)[k] || ''), sp.color || '', !!sp.retired,
+            sp.parents || null, sp.lifecycle !== false,
             Object.entries(sp.overrides || {}).map(([n, o]) => [n, o.label || '', !!o.removed])]))));
 
     /** The workflow the made and deleted types need: each copy gets its
@@ -1504,5 +1687,6 @@ export function mountRecordTypes(el, { eventBus = null, store = null, type = nul
         if (dirty()) _kept = { base, draft, num, cat, tp, made, gone, curStore, curType };
         bar.remove();
         for (const s of selects) { try { s.destroy(); } catch { /* gone */ } }
+        disposeFormulaEditors(body);
     };
 }

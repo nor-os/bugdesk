@@ -64,7 +64,8 @@ already taken twice: by `workflow.types.<store>.<type>` (action lists) and by th
 | `parents` | optional override of the conventional parents | list of types allowed above it, in this store; `[]` means top level. A guide for pickers, not a constraint |
 | `retired` | may be `true` (STORY-0073) | may be `true` |
 | `children` | optional: the types that may sit under it (STORY-0082). `[]` is none; absent is any | the same |
-| `lifecycle` | — | `false`: one finished status, no moves, not work of its own (STORY-0083) |
+| `lifecycle` | `false`: as for a custom type | `false`: one finished status, no moves, not work of its own (STORY-0083) |
+| `enter` | optional status rules: `{ "<status>": [{ "field": "x", "required"?: true }] }` | the same |
 | `offerNew` | optional: `false` leaves it out of New (the lists' buttons, New item's Type, New child) | the same |
 | `fields`, `hidden` | as today | as today. `hidden` lists the built-in fields the type does not use, from the store's Hideable list |
 | `statuses` | custom statuses ADDED to the built-in ladder, placed by `after`, as today | the type's WHOLE lifecycle, in order |
@@ -104,6 +105,20 @@ already taken twice: by `workflow.types.<store>.<type>` (action lists) and by th
   in every way, but New does not offer it: its records are made where they
   belong (an Allocation from its parent's table). Settings › Record types has
   it as **Offered under New**.
+- **Status rules** (`enter`). For each status the type walks, the fields a
+  move into it asks for, in order: a custom field of the type (not a calculated
+  one) or a built-in one a person fills in (`ruleBuiltins` in the schema
+  payload: bugs assignee, reporter, severity, subsystem, labels; backlog
+  assignee, reporter, due, points, phase, subsystem, labels). The move's dialog
+  asks for them, filled with what the record has (with the message and
+  resolution when the move has a message; otherwise in a dialog of their own,
+  for one record or a mass move alike). A `required` field left empty (`""`,
+  `[]` or `unsorted`) refuses the move on the bridge too — "Root cause is
+  required to move to done." — whoever saves it, and so does creating a record
+  in that status. An edit that does not change the status is not held to it, so
+  a record that got there before the rule keeps saving. An unknown status or
+  field, or a calculated field, refuses the save by name. A bug closed as a
+  duplicate (`duplicate_of`) is not held to the rules of Closed.
 - **Calculated fields** (STORY-0081): `"type": "calculated"` with a `formula`,
   worked out when read and never written. The language, roll-ups and the circle
   check are in [planning.md](planning.md).

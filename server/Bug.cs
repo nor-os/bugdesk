@@ -56,6 +56,20 @@ class Bug
     public string ConvertedTo { get; set; } = "";
     public string ConvertedFrom { get; set; } = "";
 
+    /// <summary>Why each calculated field that could not be worked out could
+    /// not be (BugCalc), by field name; null when there is nothing to say.</summary>
+    public Dictionary<string, string>? CalcErrors { get; set; }
+
+    /// <summary>A copy with the calculated fields' values laid over the
+    /// fields — the cached record stays as its file is.</summary>
+    public Bug WithCalculated(Dictionary<string, string> fields, Dictionary<string, string>? errors)
+    {
+        var copy = (Bug)MemberwiseClone();
+        copy.Fields = fields;
+        copy.CalcErrors = errors;
+        return copy;
+    }
+
     public string Created { get; set; } = "";
     public string Updated { get; set; } = "";
     public string Description { get; set; } = "";

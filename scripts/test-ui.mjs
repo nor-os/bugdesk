@@ -177,6 +177,34 @@ t('collapsing a leaf is a no-op', () => {
     assert.deepEqual(ids(data.treeRows(() => true, new Set([3]))), [1, 2, 3, 4, 5, 6]);
 });
 
+t('levels: one level shows the roots, folded, with their hidden counts', () => {
+    const rs = data.treeRows(() => true, new Set(), null, undefined, { max: 1 });
+    assert.deepEqual(ids(rs), [1, 6]);
+    assert.equal(rs[0].isCollapsed, true);
+    assert.equal(rs[0].hidden, 4);
+    assert.equal(rs[1].isCollapsed, false, 'a root with no children has nothing to fold');
+});
+
+t('levels: two levels open the epics and fold the stories', () => {
+    const rs = data.treeRows(() => true, new Set(), null, undefined, { max: 2 });
+    assert.deepEqual(ids(rs), [1, 2, 5, 6]);
+    assert.equal(rs.find((r) => r.id === 2).hidden, 2);
+});
+
+t('levels: a row opened by hand shows its children', () => {
+    const rs = data.treeRows(() => true, new Set(), null, undefined, { max: 2, opened: new Set([2]) });
+    assert.deepEqual(ids(rs), [1, 2, 3, 4, 5, 6]);
+});
+
+t('levels: 0 is every level, and a fold of your own still folds', () => {
+    assert.deepEqual(ids(data.treeRows(() => true, new Set(), null, undefined, { max: 0 })), [1, 2, 3, 4, 5, 6]);
+    assert.deepEqual(ids(data.treeRows(() => true, new Set([1]), null, undefined, { max: 3, opened: new Set() })), [1, 6]);
+});
+
+t('a row carries its parent\'s title', () => {
+    assert.deepEqual(all().map((r) => r.parentTitle), ['', 'Epic A', 'Story A1', 'Story A1', 'Epic A', '']);
+});
+
 t('a column sort orders siblings and keeps every child under its parent', () => {
     // Title, descending: the epics swap, the stories under epic 1 swap, and so
     // do the two tasks under story 2 — but no row leaves its parent.
@@ -196,6 +224,30 @@ t('a column sort orders siblings and keeps every child under its parent', () => 
 t('isLast follows the sorted order, so the tree lines still join up', () => {
     const rs = data.treeRows(() => true, new Set(), (x, y) => y.title.localeCompare(x.title));
     assert.deepEqual(rs.map((r) => r.isLast), [false, true, false, true, false, true]);
+});
+
+console.log('\nformula_editor: where the caret is');
+const fe = await import(UI + 'formula_editor.js');
+
+t('inside a bracket: a field of the record, typed so far', () => {
+    assert.deepEqual(fe.refContext('[Points] * [Eff'), { inRef: true, head: null, stem: 'Eff', afterDot: false });
+});
+t('inside a bracket after [Head].: a field behind a link or collection', () => {
+    assert.deepEqual(fe.refContext('SUM([Children].[Ef'), { inRef: true, head: 'Children', stem: 'Ef', afterDot: false });
+    assert.deepEqual(fe.refContext('[Assignee]. ['), { inRef: true, head: 'Assignee', stem: '', afterDot: false });
+});
+t('just after [Head].: the bracketed fields behind it', () => {
+    assert.deepEqual(fe.refContext('[Parent].'), { inRef: false, head: 'Parent', stem: '', afterDot: true });
+});
+t('outside brackets: the word typed so far', () => {
+    assert.deepEqual(fe.refContext('IF([A] > 1, RO'), { inRef: false, head: null, stem: 'RO', afterDot: false });
+});
+t('the call a caret is in, and which argument', () => {
+    assert.deepEqual(fe.enclosingCall('IF([A] > 1, '), { name: 'IF', arg: 1 });
+    assert.deepEqual(fe.enclosingCall('SUM([Children].[Effort], IF('), { name: 'IF', arg: 0 });
+    assert.deepEqual(fe.enclosingCall('IF("a, b", '), { name: 'IF', arg: 1 }, 'a comma in quotes is text');
+    assert.deepEqual(fe.enclosingCall('ROUND(ABS(1), '), { name: 'ROUND', arg: 1 });
+    assert.equal(fe.enclosingCall('[A] + 1'), null);
 });
 
 t('finished: a closed story with an open task is not finished', () => {
@@ -1817,6 +1869,50 @@ console.log('\nrecord types: the table\'s edges');
         assert.equal(refs.itemRefOf({ id: 3, type: 'constructor' }).prefix, 'TASK');
     });
     cfg.numbering = hadNumbering;
+
+    // Status rules (Settings › Record types › Status rules).
+    console.log('\nstatus rules: what a move asks for');
+    schemaJs.setSchema({ types: { backlog: { story: {
+        fields: [{ name: 'root_cause', label: 'Root cause', type: 'text', values: [] },
+                 { name: 'risk', label: 'Risk', type: 'choice', values: ['low', 'high'] }],
+        hidden: [], statuses: [],
+        enter: { done: [{ field: 'root_cause', required: true }, { field: 'risk' }, { field: 'labels' }] },
+    } } } });
+    const rules = await import(UI + 'enter_rules.js');
+    const wf = await import(UI + 'workflow.js');
+    const story = { id: 7, type: 'story', status: 'in-progress', labels: ['a'], fields: { risk: 'low' } };
+    t('a status with a rule asks for its fields, filled with what the record has', () => {
+        const form = rules.enterForm('backlog', 'story', 'done', story);
+        assert.deepEqual(form.fields.map((f) => [f.name, f.label, !!f.required]),
+            [['rule__root_cause', 'Root cause', true], ['rule__risk', 'Risk', false], ['rule__labels', 'Labels', false]]);
+        assert.deepEqual(form.defaults, { rule__root_cause: '', rule__risk: 'low', rule__labels: 'a' });
+        assert.equal(rules.enterForm('backlog', 'story', 'refined', story), null, 'a status with no rule asks nothing');
+    });
+    t('the answers save what changed: the type\'s own under fields, a built-in as its own key', () => {
+        assert.deepEqual(rules.enterPatch('backlog', 'story', story,
+            { rule__root_cause: 'typo', rule__risk: 'low', rule__labels: 'a, b', message: 'x' }),
+            { fields: { root_cause: 'typo' }, labels: ['a', 'b'] });
+    });
+    await (async () => {
+        const asked = [];
+        const ask = async (form) => { asked.push(form); return { rule__root_cause: 'typo', rule__risk: 'high', rule__labels: 'a' }; };
+        const patch = await wf.planMove({ store: 'backlog', record: story, move: { to: 'done', label: 'Finish', message: false },
+            ask, askMessage: async () => null });
+        t('a move with no message still asks the rule, once, and saves the answers with the move', () => {
+            assert.equal(asked.length, 1);
+            assert.match(asked[0].title, /^Finish — /);
+            assert.equal(patch.status, 'done');
+            assert.deepEqual(patch.fields, { root_cause: 'typo', risk: 'high' });
+        });
+        asked.length = 0;
+        const withMessage = await wf.planMove({ store: 'backlog', record: story, move: { to: 'done', label: 'Finish', message: true },
+            ask, askMessage: async (_p, offer) => ({ comment: 'ok', rule: { ...offer.rule.defaults, rule__root_cause: 'said' } }) });
+        t('with a message, the rule is asked in the message\'s dialog, not again', () => {
+            assert.equal(asked.filter((f) => f.fields.some((x) => x.name === 'rule__root_cause')).length, 0);
+            assert.deepEqual(withMessage.fields, { root_cause: 'said' });
+            assert.equal(withMessage.comment, 'ok');
+        });
+    })();
     schemaJs.setSchema(hadSchema);
 }
 

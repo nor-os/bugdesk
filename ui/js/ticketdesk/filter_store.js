@@ -27,7 +27,15 @@
  *
  * A view is `{ id, scope, place, label, icon, expr, layout?, builtin: false }`.
  * `layout: 'flat'` lists the matches alone, without the tree around them (a
- * backlog view); no `layout` is the tree, which is what every view was before. Ids differ
+ * backlog view); no `layout` is the tree, which is what every view was before.
+ * `levels` (a tree) is how many levels it opens with, 1 the top level alone;
+ * none is every level. `columns` lists the column keys the view shows, in order (`ref`, `title`,
+ * `parent`, `cf.booking_id`…); none is the table's defaults. Keys, not
+ * positions, so a field added to the schema never shifts what a view shows.
+ * `formulas` are the view's own columns, worked out from each record:
+ * `[{ id, label, formula }]`, shown as the column `fx.<id>`. `groupBy` (a flat
+ * list) is the column key its rows are grouped by; `totals` ('sum', 'avg',
+ * 'min' or 'max') adds a total of every number column, per group and last. Ids differ
  * by place (`f…` personal, `v…` project), so one id names one view. A view can
  * be copied to the other place (`copyFilter`): the copy gets a new id.
  *
@@ -55,6 +63,43 @@ function notify() {
     }
 }
 
+/** A tree view's levels: a whole number from 1, else null (every level). */
+function levelCount(n) {
+    const v = Number(n);
+    return Number.isInteger(v) && v >= 1 ? v : null;
+}
+
+/** A view's column keys: strings, each once, at least one — else null. */
+function columnList(list) {
+    if (!Array.isArray(list)) return null;
+    const out = [...new Set(list.filter((k) => typeof k === 'string' && k.trim()).map((k) => k.trim()))];
+    return out.length ? out : null;
+}
+
+/** A view's formula columns: `{ id, label, formula }`, each id once and
+ *  usable in a column key, a label and a formula — else left out; null
+ *  when none is left. At most 32, as the bridge works out. */
+export function formulaList(list) {
+    if (!Array.isArray(list)) return null;
+    const seen = new Set();
+    const out = [];
+    for (const x of list) {
+        const id = String(x?.id || '').trim();
+        const label = String(x?.label || '').trim();
+        const formula = String(x?.formula || '').trim();
+        if (!/^[a-z][a-z0-9_]{0,39}$/.test(id) || !label || !formula || seen.has(id)) continue;
+        seen.add(id);
+        out.push({ id, label, formula });
+        if (out.length === 32) break;
+    }
+    return out.length ? out : null;
+}
+
+/** A column key to group by, or null. */
+const groupKey = (k) => (typeof k === 'string' && /^[a-z][\w.-]{0,80}$/i.test(k.trim()) ? k.trim() : null);
+/** How totals add up, or null for none. */
+const totalsHow = (t) => (['sum', 'avg', 'min', 'max'].includes(t) ? t : null);
+
 function normalize(f, i, place = 'personal') {
     const scope = SCOPES.includes(f?.scope) ? f.scope : DEFAULT_SCOPE;
     return {
@@ -65,6 +110,11 @@ function normalize(f, i, place = 'personal') {
         icon: String(f?.icon || 'filter_alt'),
         expr: f?.expr && typeof f.expr === 'object' ? f.expr : { kind: 'group', op: 'AND', children: [] },
         ...(f?.layout === 'flat' ? { layout: 'flat' } : {}),
+        ...(columnList(f?.columns) ? { columns: columnList(f.columns) } : {}),
+        ...(levelCount(f?.levels) ? { levels: levelCount(f.levels) } : {}),
+        ...(formulaList(f?.formulas) ? { formulas: formulaList(f.formulas) } : {}),
+        ...(groupKey(f?.groupBy) ? { groupBy: groupKey(f.groupBy) } : {}),
+        ...(totalsHow(f?.totals) ? { totals: f.totals } : {}),
         builtin: false,
     };
 }
@@ -72,8 +122,12 @@ const normalizeAll = (list, place = 'personal') =>
     (Array.isArray(list) ? list.filter((f) => f && typeof f === 'object').map((f, i) => normalize(f, i, place)) : []);
 
 /** What is written: no `place` (the file says where it is) and no `builtin`. */
-const stored = ({ id, scope, label, icon, expr, layout }) =>
-    ({ id, scope, label, icon, expr, ...(layout === 'flat' ? { layout } : {}) });
+const stored = ({ id, scope, label, icon, expr, layout, columns, levels, formulas, groupBy, totals }) =>
+    ({ id, scope, label, icon, expr, ...(layout === 'flat' ? { layout } : {}), ...(columns ? { columns } : {}),
+        ...(levelCount(levels) ? { levels: levelCount(levels) } : {}),
+        ...(formulaList(formulas) ? { formulas: formulaList(formulas) } : {}),
+        ...(groupKey(groupBy) ? { groupBy: groupKey(groupBy) } : {}),
+        ...(totalsHow(totals) ? { totals } : {}) });
 
 function readMirror() {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -247,6 +301,11 @@ export async function copyFilter(keyOrId, place, builtins = []) {
         label: freeLabel(src.label, listFilters(scope, place)),
         expr: JSON.parse(JSON.stringify(src.expr || { kind: 'group', op: 'AND', children: [] })),
         layout: src.layout,
+        columns: src.columns,
+        levels: src.levels,
+        formulas: src.formulas ? JSON.parse(JSON.stringify(src.formulas)) : undefined,
+        groupBy: src.groupBy,
+        totals: src.totals,
     }, scope);
 }
 
@@ -265,6 +324,11 @@ export function duplicateFilter(keyOrId, builtins = [], scope = DEFAULT_SCOPE) {
         icon: src.icon || 'filter_alt',
         expr: JSON.parse(JSON.stringify(src.expr || { kind: 'group', op: 'AND', children: [] })),
         layout: src.layout,
+        columns: src.columns,
+        levels: src.levels,
+        formulas: src.formulas ? JSON.parse(JSON.stringify(src.formulas)) : undefined,
+        groupBy: src.groupBy,
+        totals: src.totals,
         builtin: false,
     };
 }

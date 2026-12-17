@@ -142,9 +142,29 @@
 
 /* A backlog view's "Show as": tree or flat list (filter_editor.js `layouts`). */
 .bd-flayout {
-    display: flex; align-items: center; gap: 14px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px;
     padding: 2px 0 8px;
     font-size: 11px;
 }
 .bd-flayout__label { color: var(--text-muted, #888); }
 .bd-flayout label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+/* Levels open (a tree's) and Group by (a flat list's) hide with the layout. */
+.bd-flayout label[hidden] { display: none; }
+.bd-fcols {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
+    padding: 0 0 8px;
+    font-size: 11px;
+}
+.bd-fcols__col { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
+.bd-fcols__reset { margin-left: 4px; }
+.bd-flevels { margin-left: 8px; }
+.bd-flevels select { font-size: 11px; }
+
+/* View editor › Formula columns: a name and a formula per column. */
+.bd-ffx { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.bd-ffx__list { display: flex; flex-direction: column; gap: 6px; }
+.bd-ffx__row { display: grid; grid-template-columns: minmax(120px, 180px) 1fr auto; gap: 6px; align-items: start; }
+.bd-ffx__row .bd-formula { min-width: 0; }
+.bd-ffx__add { align-self: flex-start; }
+.bd-fgroup, .bd-ftotals { white-space: nowrap; }
+.bd-fgroup select, .bd-ftotals select { font-size: 11px; }

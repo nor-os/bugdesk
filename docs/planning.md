@@ -65,7 +65,9 @@ The language follows the formulas of `../Tables` (its docs/18-expressions.md):
   roll-up over effort rows that is the row's first day, so a rate that changes
   mid-year costs each month at its own rate.
 - **Roll-ups** over a collection, with an optional filter: `SUM`, `COUNT`, `AVG`,
-  `MIN`, `MAX`. The collections are:
+  `MIN`, `MAX`, `MEDIAN`, `COUNT_DISTINCT`. `MIN` and `MAX` given plain values
+  instead of a collection (`MAX([Effort], [Actual])`) are the smaller or larger
+  of them. The collections are:
   - `[Children]`: every record directly under this one.
   - `[Rows]`: this record's effort rows, with `[Amount]`, `[Period]`, `[Start]`
     and `[End]`.
@@ -76,8 +78,25 @@ The language follows the formulas of `../Tables` (its docs/18-expressions.md):
   from the record.
 - **Operators**: `+ - * /`, `&` (joins text), `= <> < <= > >=`, `AND`, `OR`,
   `NOT`.
-- **Functions**: `IF(c, a, b)`, `COALESCE(a, b, …)`, `ROUND(x, n)`, `ABS(x)`,
-  `ISBLANK(x)`, `DAYS(x)` (effort in the project's unit, as days), `TODAY()`.
+- **Functions**, with the names and meaning `../Tables` gives them:
+  - Logic: `IF(c, a, b)`, `AND(a, b, …)`, `OR(a, b, …)`, `NOT(x)`,
+    `ISBLANK(x)`, `BLANK()`, `COALESCE(a, b, …)`,
+    `SWITCH(value, match, result, …, default)`.
+  - Number: `ROUND(x, n)`, `ABS(x)`, `CEILING(x)`, `FLOOR(x)`, `POWER(x, y)`,
+    `SQRT(x)`, `MOD(x, d)` (the divisor's sign), `SIGN(x)`.
+  - Text: `CONCAT(a, …)`, `LEFT(t, n)`, `RIGHT(t, n)`, `MID(t, start, n)`,
+    `LEN(t)`, `LOWER(t)`, `UPPER(t)`, `TRIM(t)`, `REPLACE(t, start, n, new)`,
+    `SUBSTITUTE(t, find, new)`, `FIND(needle, t)` (1-based, 0 when absent),
+    `TEXT(x)`. Positions count from 1.
+  - Date: `TODAY()`, `YEAR`, `MONTH`, `QUARTER`, `YEARMONTH` (`2026-03`),
+    `DAY`, `HOUR`, `MINUTE`, `DATEADD(date, n, "day" | "week" | "month" |
+    "year")`, `DATEDIFF(from, to)` (whole days), `FORMATDATE(date, "DD.MM.YYYY")`
+    (YYYY, YY, MMM, MM, M, DD, D). Dates are ISO text, as records hold them.
+  - Convert: `TONUMBER`, `TOTEXT`, `TODATE`, `TOBOOL`.
+  - Planning: `DAYS(x)` (effort in the project's unit, as days).
+
+  `NOW()` is left out: values are cached for the day, so a time of day would be
+  stale.
 
 **Roll-ups are nested.** A story's Effort sums its allocations and its tasks'
 Effort, and an epic sums its stories'. Each level is worked out once, children
@@ -90,9 +109,69 @@ cache is rebuilt when any record's file changes, and once a day for `TODAY()`.
 A page, a flow or a convert never writes a calculated field. The bridge refuses
 any value sent for one, and keeps nothing stored for it.
 
-Settings › Record types checks a formula as you type it (`POST
-/api/formula/check`). A save is refused when calculated fields read each other in
+Settings › Record types edits a formula in a code editor (Monaco, vendored in
+`ui/vendor/monaco/`): functions, fields, links and constants are coloured;
+typing `[` offers the record's fields (this type's unsaved ones included), the
+links (Parent, Assignee, Reporter) and the collections a roll-up goes over
+(Children, Rows, each type by its plural); `[Parent].` or `[Children].[` offers
+the fields behind it; a function's parameters are shown as you type its
+arguments, and hovering it says what it gives. What it offers comes from `GET
+/api/formula/catalogue?store=backlog`. It checks the formula as you type
+(`POST /api/formula/check`) and underlines the problem where it is. Should the
+editor not load, the box is a plain text field and the check still runs.
+A save is refused when calculated fields read each other in
 a circle (`effort → remaining → effort`), and the message names the circle.
+
+**On bugs too.** A bug type's calculated field reads the bug's own values
+(id, title, status, type, severity, subsystem, assignee, reporter, resolution,
+labels, created, updated) and fields, and the team through `[Assignee]` and
+`[Reporter]`. A bug has nothing above or below it, so there is no `[Parent]`
+and nothing to roll up; the editor offers what the bug store has
+(`GET /api/formula/catalogue?store=bugs`). Each bug is worked out when it is
+sent (the queue, its page, a save's answer, an automation's record).
+
+### Formula columns in a view
+
+A backlog view can have columns of its own, each a formula worked out from
+every record: **Formula columns** in the view editor, a name and a formula
+each, in the same language and editor as a calculated field, with everything a
+calculated field can read (roll-ups, `[Parent]`, the team). They are kept with
+the view (`"formulas": [{ "id": "f1", "label": "Per point", "formula":
+"ROUND([Effort] / [Points], 1)" }]`, at most 32) and shown as the columns
+`fx.<id>`, picked and ordered under **Columns** like any other; a view naming no
+columns shows them after the defaults. Nothing is written to a record.
+
+The board asks the bridge for the values when it opens and after any change to
+the backlog (`POST /api/backlog/formulas` with the formulas, answering the
+values by record, whether each column is a number, and why a record has none).
+A number column sorts as numbers and aligns right; a cell whose formula fails
+on that record shows a mark with the reason. A formula that does not read is
+refused when the view is saved, with the problem marked where it is.
+
+### Groups and totals
+
+A flat-list view can **group** its rows by a column: **Group by** in the view
+editor (`"groupBy": "status"`, a column key: Type, Status, Assignee, Phase, a
+project field, a formula column…; not the reference, title, criteria or last
+change, which differ on every record). Each group has a header row with its
+value and how many records it holds; a click on it, or its caret, folds it for
+the page. Groups come in the column's own order (statuses by their place on
+the ladder), blanks last as **None**; inside a group the rows sort by the
+chosen column.
+
+**Totals** (`"totals": "sum"`, or `avg`, `min`, `max`) adds the number
+columns up: Points, a number or calculated field, a formula column whose
+values are numbers. Each group's header carries its own, and a **Total** row
+comes last, over every record the view matches (folded ones too, and in a
+tree every match, never a row shown only for context). A tree can have
+totals; mind that a roll-up field already holds its children's values, so
+summing an epic with its stories counts them twice.
+
+The page bar's **Group** and **Totals** pickers change them for the page you
+have open; the view editor keeps them with the view.
+
+Bug views have no column choice, so they have no formula columns; a bug type's
+calculated field is the way to a worked-out value there.
 
 ## Children and lifecycle
 
@@ -277,6 +356,25 @@ The view editor's **Show as** keeps the view's layout: **Tree** (the default)
 or **Flat list**, the matches alone with a **Parent** column, the reference of
 the record each one sits under. A view's `layout: "flat"` is stored with it;
 none is the tree.
+
+A tree view can open folded to a depth: **Levels open** in the view editor
+(**All**, or 1 to 6) is stored as `"levels": 2`, and a row on the last open
+level that has children opens folded, with the count of what is under it. A
+click on its caret opens it for that page. The page bar's **Levels** picker
+changes the depth for the page you have open, and **Expand every item** opens
+all of it; neither changes the view.
+
+A view can also keep its **columns**: tick them under **Columns** in the view
+editor, or arrange the table (the header's right-click menu shows, hides and
+moves them) and press **Keep these columns** in the page bar. The view stores
+the keys it shows, in order (`"columns": ["ref", "cf.booking_id", "parent"]`),
+and opens with them for everyone who has it, a project view included. A view
+with no `columns` opens with the defaults (the project's fields and Parent
+title hidden, and in the tree Parent too). **Parent title** shows the title of
+the record each one sits under, beside **Parent**, its reference, and is a
+filter field too; **Defaults** in the editor goes back to them. Column
+changes you make afterwards are remembered for you, until the view's columns
+change. A tree always shows Title, which draws the folding.
 
 ## Capacity
 

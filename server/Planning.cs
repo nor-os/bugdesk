@@ -487,8 +487,41 @@ sealed class BacklogCalc
         return v;
     }
 
+    /// <summary>
+    /// A formula that is no field of any type — a view's column (Formula
+    /// columns in the view editor) — worked out on one record: its value, or
+    /// why there is none. It reads the record as a calculated field would,
+    /// its calculated fields and roll-ups included.
+    /// </summary>
+    public (object? Value, string? Error) Evaluate(BacklogItem item, Formula.Node node)
+    {
+        try
+        {
+            var v = Formula.Eval(node, new ItemScope(this, item), _env);
+            return (v is double d && !double.IsFinite(d) ? null : v, null);
+        }
+        catch (Formula.FormulaError e) { return (null, e.Message); }
+    }
+
     BacklogItem? ById(int id) => _index.ById.GetValueOrDefault(id);
     IEnumerable<BacklogItem> Kids(int id) => _index.ByParent[id].Where(k => k.Id != id);
+
+    /// <summary>The built-in values of a record a formula can name, as
+    /// <see cref="ItemScope.Field"/> reads them: name, label and kind.</summary>
+    public static readonly (string Name, string Label, string Kind)[] BuiltIns =
+    {
+        ("id", "ID", "number"), ("title", "Title", "text"), ("status", "Status", "text"), ("type", "Type", "text"),
+        ("parent", "Parent", "number"), ("phase", "Phase", "text"), ("assignee", "Assignee", "text"),
+        ("reporter", "Reporter", "text"), ("due", "Due", "date"), ("points", "Points", "number"),
+        ("subsystem", "Subsystem", "text"), ("resolution", "Resolution", "text"),
+        ("created", "Created", "date"), ("updated", "Updated", "date"),
+    };
+
+    /// <summary>The fields of one effort row, as <c>[Rows].[X]</c> reads them.</summary>
+    public static readonly (string Name, string Label, string Kind)[] RowFields =
+    {
+        ("amount", "Amount", "number"), ("period", "Period", "text"), ("start", "Start", "date"), ("end", "End", "date"),
+    };
 
     /// <summary>A record, as a formula reads it.</summary>
     sealed class ItemScope(BacklogCalc calc, BacklogItem item) : Formula.IScope
@@ -574,7 +607,7 @@ sealed class BacklogCalc
     }
 
     /// <summary>A team member (a person, role or team) as of a date.</summary>
-    sealed class MemberScope(TeamDirectory team, TeamDirectory.Member who, string date) : Formula.IScope
+    public sealed class MemberScope(TeamDirectory team, TeamDirectory.Member who, string date) : Formula.IScope
     {
         public string? Date => date;
         public object? Field(string norm)
@@ -587,6 +620,141 @@ sealed class BacklogCalc
         }
         public IReadOnlyList<Formula.IScope>? Collection(string norm) => null;
         public Formula.IScope? Link(string norm, string d) => null;
+    }
+}
+
+/// <summary>
+/// Calculated fields on bugs. A bug's formula reads the bug's own values and
+/// fields, and through <c>[Assignee]</c> and <c>[Reporter]</c> the team (as of
+/// today); a bug has no records below it, so there is nothing to roll up and
+/// nothing to cache across the store: each bug is worked out when it is sent.
+/// One per project table and day, as <see cref="BacklogCalc"/>.
+/// </summary>
+sealed class BugCalc
+{
+    sealed class Holder { public BugCalc? Calc; public string Day = ""; }
+    static readonly ConditionalWeakTable<RecordTypes, Holder> Cache = new();
+
+    public static BugCalc For(ProjectConfig project)
+    {
+        var types = project.RecordTypes();
+        var today = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var holder = Cache.GetOrCreateValue(types);
+        lock (holder)
+        {
+            if (holder.Calc is null || holder.Day != today)
+            {
+                var doc = project.Document();
+                var planning = PlanningSettings.Read(doc["planning"]);
+                holder.Calc = new BugCalc(types, TeamDirectory.Read(doc, project.AgentsAssignable),
+                    new Formula.Env(today, planning.HoursPerDay, planning.Unit));
+                holder.Day = today;
+            }
+            return holder.Calc;
+        }
+    }
+
+    readonly RecordTypes _types;
+    readonly TeamDirectory _team;
+    readonly Formula.Env _env;
+    readonly Dictionary<string, Formula.Node> _parsed = new();
+
+    BugCalc(RecordTypes types, TeamDirectory team, Formula.Env env) { _types = types; _team = team; _env = env; }
+
+    /// <summary>The built-in values of a bug a formula can name.</summary>
+    public static readonly (string Name, string Label, string Kind)[] BuiltIns =
+    {
+        ("id", "ID", "number"), ("title", "Title", "text"), ("status", "Status", "text"), ("type", "Type", "text"),
+        ("severity", "Severity", "text"), ("subsystem", "Subsystem", "text"), ("assignee", "Assignee", "text"),
+        ("reporter", "Reporter", "text"), ("resolution", "Resolution", "text"), ("labels", "Labels", "text"),
+        ("created", "Created", "date"), ("updated", "Updated", "date"),
+    };
+
+    List<RecordSchema.Field> FieldsOf(string type) => _types.Schema.For("bugs", type).Fields;
+
+    /// <summary>The bug as it is sent: the file's, or — when its type has
+    /// calculated fields — a copy with their values laid over its fields and
+    /// why any could not be worked out. The cached record is never changed.</summary>
+    public Bug With(Bug bug)
+    {
+        var calc = FieldsOf(bug.Type).Where(f => f.Calculated).ToList();
+        if (calc.Count == 0) return bug;
+        var one = new One(this, bug);
+        var fields = new Dictionary<string, string>(bug.Fields);
+        foreach (var f in calc) fields[f.Name] = Formula.Show(one.Value(f));
+        return bug.WithCalculated(fields, one.Errors.Count > 0 ? one.Errors : null);
+    }
+
+    Formula.Node Parsed(string formula)
+    {
+        lock (_parsed)
+        {
+            if (!_parsed.TryGetValue(formula, out var n)) _parsed[formula] = n = Formula.Parse(formula);
+            return n;
+        }
+    }
+
+    /// <summary>One bug being worked out: its values so far, and a field
+    /// reading itself (a loop the save would have refused) is reported.</summary>
+    sealed class One(BugCalc calc, Bug bug) : Formula.IScope
+    {
+        readonly Dictionary<string, object?> _done = new();
+        readonly HashSet<string> _working = new();
+        public Dictionary<string, string> Errors { get; } = new();
+        public string? Date => null;
+
+        public object? Value(RecordSchema.Field f)
+        {
+            if (_done.TryGetValue(f.Name, out var v)) return v;
+            if (!_working.Add(f.Name)) throw new Formula.FormulaError($"{f.Label} reads itself.");
+            try
+            {
+                v = Formula.Eval(calc.Parsed(f.Formula), this, calc._env);
+                if (v is double d && !double.IsFinite(d)) v = null;
+            }
+            catch (Formula.FormulaError e) { Errors[f.Name] = e.Message; v = null; }
+            finally { _working.Remove(f.Name); }
+            return _done[f.Name] = v;
+        }
+
+        public object? Field(string norm)
+        {
+            switch (norm)
+            {
+                case "id": return (double)bug.Id;
+                case "title": return bug.Title;
+                case "status": return bug.Status;
+                case "type": return bug.Type;
+                case "severity": return bug.Severity;
+                case "subsystem": return bug.Subsystem;
+                case "assignee": return bug.Assignee;
+                case "reporter": return bug.Reporter;
+                case "resolution": return bug.Resolution;
+                case "labels": return string.Join(", ", bug.Labels);
+                case "created": return bug.Created;
+                case "updated": return bug.Updated;
+            }
+            foreach (var f in calc.FieldsOf(bug.Type))
+            {
+                if (Formula.Norm(f.Name) != norm && Formula.Norm(f.Label) != norm) continue;
+                return f.Calculated ? Value(f) : Formula.FromStored(bug.Fields.GetValueOrDefault(f.Name));
+            }
+            foreach (var (k, v) in bug.Fields)
+                if (Formula.Norm(k) == norm) return Formula.FromStored(v);
+            if (calc._types.Schema.Types.GetValueOrDefault("bugs")?.Values
+                    .Any(s => s.Fields.Any(f => Formula.Norm(f.Name) == norm || Formula.Norm(f.Label) == norm)) == true)
+                return null;
+            return Formula.Missing;
+        }
+
+        public IReadOnlyList<Formula.IScope>? Collection(string norm) => null;
+
+        public Formula.IScope? Link(string norm, string date)
+        {
+            if (norm is not ("assignee" or "reporter")) return null;
+            var who = calc._team.Resolve(norm == "assignee" ? bug.Assignee : bug.Reporter);
+            return who is null ? Formula.Blank.It : new BacklogCalc.MemberScope(calc._team, who, date);
+        }
     }
 }
 

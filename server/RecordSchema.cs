@@ -258,9 +258,33 @@ static class RecordSchema
             && Children is null && Lifecycle is null && OfferNew is null;
     }
 
+    /// <summary>One field a status asks for when a record moves into it
+    /// (<c>enter</c>): shown in the move's dialog, and with
+    /// <see cref="Required"/> a move that leaves it empty is refused.</summary>
+    public record EnterField(string Field, bool Required);
+
+    /// <summary>
+    /// The built-in fields a status rule may name, per store: what a person
+    /// fills in on a record, besides the type's own fields. Title, status,
+    /// type and the dates are the record's own business; the resolution has a
+    /// rule of its own (a finished status's <c>resolutions</c>).
+    /// </summary>
+    public static readonly Dictionary<string, string[]> RuleBuiltins = new()
+    {
+        ["bugs"] = new[] { "assignee", "reporter", "severity", "subsystem", "labels" },
+        ["backlog"] = new[] { "assignee", "reporter", "due", "points", "phase", "subsystem", "labels" },
+    };
+
     public record TypeSpec(List<Field> Fields, List<string> Hidden, List<Status> Statuses,
                            Dictionary<string, StatusOverride> Overrides)
     {
+        /// <summary>
+        /// What each status asks for when a record moves into it, by status
+        /// name: fields shown in the move's dialog, in order, some of them
+        /// required. A status with no entry asks for nothing more than it did.
+        /// </summary>
+        public Dictionary<string, List<EnterField>> Enter { get; init; } = new();
+
         public static TypeSpec Empty => new(new(), new(), new(), new());
 
         /// <summary>What a type has while its store is not configured.</summary>
@@ -286,7 +310,7 @@ static class RecordSchema
 
         /// <summary>A custom type is never empty: the entry IS the type.</summary>
         public bool IsEmpty => Meta is null && (Look?.IsEmpty ?? true)
-            && Fields.Count == 0 && Hidden.Count == 0 && Statuses.Count == 0 && Overrides.Count == 0;
+            && Fields.Count == 0 && Hidden.Count == 0 && Statuses.Count == 0 && Overrides.Count == 0 && Enter.Count == 0;
     }
 
     /// <summary>
@@ -424,6 +448,18 @@ static class RecordSchema
                             ov[name] = e;
                         }
                         to["overrides"] = ov;
+                    }
+                    if (spec.Enter.Count > 0)
+                    {
+                        var en = new JsonObject();
+                        foreach (var (status, list) in spec.Enter)
+                            en[status] = new JsonArray(list.Select(e =>
+                            {
+                                var o = new JsonObject { ["field"] = e.Field };
+                                if (e.Required) o["required"] = true;
+                                return (JsonNode)o;
+                            }).ToArray());
+                        to["enter"] = en;
                     }
                     so[type] = to;
                 }
@@ -762,7 +798,87 @@ static class RecordSchema
         }
         else if (spec["overrides"] is not null)
             problems.Add($"{where}.overrides is not an object; ignored.");
-        return new TypeSpec(fields, hidden, statuses, overrides);
+        var walks = (custom ? Enumerable.Empty<string>() : RecordTypes.SeedStatusNames(store, type)
+                .Where(n => overrides.GetValueOrDefault(n)?.Removed != true))
+            .Concat(statuses.Select(x => x.Name)).ToHashSet();
+        return new TypeSpec(fields, hidden, statuses, overrides) { Enter = ParseEnter(store, spec, fields, walks, where, problems) };
+    }
+
+    /// <summary>
+    /// A type's <c>enter</c>: per status it walks, the fields a move into it
+    /// asks for — <c>{"closed": [{"field": "root_cause", "required": true}]}</c>.
+    /// A field is one of the type's own (not calculated: nobody types it) or a
+    /// built-in one a person fills in (<see cref="RuleBuiltins"/>). An unknown
+    /// status or field is a problem and left out.
+    /// </summary>
+    static Dictionary<string, List<EnterField>> ParseEnter(string store, JsonObject spec, List<Field> fields,
+        HashSet<string> walks, string where, List<string> problems)
+    {
+        var enter = new Dictionary<string, List<EnterField>>();
+        if (spec["enter"] is null) return enter;
+        if (spec["enter"] is not JsonObject eo)
+        {
+            problems.Add($"{where}.enter is not an object of statuses; ignored.");
+            return enter;
+        }
+        var usable = fields.Where(f => !f.Calculated).Select(f => f.Name)
+            .Concat(RuleBuiltins.GetValueOrDefault(store) ?? Array.Empty<string>()).ToHashSet();
+        foreach (var (status, node) in eo)
+        {
+            var at = $"{where}.enter.{status}";
+            if (!walks.Contains(status))
+            {
+                problems.Add($"{at}: the type has no status '{status}'.");
+                continue;
+            }
+            if (node is not JsonArray arr)
+            {
+                problems.Add($"{at} is not a list of fields; ignored.");
+                continue;
+            }
+            var list = new List<EnterField>();
+            foreach (var item in arr)
+            {
+                var name = (item is JsonObject io ? Str(io["field"]) : Str(item)).ToLowerInvariant();
+                if (!usable.Contains(name))
+                {
+                    var calc = fields.Any(f => f.Calculated && f.Name == name);
+                    problems.Add(calc
+                        ? $"{at}: {name} is calculated, so a move cannot ask for it."
+                        : $"{at}: '{name}' is not a field of the type a move can ask for.");
+                    continue;
+                }
+                if (list.Any(e => e.Field == name)) continue;
+                var required = item is JsonObject jo && jo["required"] is JsonValue rv && rv.TryGetValue<bool>(out var r) && r;
+                list.Add(new EnterField(name, required));
+            }
+            if (list.Count > 0) enter[status] = list;
+        }
+        return enter;
+    }
+
+    /// <summary>Is a frontmatter value empty, as a required field reads it?
+    /// A list with nothing in it is, and so is the subsystem's placeholder.</summary>
+    public static bool BlankValue(string? v)
+    {
+        var t = (v ?? "").Trim().Trim('"').Trim();
+        return t.Length == 0 || t == "[]" || t == "unsorted";
+    }
+
+    /// <summary>
+    /// Why a record in <paramref name="text"/> may not stand in its status:
+    /// the first field the status's <c>enter</c> rule requires that is empty,
+    /// named by its label — or null. Only asked when a save moves it there.
+    /// </summary>
+    public static string? EnterProblem(Schema schema, string store, string type, string status, string text, Func<string, string> labelOf)
+    {
+        var spec = schema.For(store, type);
+        if (!spec.Enter.TryGetValue(status, out var list)) return null;
+        var missing = list.Where(e => e.Required && BlankValue(Md.GetFrontmatter(text, e.Field))).Select(e => labelOf(e.Field)).ToList();
+        if (missing.Count == 0) return null;
+        return missing.Count == 1
+            ? $"{missing[0]} is required to move to {status}."
+            : $"{string.Join(", ", missing.SkipLast(1))} and {missing[^1]} are required to move to {status}.";
     }
 
     /// <summary>

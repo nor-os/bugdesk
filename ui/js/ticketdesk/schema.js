@@ -140,6 +140,9 @@ function normalise(raw) {
         builtinStatuses: s.builtinStatuses || {},
         fieldTypes: s.fieldTypes?.length ? s.fieldTypes : ['text', 'number', 'date', 'bool', 'choice'],
         categories: s.categories?.length ? s.categories : ['active', 'waiting', 'finished'],
+        // The built-in fields a status rule may ask for (RecordSchema.RuleBuiltins).
+        ruleBuiltins: s.ruleBuiltins || { bugs: ['assignee', 'reporter', 'severity', 'subsystem', 'labels'],
+            backlog: ['assignee', 'reporter', 'due', 'points', 'phase', 'subsystem', 'labels'] },
     };
     // The catalogue first: a seeded table checks each status's resolutions against it.
     out.resolutions = Object.fromEntries(STORES.map((st) => [st,
@@ -815,6 +818,18 @@ export function typeSpec(store, type) {
 export const RESOLUTIONS = SEED_RESOLUTIONS.map((r) => [r.name, r.label]);
 export const resolutionLabel = (v) =>
     [...resolutionCatalogue('bugs'), ...resolutionCatalogue('backlog')].find((r) => r.name === v)?.label || String(v || '');
+
+/**
+ * What a move into `status` asks for (Settings › Record types › Status rules):
+ * `[{field, required}]`, in order, or [] for a status with no rule.
+ */
+export function enterRule(store, type, status) {
+    const list = S.types?.[store]?.[type]?.enter?.[status];
+    return Array.isArray(list) ? list.filter((e) => e?.field).map((e) => ({ field: e.field, required: e.required === true })) : [];
+}
+
+/** The built-in fields a status rule may name in a store. */
+export const ruleBuiltins = (store) => S.ruleBuiltins?.[store] || [];
 
 /** A type's custom fields, in their configured order. */
 export const customFields = (store, type) => typeSpec(store, type).fields;
