@@ -175,7 +175,7 @@ calendar); every line takes both. The cells edit like the grid mode of Tables:
 | type a number, F2, double-click | edit the cell; Enter keeps it and moves down, Esc drops it |
 | Ctrl+Enter while editing | that value into every selected cell |
 | Delete | clear the range |
-| drag the range's corner square | fill in any direction: one value is copied, a step (2, 4) is continued, anything else repeats; Ctrl copies |
+| drag the range's corner square | fill in any direction: one value is copied, a step (2, 4) is continued, anything else repeats; Ctrl copies; dragged past the last period, the table grows new periods |
 | Ctrl+R, Ctrl+D | fill right, fill down |
 | Ctrl+C, Ctrl+V | copy and paste tab-separated cells (Excel, Sheets) |
 | Ctrl+Z | take back the last change |
@@ -184,6 +184,17 @@ calendar); every line takes both. The cells edit like the grid mode of Tables:
 typing on it) and type part of a name, role or team, then Enter or click; a
 name not on the list can be used as it is typed. Click Status for a dropdown
 of tentative and confirmed.
+
+The allocation's own fields are columns between Status and the periods: every
+field the project added to the Allocation type, past the planning ones
+(commitment, grain, start, effort, rate, cost). Click a cell to set it: a
+choice or a yes/no from a list, text, a number or a date typed (the column's
+values so far are offered as you type). A calculated field shows its value.
+**+** at the end of those columns adds one: a name and a field type (text,
+number, date, yes/no, or choice with its values). It is a field on the type
+at once, as if added in Settings › Record types
+(`POST /api/project/schema/field`, `{ store, type, field: { name, label, type, values } }`);
+its values are saved with the table.
 
 The last line is always open: pick someone in its Who cell, or type an amount
 into it, and it becomes a line, with a new open line under it. Shorthands above
@@ -197,12 +208,13 @@ table in one request, `POST /api/backlog/{id}/allocations`:
 ```json
 { "grain": "month", "start": "2027-01",
   "lines": [{ "id": 4, "assignee": "alice", "commitment": "confirmed", "expectUpdated": "…",
-              "rows": [{ "period": "2027-01", "amount": 5 }] },
+              "rows": [{ "period": "2027-01", "amount": 5 }], "fields": { "location": "onsite" } },
             { "assignee": "role:dev", "commitment": "tentative", "rows": [] }],
   "remove": [5] }
 ```
 
-A line without `id` files a new allocation; `remove` sends one to the trash.
+`fields` carries only the values the table changed, checked as any save of
+the record checks them. A line without `id` files a new allocation; `remove` sends one to the trash.
 Every line is checked before any is written, and a line whose `updated` moved
 on is a conflict (409), not an overwrite.
 

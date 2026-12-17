@@ -2277,6 +2277,18 @@ await t('allocation table and booking assistant: one grain per table, coarser ad
     assert.equal(grid.parseAmount('1,5'), 1.5);
     assert.equal(grid.parseAmount(' '), null);
     assert.ok(Number.isNaN(grid.parseAmount('x')));
+    assert.equal(tbl.fieldName('Travel days'), 'travel_days');
+    assert.equal(tbl.fieldName('2nd site'), 'f_2nd_site');
+    assert.equal(tbl.fieldName('Écart'), 'ecart');
+    {
+        const tb = { grain: 'month', start: '2027-01', lines: [
+            { id: 4, assignee: 'a', commitment: 'tentative', updated: 'u', cells: {}, locked: false, values: { location: 'onsite', x: '1' }, orig: { location: 'remote', x: '1' } },
+            { id: 0, assignee: 'b', commitment: 'tentative', updated: '', cells: {}, locked: false, values: { location: '', x: '2' }, orig: {} },
+        ] };
+        const pl = tbl.savePayload(tb, []);
+        assert.deepEqual(pl.lines[0].fields, { location: 'onsite' }, 'only what changed is sent');
+        assert.deepEqual(pl.lines[1].fields, { x: '2' }, 'a new line sends what is set');
+    }
     assert.deepEqual(grid.fillValues([5], 3), [5, 5, 5], 'one value is copied');
     assert.deepEqual(grid.fillValues([2, 4], 2), [6, 8], 'a step is continued');
     assert.deepEqual(grid.fillValues([2, 4], 2, { copy: true }), [2, 4], 'Ctrl copies');

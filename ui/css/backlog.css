@@ -1470,3 +1470,14 @@ tr[draggable="true"]:active { cursor: grabbing; }
 /* The open line under the allocation table: typing into it adds a line. */
 .bd-alloc__open .bd-alloc__who .material-symbols-outlined { font-size: 15px; vertical-align: -3px; }
 .bd-alloc__open td { border-bottom-style: dashed; }
+/* The allocation's own fields, between Status and the periods (effort_table.js). */
+.bd-alloc__fh, .bd-alloc__fv { min-width: 80px; max-width: 160px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bd-alloc__addf { width: 26px; padding: 0 2px; }
+.bd-alloc__newf {
+    position: fixed; z-index: 60; display: flex; flex-direction: column; gap: 6px; width: 240px; padding: 10px;
+    background: var(--bg-surface, #1e1e1e); border: 1px solid var(--border-subtle, #333); border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,.4);
+}
+.bd-alloc__newf label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.bd-alloc__newf-title { font-weight: 600; }
+.bd-alloc__newf-note { font-size: 11px; }
+.bd-alloc__newf-acts { display: flex; justify-content: flex-end; gap: 6px; }

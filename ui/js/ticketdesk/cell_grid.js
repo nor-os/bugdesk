@@ -11,7 +11,8 @@
  *   double-click                 and moves down, Esc drops it
  *   Ctrl+Enter                   while editing: that value into every selected cell
  *   Delete, Backspace            clear the range
- *   drag the corner square       fill in any direction: one cell copies, two or more
+ *   drag the corner square       fill in any direction (past the last column the grid
+ *                                grows, where it can): one cell copies, two or more
  *                                continue their step (5, 6 → 7, 8), anything else
  *                                repeats; Ctrl while dragging always copies
  *   Ctrl+R, Ctrl+D               fill right / fill down from the range's first column / row
@@ -79,6 +80,15 @@ export function parseTsv(text) {
  * @param {(m: string) => void} [o.status]
  */
 export function cellGrid(el, { size, get, set, change, undo, redraw, grow = null, editable = () => true, status = () => {} }) {
+    /* The owner redraws its table from scratch: its scroll box would jump back
+     * to the start each time. The grid remembers where it is scrolled to (a
+     * scroll seen while capturing) and gives it back in drawn(). */
+    const scroller = () => el.querySelector('.bd-alloc__wrap, .bd-grid__scroll');
+    const kept = { x: 0, y: 0 };
+    el.addEventListener('scroll', (e) => {
+        if (e.target === scroller()) { kept.x = e.target.scrollLeft; kept.y = e.target.scrollTop; }
+    }, true);
+    const restore = () => { const w = scroller(); if (w) { w.scrollLeft = kept.x; w.scrollTop = kept.y; } };
     let cur = { r: 0, c: 0 };
     let anchor = null;
     let editing = null;          // { r, c, input }
@@ -280,6 +290,24 @@ export function cellGrid(el, { size, get, set, change, undo, redraw, grow = null
         cur = { r: Number(td.dataset.r), c: Number(td.dataset.c) };
         paint();
     };
+    /* A fill dragged past the last column grows the grid, one column at a time,
+     * as long as the pointer stays right of it — the timeline gets the slots
+     * the fill needs. A grid that cannot grow (a fixed window) stops at its edge. */
+    let growing = false;
+    const onMove = (e) => {
+        if (!filling || !grow || growing) return;
+        const cols = size().cols;
+        const last = el.querySelector(`.bd-grid__cell[data-c="${cols - 1}"]`);
+        if (!last || e.clientX <= last.getBoundingClientRect().right) return;
+        growing = true;
+        grow();
+        redraw();
+        filling.to = { r: filling.to.r, c: cols };
+        paint();
+        el.querySelector(`.bd-grid__cell[data-c="${cols}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        // One column per frame: the new one is laid out before the next is asked for.
+        requestAnimationFrame(() => { growing = false; });
+    };
     const onUp = (e) => {
         dragging = false;
         if (filling) applyFill(!!(e?.ctrlKey || e?.metaKey));
@@ -333,12 +361,13 @@ export function cellGrid(el, { size, get, set, change, undo, redraw, grow = null
     el.addEventListener('copy', onCopy);
     el.addEventListener('paste', onPaste);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('mousemove', onMove);
 
     return {
         /** The classes a cell takes as the owner draws it. */
         cellClass: (r, c) => `bd-grid__cell${inRange(r, c) ? ' is-sel' : ''}${cur.r === r && cur.c === c ? ' is-cur' : ''}`,
         /** After the owner redrew: keep the cursor in bounds and the focus in the grid. */
-        drawn: () => { clamp(); paint(); },
+        drawn: () => { restore(); clamp(); paint(); },
         focus,
         commit,
         editing: () => !!editing,
@@ -346,7 +375,7 @@ export function cellGrid(el, { size, get, set, change, undo, redraw, grow = null
         at: () => ({ ...cur }),
         select: (r, c) => { cur = { r, c }; anchor = null; paint(); },
         range,
-        destroy: () => window.removeEventListener('mouseup', onUp),
+        destroy: () => { window.removeEventListener('mouseup', onUp); window.removeEventListener('mousemove', onMove); },
     };
 }
 

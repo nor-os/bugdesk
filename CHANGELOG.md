@@ -7,6 +7,7 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Allocation table columns.** The allocation's own fields are columns between Status and the periods, and **+** adds one (a field on the type, with its field type) from the table. A fill dragged past the last period adds periods; the table keeps its scroll while you type.
 - **Planning: allocations, effort and cost (EPIC-0080).** Settings › Planning
   sets a currency and an effort unit. **Turn planning on** adds:
   - the **Allocation** type (who works on an epic, story or task, and how much,

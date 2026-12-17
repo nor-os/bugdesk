@@ -11,6 +11,10 @@
  * The cells edit like a spreadsheet, through ./cell_grid.js (after the grid
  * mode of ../Tables): select, type, fill, paste, take back.
  *
+ * The allocation's own fields (any the project added to the type, past the
+ * planning ones) are columns between Status and the periods; "+" in the header
+ * adds one to the type, with its field type, at once.
+ *
  * NOTHING IS WRITTEN UNTIL SAVE. A typed cell, a fill, a paste, a line added or
  * taken off, a new grain: all are staged, and Save sends the whole table in one
  * request (POST /api/backlog/{id}/allocations), which checks every line before
@@ -18,8 +22,8 @@
  */
 
 import { esc } from './data.js';
-import { apiUrl } from './instance.js';
-import { formatNumber } from './schema.js';
+import { CONFIG, apiUrl } from './instance.js';
+import { customFields, formatNumber, setSchema } from './schema.js';
 import { cellGrid, cellPicker } from './cell_grid.js';
 import {
     ALLOCATION, GRAINS, assigneeText, currentPeriod, effortText, grainOf, moneyText, nextPeriod,
@@ -30,6 +34,20 @@ const icon = (name) => `<span class="material-symbols-outlined">${name}</span>`;
 const RANK = { day: 0, month: 1, year: 2 };
 /** How many periods a table shows at least, so there is room to type ahead. */
 const MIN_COLS = { day: 14, month: 12, year: 5 };
+/** The allocation's planning fields: the table has its own place for each. */
+export const PLAN_FIELDS = new Set(['commitment', 'grain', 'start', 'effort', 'rate', 'cost']);
+/** The fields that are columns: the type's own, past the planning ones. */
+export const fieldColumns = () => customFields('backlog', ALLOCATION).filter((f) => !PLAN_FIELDS.has(f.name));
+/** The field types a column can be added with, as Settings › Record types names them. */
+export const COLUMN_TYPES = [['text', 'Text'], ['number', 'Number'], ['date', 'Date'], ['bool', 'Yes / no'], ['choice', 'Choice']];
+/** A field value as the table keeps it: always a string. */
+const fieldText = (v) => (v == null ? '' : Array.isArray(v) ? v.join(', ') : String(v));
+/** A name for a field from its label: `Travel days` → `travel_days`. */
+export function fieldName(label) {
+    const n = String(label || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    return /^[a-z]/.test(n) ? n : n ? `f_${n}` : '';
+}
 
 /** `p` in a coarser `grain`: 2027-01-05 → 2027-01 → 2027. */
 export function coarsen(p, grain) {
@@ -61,7 +79,9 @@ export function tableOf(allocations, now = new Date()) {
             const s = coarsen(String(a.fields?.start || ''), grain);
             for (const p of [s, ...Object.keys(cells)]) if (p && (!start || p < start)) start = p;
         }
+        const values = Object.fromEntries(Object.entries(a.fields || {}).filter(([k]) => !PLAN_FIELDS.has(k)).map(([k, v]) => [k, fieldText(v)]));
         return {
+            values, orig: { ...values },
             id: Number(a.id), assignee: String(a.assignee || ''), commitment: String(a.fields?.commitment || 'tentative'),
             updated: a.updated || '', cells, locked, lockedGrain: locked ? g : '', rows: a.rows || [],
             cost: a.fields?.cost, rate: a.fields?.rate,
@@ -147,6 +167,11 @@ export function savePayload(t, removed) {
         lines: t.lines.filter((l) => !l.locked).map((l) => ({
             ...(l.id ? { id: l.id, expectUpdated: l.updated } : {}),
             assignee: l.assignee, commitment: l.commitment,
+            // Only the field values this table changed; a new line's that are set.
+            ...(() => {
+                const changed = Object.entries(l.values || {}).filter(([k, v]) => (l.id ? (l.orig?.[k] ?? '') !== v : v !== ''));
+                return changed.length ? { fields: Object.fromEntries(changed) } : {};
+            })(),
             rows: Object.entries(l.cells).filter(([, v]) => v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([period, amount]) => ({ period, amount })),
         })),
         remove: [...removed],
@@ -197,7 +222,7 @@ export function mountAllocationTable(slot, { item, onSaved, status = () => {}, o
         grid.focus();
     };
     /** A line as a new one starts. */
-    const blank = (assignee = '') => ({ id: 0, assignee, commitment: 'tentative', updated: '', cells: {}, locked: false, rows: [] });
+    const blank = (assignee = '') => ({ id: 0, assignee, commitment: 'tentative', updated: '', cells: {}, locked: false, rows: [], values: {}, orig: {} });
     // The table always ends in an open line: typing into it (a name, or an
     // amount) makes it a line, and another open line appears under it.
     const grid = cellGrid(el, {
@@ -222,6 +247,16 @@ export function mountAllocationTable(slot, { item, onSaved, status = () => {}, o
         const grand = lines.reduce((s, l) => s + total(l), 0);
         const confirmed = lines.filter((l) => l.commitment === 'confirmed').length;
         const plan = planning();
+        const fcols = fieldColumns();
+        const fieldCell = (l, r, f) => {
+            const v = l ? (l.values?.[f.name] ?? '') : '';
+            const shown = f.type === 'bool' ? (v === 'true' ? 'Yes' : v === 'false' ? 'No' : '') : f.type === 'number' && v !== '' ? formatNumber(Number(v)) : v;
+            if (f.type === 'calculated' || l?.locked) {
+                return `<td class="bd-alloc__fv td-dim" title="${f.type === 'calculated' ? 'Worked out from its formula' : ''}">${l?.id ? esc(shown) : ''}</td>`;
+            }
+            return `<td class="bd-alloc__fv bd-alloc__pick${f.type === 'number' ? ' bd-alloc__num' : ''}" data-fv="${r}" data-f="${esc(f.name)}" tabindex="0" title="${esc(f.label)}: click to change">${esc(shown)}</td>`;
+        };
+        const fieldCells = (l, r) => fcols.map((f) => fieldCell(l, r, f)).join('') + '<td class="bd-alloc__addf"></td>';
         el.innerHTML = `
         <div class="bd-alloc__bar">
             <label class="bd-alloc__opt"><span class="td-dim">By</span>
@@ -243,6 +278,8 @@ export function mountAllocationTable(slot, { item, onSaved, status = () => {}, o
         <table class="bd-grid bd-alloc__grid" tabindex="0" aria-label="Allocations by ${esc(t.grain)}">
             <thead><tr>
                 <th class="bd-alloc__who">Who</th><th class="bd-alloc__firm">Status</th>
+                ${fcols.map((f) => `<th class="bd-alloc__fh" title="${esc(f.label)} (${esc(f.type)})">${esc(f.label)}</th>`).join('')}
+                <th class="bd-alloc__addf"><button type="button" class="bd-plan__shift" data-t="addfield" title="Add a column: a field on every allocation">${icon('add')}</button></th>
                 ${ps.map((p) => `<th class="bd-alloc__ph">${esc(periodLabel(p))}</th>`).join('')}
                 <th class="bd-alloc__more"><button type="button" class="bd-plan__shift" data-t="more" title="One more ${esc(t.grain)}">${icon('chevron_right')}</button></th>
                 <th class="bd-alloc__num">Total</th><th class="bd-alloc__num">Cost</th><th></th>
@@ -251,6 +288,7 @@ export function mountAllocationTable(slot, { item, onSaved, status = () => {}, o
                 <td class="bd-alloc__who${l.locked ? '' : ' bd-alloc__pick'}" data-who="${r}"${l.locked ? '' : ' tabindex="0" title="Click and type to pick a person, role or team"'}>${l.assignee
                     ? esc(assigneeText(l.assignee)) : '<span class="td-dim">— who? —</span>'}</td>
                 <td class="bd-alloc__firm${l.locked ? '' : ' bd-alloc__pick'}" data-firm="${r}"${l.locked ? '' : ' tabindex="0" title="Click to change"'}>${l.commitment === 'confirmed' ? 'confirmed' : 'tentative'}</td>
+                ${fieldCells(l, r)}
                 ${l.locked
                     ? `<td class="bd-alloc__lockmsg td-dim" colspan="${ps.length + 1}">Entered by ${esc(l.lockedGrain)}: open it to change, or pick ${esc(l.lockedGrain)} for the table.</td>`
                     : ps.map((p, c) => { const v = l.cells[p]; return `<td class="${grid.cellClass(r, c)}" data-r="${r}" data-c="${c}">${v ? esc(formatNumber(v)) : ''}</td>`; }).join('') + '<td></td>'}
@@ -262,11 +300,13 @@ export function mountAllocationTable(slot, { item, onSaved, status = () => {}, o
             <tr class="bd-alloc__open">
                 <td class="bd-alloc__who bd-alloc__pick" data-who="${lines.length}" tabindex="0" title="Type a name, a role or a team"><span class="td-dim">${icon('person_add')} ${lines.length ? 'Add someone…' : 'Who works on this?'}</span></td>
                 <td class="bd-alloc__firm"></td>
+                ${fieldCells(null, lines.length)}
                 ${ps.map((p, c) => `<td class="${grid.cellClass(lines.length, c)}" data-r="${lines.length}" data-c="${c}"></td>`).join('')}<td></td>
                 <td></td><td></td><td></td>
             </tr></tbody>
             <tfoot><tr>
                 <td class="bd-alloc__who td-dim">All</td><td class="bd-alloc__firm td-dim">${confirmed}/${lines.length} confirmed</td>
+                ${fcols.map(() => '<td></td>').join('')}<td></td>
                 ${ps.map((p) => { const s = colTotal(p); return `<td class="bd-alloc__ct">${s ? esc(formatNumber(s)) : ''}</td>`; }).join('')}
                 <td></td><td class="bd-alloc__num"><b>${esc(effortText(grand))}</b></td><td></td><td></td>
             </tr></tfoot>
@@ -316,11 +356,89 @@ export function mountAllocationTable(slot, { item, onSaved, status = () => {}, o
             onClose: () => { picker = null; },
         });
     };
+    /** A field's value, picked in its cell: a choice or yes/no from a list, the
+     *  rest typed (with the column's values so far offered as you type). */
+    const pickField = (r, name) => {
+        const td = el.querySelector(`[data-fv="${r}"][data-f="${name}"]`);
+        const f = fieldColumns().find((x) => x.name === name);
+        if (!td || !f || t.lines[r]?.locked) return;
+        const now = t.lines[r]?.values?.[name] ?? '';
+        const used = [...new Set(t.lines.map((l) => l.values?.[name]).filter(Boolean))];
+        const options = f.type === 'choice' ? ['', ...f.values].map((v) => ({ value: v, label: v || '—' }))
+            : f.type === 'bool' ? [{ value: '', label: '—' }, { value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }]
+            : used.map((v) => ({ value: v, label: v }));
+        const typed = f.type !== 'choice' && f.type !== 'bool';
+        picker = cellPicker(td, {
+            options, value: now, typeahead: typed, free: typed,
+            onPick: (v) => {
+                let val = String(v ?? '').trim();
+                if (f.type === 'number' && val !== '') {
+                    const n = Number(val.replace(',', '.'));
+                    if (!Number.isFinite(n)) { status(`${f.label} takes a number.`); return; }
+                    val = String(n);
+                }
+                if (f.type === 'date' && val !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(val)) { status(`${f.label} takes a date as 2027-03-01.`); return; }
+                change(() => {
+                    if (r === t.lines.length) { if (!val) return; t.lines.push(blank()); }
+                    t.lines[r].values = { ...t.lines[r].values, [name]: val };
+                });
+            },
+            onClose: () => { picker = null; },
+        });
+    };
+    /** "+": a new field on the Allocation type, named and typed here, saved at once. */
+    const addField = (btn) => {
+        document.querySelectorAll('.bd-alloc__newf').forEach((x) => x.remove());
+        const box = document.createElement('form');
+        box.className = 'bd-alloc__newf';
+        const at = btn.getBoundingClientRect();
+        box.style.left = `${Math.round(at.left)}px`;
+        box.style.top = `${Math.round(at.bottom + 4)}px`;
+        box.innerHTML = `
+            <div class="bd-alloc__newf-title">New column</div>
+            <label>Name <input name="label" required placeholder="e.g. Location" autocomplete="off"></label>
+            <label>Type <select name="type">${COLUMN_TYPES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
+            <label class="bd-alloc__newf-values" hidden>Values <input name="values" placeholder="comma-separated: onsite, remote"></label>
+            <div class="td-dim bd-alloc__newf-note">A field on every allocation, as in Settings › Record types.</div>
+            <div class="bd-alloc__newf-acts"><button type="button" class="ea-btn ea-btn--small" data-x="cancel">Cancel</button>
+                <button type="submit" class="ea-btn ea-btn--small ea-btn--primary">Add column</button></div>`;
+        document.body.append(box);
+        const close = () => { box.remove(); document.removeEventListener('mousedown', outside, true); };
+        const outside = (e) => { if (!box.contains(e.target)) close(); };
+        document.addEventListener('mousedown', outside, true);
+        box.querySelector('[name="type"]').addEventListener('change', (e) => { box.querySelector('.bd-alloc__newf-values').hidden = e.target.value !== 'choice'; });
+        box.querySelector('[data-x="cancel"]').addEventListener('click', close);
+        box.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+        box.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const label = box.querySelector('[name="label"]').value.trim();
+            const type = box.querySelector('[name="type"]').value;
+            const name = fieldName(label);
+            if (!name) { status('Give the column a name.'); return; }
+            const values = type === 'choice' ? box.querySelector('[name="values"]').value.split(',').map((x) => x.trim()).filter(Boolean) : [];
+            if (type === 'choice' && !values.length) { status('A choice column needs its values.'); return; }
+            const res = await fetch(apiUrl('/project/schema/field'), {
+                method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
+                body: JSON.stringify({ store: 'backlog', type: ALLOCATION, field: { name, label, type, ...(values.length ? { values } : {}) } }),
+            });
+            const j = await res.json().catch(() => null);
+            if (!res.ok || !j?.ok) { status(`Not added: ${j?.error || `HTTP ${res.status}`}`); return; }
+            if (j.numbering && CONFIG && typeof CONFIG === 'object') CONFIG.numbering = j.numbering;
+            setSchema(j.schema);
+            close();
+            draw();
+            status(`Column ${label} added: a field on every allocation.`);
+        });
+        box.querySelector('[name="label"]').focus();
+    };
     el.addEventListener('keydown', (e) => {
         const td = e.target.closest?.('.bd-alloc__pick');
-        if (!td || picker || !(e.key === 'Enter' || e.key === ' ' || e.key === 'F2' || (td.dataset.who != null && e.key.length === 1 && !e.ctrlKey && !e.metaKey))) return;
+        if (!td || picker || !(e.key === 'Enter' || e.key === ' ' || e.key === 'F2' || ((td.dataset.who != null || td.dataset.fv != null) && e.key.length === 1 && !e.ctrlKey && !e.metaKey))) return;
         e.preventDefault();
-        if (td.dataset.who != null) {
+        if (td.dataset.fv != null) {
+            pickField(Number(td.dataset.fv), td.dataset.f);
+            if (e.key.length === 1 && e.key !== ' ') { const i = td.querySelector('input'); if (i) { i.value = e.key; i.dispatchEvent(new Event('input')); } }
+        } else if (td.dataset.who != null) {
             pickWho(Number(td.dataset.who));
             // A letter typed on the cell starts the search with it.
             if (e.key.length === 1 && e.key !== ' ') { const i = td.querySelector('input'); if (i) { i.value = e.key; i.dispatchEvent(new Event('input')); } }
@@ -330,7 +448,8 @@ export function mountAllocationTable(slot, { item, onSaved, status = () => {}, o
     el.addEventListener('click', async (e) => {
         const cell = e.target.closest('.bd-alloc__pick');
         if (cell && !picker && !e.target.closest('input')) {
-            if (cell.dataset.who != null) pickWho(Number(cell.dataset.who)); else pickFirm(Number(cell.dataset.firm));
+            if (cell.dataset.fv != null) pickField(Number(cell.dataset.fv), cell.dataset.f);
+            else if (cell.dataset.who != null) pickWho(Number(cell.dataset.who)); else pickFirm(Number(cell.dataset.firm));
             return;
         }
         const b = e.target.closest('button');
@@ -347,6 +466,7 @@ export function mountAllocationTable(slot, { item, onSaved, status = () => {}, o
         if (act === 'clear') { grid.clear(); return; }
         if (act === 'undo') { takeBack(); return; }
         if (act === 'more') { change(() => { extra++; }); return; }
+        if (act === 'addfield') { addField(b); return; }
         if (act === 'discard') {
             t = tableOf(allocations); removed = []; extra = 0; undo.length = 0;
             draw();

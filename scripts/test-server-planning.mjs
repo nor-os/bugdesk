@@ -366,6 +366,29 @@ try {
         assert.equal(bad.status, 400);
     });
 
+    await t('a column added in the allocation table is a field on the type, saved per line', async () => {
+        const add = await post('/api/project/schema/field', { store: 'backlog', type: 'allocation',
+            field: { name: 'location', label: 'Location', type: 'choice', values: ['onsite', 'remote'] } });
+        assert.equal(add.status, 200, JSON.stringify(add.body));
+        const types = add.body.schema.backlog || add.body.schema;
+        assert.ok(JSON.stringify(types).includes('"location"'), 'the new field is in the schema');
+        const again = await post('/api/project/schema/field', { store: 'backlog', type: 'allocation',
+            field: { name: 'location', label: 'Location', type: 'text' } });
+        assert.equal(again.status, 400, 'a field name is taken once');
+        const story = await itemOf(2);
+        const alloc = story.childItems.find((c) => c.type === 'allocation');
+        const line = (fields) => ({ id: Number(alloc.id), assignee: alloc.assignee, commitment: 'tentative',
+            rows: [{ period: alloc.fields.start || '2027-01', amount: 1 }], fields });
+        const grain = alloc.fields.grain || 'month';
+        const start = alloc.fields.start || '2027-01';
+        const bad = await post('/api/backlog/2/allocations', { grain, start, lines: [line({ location: 'mars' })] });
+        assert.equal(bad.status, 400);
+        assert.match(bad.body.error, /Location/);
+        const ok = await post('/api/backlog/2/allocations', { grain, start, lines: [line({ location: 'remote' })] });
+        assert.equal(ok.status, 200, JSON.stringify(ok.body));
+        assert.equal(ok.body.item.childItems.find((c) => c.id === alloc.id).fields.location, 'remote');
+    });
+
     await t('an allocation is in no workflow: it cannot be marked a duplicate', async () => {
         const story = await itemOf(2);
         const alloc = story.childItems.find((c) => c.type === 'allocation');

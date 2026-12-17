@@ -3008,7 +3008,7 @@ app.MapPost("/api/backlog/{id:int}/allocations", async (int id, HttpRequest req)
     if (Effort.GrainOf(start) != grain) return Bad($"the first period '{start}' is not a {grain}");
 
     var mine = all.Where(i => i.Parent == id && i.Type == "allocation").ToDictionary(i => i.Id);
-    var plans = new List<(BacklogItem? Old, string Assignee, string Commitment, string Expect, List<EffortRow> Rows)>();
+    var plans = new List<(BacklogItem? Old, string Assignee, string Commitment, string Expect, List<EffortRow> Rows, Dictionary<string, JsonElement>? Fields)>();
     if (body["lines"] is not null && body["lines"] is not JsonArray) return Bad("lines must be a list");
     foreach (var line in (body["lines"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
     {
@@ -3020,7 +3020,17 @@ app.MapPost("/api/backlog/{id:int}/allocations", async (int id, HttpRequest req)
         var (rows, rowError) = EffortRowsOf(line["rows"]);
         if (rowError is not null) return Bad(rowError);
         if (Effort.Problem(grain, rows) is { } bad) return Bad(bad);
-        plans.Add((old, Str(line["assignee"]), commitment, Str(line["expectUpdated"]), rows));
+        // The line's own fields (the table's columns between Status and the
+        // periods), checked now on a scratch copy and written below.
+        Dictionary<string, JsonElement>? fieldPatch = null;
+        if (line["fields"] is JsonObject fo)
+        {
+            fieldPatch = new() { ["fields"] = JsonDocument.Parse(fo.ToJsonString()).RootElement.Clone() };
+            var scratch = old is null ? "---\n---\n" : await Store.ReadRecordText(Path.Combine(Req.Store.BacklogDir, old.FileName));
+            if (ApplyFields(ref scratch, "backlog", "allocation", fieldPatch, creating: old is null) is { } fieldError)
+                return Bad($"{(old is null ? "A new line" : $"#{old.Id}")}: {fieldError}");
+        }
+        plans.Add((old, Str(line["assignee"]), commitment, Str(line["expectUpdated"]), rows, fieldPatch));
     }
     var remove = new List<BacklogItem>();
     foreach (var r in (body["remove"] as JsonArray ?? new JsonArray()))
@@ -3058,7 +3068,9 @@ app.MapPost("/api/backlog/{id:int}/allocations", async (int id, HttpRequest req)
             fresh.Fields["grain"] = grain;
             fresh.Fields["start"] = start;
             if (p.Commitment.Length > 0) fresh.Fields["commitment"] = p.Commitment;
-            await Req.Store.WriteRecord(Path.Combine(Req.Store.BacklogDir, fresh.FileName), fresh.Render());
+            var freshText = fresh.Render();
+            if (p.Fields is not null) ApplyFields(ref freshText, "backlog", "allocation", p.Fields, creating: true);
+            await Req.Store.WriteRecord(Path.Combine(Req.Store.BacklogDir, fresh.FileName), freshText);
             continue;
         }
         var old = p.Old;
@@ -3074,6 +3086,7 @@ app.MapPost("/api/backlog/{id:int}/allocations", async (int id, HttpRequest req)
                 // A title the table made follows its assignee; one a person wrote stays.
                 if (old.Title == TitleFor(old.Assignee.Trim())) t = Md.SetFrontmatter(t, "title", TitleFor(p.Assignee));
             }
+            if (p.Fields is not null) ApplyFields(ref t, "backlog", "allocation", p.Fields, creating: false);
             return Md.SetFrontmatter(t, "updated", Md.Now());
         });
     }
@@ -3339,6 +3352,40 @@ app.MapGet("/api/backlog/effort.csv", (int? root) =>
 // is, and so does a store the request leaves out. Removing an entry rewrites no
 // record; a status that still allows it is refused, like any other name the
 // catalogue lacks.
+// One field added to one type (STORY-0083: a column added in an allocation
+// table): `{ store, type, field: { name, label, type, values?, formula? } }`.
+// The rest of the schema is left as the file has it; the field is checked as a
+// save from Settings › Record types would check it.
+app.MapPost("/api/project/schema/field", async (HttpRequest req) =>
+{
+    IResult Bad(string error) => Results.Json(new { ok = false, error }, json, statusCode: 400);
+    var body = JsonNode.Parse(await new StreamReader(req.Body).ReadToEndAsync()) as JsonObject ?? new JsonObject();
+    static string Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim() : "";
+    var store = Str(body["store"]).ToLowerInvariant();
+    var type = Str(body["type"]).ToLowerInvariant();
+    if (!RecordTypes.Stores.Contains(store)) return Bad("store must be bugs or backlog");
+    if (Req.Store.Project.RecordTypes().Find(store, type) is null) return Bad($"'{type}' is not a {store} type");
+    if (body["field"] is not JsonObject field) return Bad("field object required");
+    var schemaNode = Req.Store.Project.Document()["schema"]?.DeepClone() as JsonObject ?? new JsonObject();
+    var storeNode = schemaNode[store] as JsonObject ?? new JsonObject();
+    schemaNode[store] = storeNode;
+    var entry = storeNode[type] as JsonObject ?? new JsonObject();
+    storeNode[type] = entry;
+    var fields = entry["fields"] as JsonArray ?? new JsonArray();
+    entry["fields"] = fields;
+    fields.Add(field.DeepClone());
+    var before = RecordSchema.Parse(Req.Store.Project.Document()["schema"]);
+    var next = RecordSchema.Parse(schemaNode);
+    var problems = next.Warnings.Except(before.Warnings).ToList();
+    if (problems.Count > 0) return Bad(string.Join("\n", problems));
+    if (Req.Store.Project.SetSchema(next) is { } unwritable)
+        return Results.Json(new { ok = false, error = $"{unwritable}; fix the file by hand first" }, json, statusCode: 409);
+    return Results.Json(new
+    {
+        ok = true, schema = SchemaPayload(Req.Store.Project.RecordTypes()), numbering = Req.Store.Project.Numbering().ToJson(),
+    }, json);
+});
+
 app.MapPost("/api/project/schema", async (HttpRequest req) =>
 {
     var body = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body, json) ?? new();
