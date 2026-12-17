@@ -137,8 +137,27 @@ and the roles and teams themselves. A person's values sit on their roster entry:
   values stand in until somebody is picked. A placeholder never joins the
   roster.
 
-Edit all of it in Settings › Team: Team fields, Roles, Teams, and each person's
-values.
+Edit all of it in Settings › Team, in four tabs, in the order a team is set up:
+
+- **Team fields**: label, name, type, and whether it changes over time.
+- **Roles** and **Teams**: a table, a line per role or team, with its name,
+  what a record holds when assigned to it (`role:developer`), how many people
+  have it, and a column per team field.
+- **People**: the roster as one table: name, agent, roles, teams and a column
+  per team field. A value a person has not got shows dimmed, read from their
+  first role, then their first team. Find narrows it by name, role or team; a
+  column header sorts it.
+
+The three tables edit in their cells, as the allocation table does: click a
+cell or move to it with the arrows, type to edit it (or F2, Enter,
+double-click); Enter keeps it and moves down, Tab moves right, Esc drops it.
+A choice or yes/no opens its list on click; roles and teams are ticked in a
+small panel. A dated value with one period is typed in place; one with more
+opens its periods (value, from, to). Delete clears a cell, Ctrl+V pastes from a
+spreadsheet (a column of names pasted into the open last line adds those
+people), Ctrl+Z takes back. The last line is always open: type a name there to
+add a person, role or team. Save sends the team and the roster; a roster entry
+keeps every key the page does not edit.
 
 ## Effort rows
 
@@ -239,14 +258,52 @@ booking left with nothing goes to the trash. `GET /api/backlog/bookings?assignee
 Allocation and Booking are not offered under **New** (`"offerNew": false`):
 their records are made from the table and the assistant.
 
+### Views over allocations
+
+Lists and boards leave allocations and bookings out, with two ways in:
+
+- **From the record they plan.** Every field of the Allocation type (and of
+  Booking) is also a filter field on the records, **Allocation › <field>**: the
+  values the allocations filed directly under it hold there, as a set. So
+  `Allocation › Booking ID is not empty` is every ticket with at least one
+  allocation carrying a Booking ID, and `contains B-4711` the ones carrying
+  that one. Shown as a tree, the matches sit under their epics and fold.
+- **The allocations themselves.** A view with `Type is Allocation` (or `one
+  of`, outside an inverted group) lists them; every other view still leaves
+  them out. Their own fields are filters (`Booking ID is not empty`) and
+  columns (the header's right-click menu).
+
+The view editor's **Show as** keeps the view's layout: **Tree** (the default)
+or **Flat list**, the matches alone with a **Parent** column, the reference of
+the record each one sits under. A view's `layout: "flat"` is stored with it;
+none is the tree.
+
 ## Capacity
 
-The Backlog rail's **Capacity** page has one row per person (then roles, teams
-and the unassigned) and one column per month. A cell shows the planned effort in
-days against the person's Capacity for that month. Day rows count in their
-month, and a year row is spread evenly over its twelve months. A cell over
-capacity is red. Tentative allocations can be left out, and a click on a cell
-lists the allocations behind it.
+The Backlog rail's **Capacity** page has one row per person (then the roles,
+teams and the unassigned, under **Not picked yet**) and one column per month.
+A cell is the planned effort in days; day rows count in their month, and a year
+row is spread evenly over its twelve months. Cells are shaded by how full the
+month is against the person's Capacity, and red when over. Hover a cell for
+the exact figures.
+
+It is made for large teams:
+
+- The table scrolls inside the page; the month header, the **Everyone** total
+  and the names stay in view.
+- Above it: days planned of the team's capacity, how many people are over
+  capacity, the days still free, and the head count. **People over capacity**
+  and **days free** narrow the table to those people.
+- **Find** a person by name, role or team. **Group** by team or role (the
+  default is team): each group folds and has its own totals and an "n over"
+  mark. **Sort** by name, busiest first or most room first, by the **Load**
+  column: planned against capacity over the months shown. **Show** everyone,
+  only those over capacity, with work planned, or with room.
+- A click on a cell, or on a name, opens a side panel with the allocations
+  behind it, largest first, each opening its record; a name shows the whole
+  window month by month. Esc closes it.
+- Tentative allocations can be left out. The window, grouping, sort and folded
+  groups are remembered in the browser.
 
 ## CSV
 

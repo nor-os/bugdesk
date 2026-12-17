@@ -11,12 +11,10 @@
  * so this editor exists for the cases that cannot: somebody who has not opened
  * BugDesk yet, a name spelled two ways, a person who has left.
  *
- * Drawn on the Settings page as Settings › Team (`mountTeam`, STORY-0032), and
- * opened as the Team window from the hamburger menu, where it is a question you
- * have while looking at something else.
- * Both are the same editor (`rosterEditor`), drawn the same way: the window used
- * to have a second, plainer layout of its own, and two looks for one list read
- * as two different lists.
+ * Opened as the Team window from the hamburger menu (`rosterEditor`), where it
+ * is a question you have while looking at something else. Settings › Team
+ * (`mountTeam`, STORY-0032) is the whole team in tabs — fields, roles, teams
+ * and the people as a table (./team_fields.js).
  *
  * The window is A REAL MANAGED WINDOW (openModal), not a hand-rolled overlay.
  * Its body sits in `.bd-proj`, the class the Settings editors' input styling
@@ -28,7 +26,7 @@
 import { AGENTS_ASSIGNABLE, HUMAN_AUTHOR, TEAM, applyRoster, esc, initials } from './data.js';
 import { apiUrl, ev } from './instance.js';
 import { pageBar, projectFoot } from './page_bar.js';
-import { teamFieldsEditor } from './team_fields.js';
+import { teamEditor } from './team_fields.js';
 
 const icon = (name) => `<span class="material-symbols-outlined">${name}</span>`;
 
@@ -287,7 +285,8 @@ export async function openCollaborators({ eventBus } = {}) {
 }
 
 /**
- * Settings › Team: the same editor, on the page, with its own Save.
+ * Settings › Team: team fields, roles, teams and people, in tabs, with its own
+ * Save (./team_fields.js).
  * @param {HTMLElement} el
  * @param {object} [o]
  * @param {object} [o.eventBus]
@@ -297,38 +296,30 @@ export function mountTeam(el, { eventBus = null, actions = null } = {}) {
     let saving = false;
     let problem = '';
     const wrap = document.createElement('div');
-    wrap.className = 'bd-proj bd-team';
-    const ed = rosterEditor({ onChange: () => sync() });
+    wrap.className = 'bd-proj bd-team bd-team--page';
+    const ed = teamEditor({ onChange: () => { problem = ''; sync(); } });
     ed.body.classList.add('bd-surface');
     wrap.append(ed.body);
-    // What a member is (STORY-0084/0085): team fields, roles, teams and each
-    // person's values, under the roster, saved with it.
-    const tf = teamFieldsEditor({ onChange: () => sync() });
-    tf.body.classList.add('bd-surface');
-    wrap.append(tf.body);
     wrap.insertAdjacentHTML('beforeend', projectFoot());
     const bar = pageBar(actions, wrap, async (act) => {
-        if (act === 'discard') { problem = ''; ed.load(); tf.load(); return; }
+        if (act === 'discard') { problem = ''; ed.load(); return; }
         saving = true; problem = ''; sync();
         try {
-            // The roster first: a person added there gets values here.
-            if (ed.dirty()) await ed.save();
-            await tf.save();
+            await ed.save();
             savedToast(eventBus);
-            await Promise.all([ed.load(), tf.load()]);
+            await ed.load();
         } catch (err) {
             problem = `Not saved: ${err?.message || err}`;
         }
         saving = false;
         sync();
     });
-    const sync = () => bar.sync({ dirty: ed.dirty() || tf.dirty(), busy: saving, note: problem });
+    const sync = () => bar.sync({ dirty: ed.dirty(), busy: saving, note: problem });
     // While a save is in flight its own announcement comes back; the save
-    // reloads the list itself once it lands.
-    const unfollow = followTeam(eventBus, (p) => { if (!saving) { ed.refresh(p); if (!tf.dirty()) tf.load(); } });
+    // reloads the team itself once it lands.
+    const unfollow = followTeam(eventBus, (p) => { if (!saving) ed.refresh(p); });
     sync();
     ed.load();
-    tf.load();
     el.replaceChildren(wrap);
-    return () => { unfollow(); bar.remove(); };
+    return () => { unfollow(); ed.destroy(); bar.remove(); };
 }

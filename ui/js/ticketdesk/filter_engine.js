@@ -81,7 +81,8 @@ export function suggestionsFor(field, rows) {
  */
 export function createFilterModel({ fields, noun, rows = null }) {
     for (const f of fields) {
-        f.group = f.custom ? 'Custom fields' : TYPE_GROUP[f.type];
+        // A field may name its own group (the backlog's "Allocations").
+        f.group = f.group || (f.custom ? 'Custom fields' : TYPE_GROUP[f.type]);
         if (rows && !f.suggestions && f.suggest !== false && (f.type === 'text' || f.type === 'set')) {
             f.suggestions = suggestionsFor(f, rows);
         }

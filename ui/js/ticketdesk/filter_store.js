@@ -25,7 +25,9 @@
  * `projectBroken()` says why the list cannot be read, and nothing is saved to it
  * then.
  *
- * A view is `{ id, scope, place, label, icon, expr, builtin: false }`. Ids differ
+ * A view is `{ id, scope, place, label, icon, expr, layout?, builtin: false }`.
+ * `layout: 'flat'` lists the matches alone, without the tree around them (a
+ * backlog view); no `layout` is the tree, which is what every view was before. Ids differ
  * by place (`f…` personal, `v…` project), so one id names one view. A view can
  * be copied to the other place (`copyFilter`): the copy gets a new id.
  *
@@ -62,6 +64,7 @@ function normalize(f, i, place = 'personal') {
         label: String(f?.label || 'Untitled view'),
         icon: String(f?.icon || 'filter_alt'),
         expr: f?.expr && typeof f.expr === 'object' ? f.expr : { kind: 'group', op: 'AND', children: [] },
+        ...(f?.layout === 'flat' ? { layout: 'flat' } : {}),
         builtin: false,
     };
 }
@@ -69,7 +72,8 @@ const normalizeAll = (list, place = 'personal') =>
     (Array.isArray(list) ? list.filter((f) => f && typeof f === 'object').map((f, i) => normalize(f, i, place)) : []);
 
 /** What is written: no `place` (the file says where it is) and no `builtin`. */
-const stored = ({ id, scope, label, icon, expr }) => ({ id, scope, label, icon, expr });
+const stored = ({ id, scope, label, icon, expr, layout }) =>
+    ({ id, scope, label, icon, expr, ...(layout === 'flat' ? { layout } : {}) });
 
 function readMirror() {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -242,6 +246,7 @@ export async function copyFilter(keyOrId, place, builtins = []) {
         id: '', scope, place, icon: src.icon || 'filter_alt',
         label: freeLabel(src.label, listFilters(scope, place)),
         expr: JSON.parse(JSON.stringify(src.expr || { kind: 'group', op: 'AND', children: [] })),
+        layout: src.layout,
     }, scope);
 }
 
@@ -259,6 +264,7 @@ export function duplicateFilter(keyOrId, builtins = [], scope = DEFAULT_SCOPE) {
         label: `${src.label} (copy)`,
         icon: src.icon || 'filter_alt',
         expr: JSON.parse(JSON.stringify(src.expr || { kind: 'group', op: 'AND', children: [] })),
+        layout: src.layout,
         builtin: false,
     };
 }

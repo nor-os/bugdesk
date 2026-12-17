@@ -263,6 +263,7 @@ export function mountAllocationTable(slot, { item, onSaved, status = () => {}, o
                 <select data-t="grain" title="One table, one grain: every line is entered by this">${GRAINS.map(([g, label]) =>
                     `<option value="${g}"${g === t.grain ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
             <label class="bd-alloc__opt"><span class="td-dim">from</span>${periodInput(t.grain, t.start, 'data-t="start" title="The table\'s first period"')}</label>
+            <span class="td-dim bd-alloc__unit">${plan.unit === 'hour' ? 'hours' : 'days'} per ${esc(t.grain)}</span>
             <span class="bd-alloc__sep"></span>
             <button type="button" class="ea-btn ea-btn--small" data-t="confirmall"${lines.length && confirmed < lines.length ? '' : ' disabled'} title="Mark every line confirmed">${icon('done_all')} Confirm all</button>
             <button type="button" class="ea-btn ea-btn--small" data-t="tentativeall"${confirmed ? '' : ' disabled'} title="Mark every line tentative">${icon('help')} All tentative</button>
@@ -310,8 +311,7 @@ export function mountAllocationTable(slot, { item, onSaved, status = () => {}, o
                 ${ps.map((p) => { const s = colTotal(p); return `<td class="bd-alloc__ct">${s ? esc(formatNumber(s)) : ''}</td>`; }).join('')}
                 <td></td><td class="bd-alloc__num"><b>${esc(effortText(grand))}</b></td><td></td><td></td>
             </tr></tfoot>
-        </table></div>
-        <div class="td-dim bd-alloc__hint">Click a cell and type; Enter, Tab and the arrows move. Shift selects a range; drag its corner square to fill in any direction (a step like 2, 4 continues). Delete clears, Ctrl+V pastes from a spreadsheet. The last line is always open: type a name or an amount into it. ${plan.unit === 'hour' ? 'Hours' : 'Days'} per ${esc(t.grain)}.</div>`;
+        </table></div>`;
         grid.drawn();
     };
 

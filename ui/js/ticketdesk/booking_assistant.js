@@ -156,7 +156,7 @@ export function mountBookingAssistant(host, props = {}, ctx = null) {
         <table class="bd-grid bd-alloc__grid bd-book__grid" tabindex="0" aria-label="Bookings of ${esc(assigneeText(who))}">
             <thead><tr><th class="bd-book__rec">Record</th>
                 ${periods.map((p) => `<th class="bd-alloc__ph${p === today ? ' is-today' : ''}">${esc(periodLabel(p))}</th>`).join('')}
-                <th class="bd-alloc__num">Total</th></tr></thead>
+                <th class="bd-alloc__num" title="${plan.unit === 'hour' ? 'Hours' : 'Days'} per ${esc(grain)}">Total ${plan.unit === 'hour' ? 'h' : 'd'}</th></tr></thead>
             <tbody>${lines.map((l, r) => `<tr class="${l.finished ? 'is-done' : ''}">
                 <td class="bd-book__rec"><button type="button" class="bd-book__open" data-open="${l.id}" title="${esc(l.title)}">
                     <span class="td-mono">${esc(itemRef(l))}</span> ${esc(l.title)}</button>
@@ -167,8 +167,7 @@ export function mountBookingAssistant(host, props = {}, ctx = null) {
             <tfoot><tr><td class="td-dim">All</td>
                 ${periods.map((p) => { const s = colTotal(p); return `<td class="bd-alloc__ct${s > full ? ' is-over' : ''}"${s > full ? ' title="More than a day\'s worth"' : ''}>${s ? esc(formatNumber(s)) : ''}</td>`; }).join('')}
                 <td class="bd-alloc__num"><b>${esc(effortText(lines.reduce((s, l) => s + lineTotal(l), 0)))}</b></td></tr></tfoot>
-        </table></div>
-        <div class="td-dim bd-alloc__hint">Click a cell and type; Enter, Tab and the arrows move. Shift selects a range; drag its corner square to fill in any direction (a step like 2, 4 continues). Delete clears, Ctrl+V pastes from a spreadsheet. ${plan.unit === 'hour' ? 'Hours' : 'Days'} per ${esc(grain)}.</div>`
+        </table></div>`
         : `<div class="td-dim bd-alloc__empty">Nothing assigned to ${esc(assigneeText(who))} takes a booking, and nothing is booked in this window. Add a record by its number to book on it.</div>`}`;
         grid.drawn();
     };

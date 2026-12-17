@@ -65,14 +65,14 @@ import { allRows, canonRef, findRow, openRow, storesAvailable } from './records.
 import { renderHistory } from './history.js';
 import {
     BUILTIN_FILTERS, DEFAULT_FILTER, FILTER_FIELDS, MODEL, SCOPE,
-    adhocFilter, copyFilter, deleteFilter, describeFilter, duplicateFilter, epicExpr,
+    adhocFilter, copyFilter, deleteFilter, describeFilter, detailTypesAsked, duplicateFilter, epicExpr,
     getFilter, listFilters, matcherFor, projectExpr, resolveFilter,
 } from './backlog_filters.js';
 import {
     ITEMS, NEW_TYPES, PHASES, TRACKER, TYPES,
     DUE_LABEL, collapsibleIds, dueState, duePhrase, fetchItem, humanizeItemStatus,
     dueOf, dueOverrun, isClosedItem, isGated, itemLabel, itemRef, LADDER, ladderFor,
-    isWork, loadBacklog, parentTypesFor,
+    listed, loadBacklog, parentTypesFor,
     patchItem, postItemComment,
     REFINEMENT_RULES, refinementGaps, flatRows, stageActions, stageOf, statusPillClass, treeRows,
     typeIconOf, typeLabelOf,
@@ -286,12 +286,21 @@ const BOARD_COLS = [
         sortKey: (i) => schemaSortValue(f, i.fields?.[f.name]),
         ...(f.type === 'text' ? {} : { filter: `cf.${f.name}`, filterValue: (i) => String(i.fields?.[f.name] ?? '') }),
     })),
+    // The record it sits under. LAST, so the columns before it keep the
+    // places a remembered layout knows them by. The tree shows the parent
+    // already, so it is hidden there; a flat list shows it (BOARD_HIDDEN).
+    { key: 'parent', label: 'Parent', get: (i) => i.parentRef || '',
+      filter: 'parent', filterValue: (i) => i.parentRef },
 // A built-in the project hides on every type (Settings › Record types) has no
 // column: a board column empty on every row by decision is only noise.
 ].filter((c) => !(['points', 'due', 'phase'].includes(c.key) && hiddenForAll('backlog', c.key)));
 /** Indices of the custom-field columns (hidden by default), and a key part so a
  *  remembered hidden set never lands on the wrong columns after a schema change. */
 const BOARD_CUSTOM_IDX = BOARD_COLS.map((c, i) => (c.custom ? i : -1)).filter((i) => i >= 0);
+/** The columns a layout starts without: the project's fields, and in the tree
+ *  the Parent column too. */
+const BOARD_HIDDEN = (flat) => (flat ? BOARD_CUSTOM_IDX
+    : [...BOARD_CUSTOM_IDX, BOARD_COLS.findIndex((c) => c.key === 'parent')]);
 const BOARD_COLS_SIG = BOARD_CUSTOM_IDX.length ? `:${BOARD_CUSTOM_IDX.map((i) => BOARD_COLS[i].key).join(',')}` : '';
 const BOARD_HEADERS = BOARD_COLS.map((c) => c.label);
 
@@ -352,7 +361,8 @@ function mountBacklogBoard(host, props, ctx) {
     // the right shape for a backlog and the wrong one for "everything on
     // Alice" — see flatRows() in ./backlog_data.js. The fold controls go with
     // it: there is nothing folded to expand.
-    const flat = props?.flat === true;
+    // A saved view can ask for it too (its `layout`, set in the view editor).
+    const flat = props?.flat === true || view.layout === 'flat';
 
     host.innerHTML = `
     <div class="td-page">
@@ -415,7 +425,7 @@ function mountBacklogBoard(host, props, ctx) {
     };
 
     const rows = () => {
-        const list = flat ? flatRows(view.match) : treeRows(view.match, _collapsed, siblingOrder());
+        const list = flat ? flatRows(view.match, view.asked) : treeRows(view.match, _collapsed, siblingOrder(), view.asked);
         byRef = new Map(list.map((i) => [i.ref, i]));
         const matched = list.filter((i) => !i.context).length;
         const context = list.length - matched;
@@ -485,7 +495,7 @@ function mountBacklogBoard(host, props, ctx) {
                 return m ? (BOARD_COLS[i].sortKey(m) ?? undefined) : undefined;
             }])),
         },
-        ...(BOARD_CUSTOM_IDX.length ? { hiddenColumns: BOARD_CUSTOM_IDX, columnChooser: true } : {}),
+        hiddenColumns: BOARD_HIDDEN(flat), columnChooser: true,
         ...(ctx?.tableStore ? { stateStore: ctx.tableStore, persistKey } : {}),
         // The CSV button: the native Save dialog in the desktop app (STORY-0026).
         host: ctx?.host,
@@ -596,7 +606,7 @@ function mountBacklogBoard(host, props, ctx) {
                     if (cc) {
                         openFilterEditor({
                             model: MODEL, scope: SCOPE, seedExpr: andGroup([cc.clause]),
-                            items: ITEMS, onSaved: openSavedFilter,
+                            items: ITEMS, onSaved: openSavedFilter, layouts: true, layout: flat ? 'flat' : 'tree',
                         });
                     }
                     break;
@@ -732,7 +742,7 @@ function mountBacklogBoard(host, props, ctx) {
         },
         savefilter: () => openFilterEditor({
             model: MODEL, scope: SCOPE,
-            seedExpr: view.expr, items: ITEMS,
+            seedExpr: view.expr, items: ITEMS, layouts: true, layout: flat ? 'flat' : 'tree',
             rowLabel: (i) => ({ id: i.ref, title: i.title, status: i.statusLabel, dot: i.type }),
             onSaved: openSavedFilter,
         }),
@@ -2322,8 +2332,13 @@ const navAction = (act, glyph, label, danger = false) =>
 export function mountBacklogRail(host, ctx) {
     const open = (p) => ctx.wm?.openInPrimary?.(KIND.list, p);
     const openFilter = (f) => open({ filter: f.key || f.id, label: f.label });
-    // What a view lists: an allocation or booking is not work of its own (STORY-0083).
-    const countFor = (expr) => { const m = matcherFor(expr); return ITEMS.filter((i) => isWork(i) && m(i)).length; };
+    // What a view lists: an allocation or booking is not work of its own
+    // (STORY-0083), unless the view asks for its type by name.
+    const countFor = (expr) => {
+        const m = matcherFor(expr);
+        const asked = detailTypesAsked(expr);
+        return ITEMS.filter((i) => listed(i, asked) && m(i)).length;
+    };
 
     /**
      * TRACKER: projects, each with what sits under it.
@@ -2458,7 +2473,7 @@ export function mountBacklogRail(host, ctx) {
     render();
 
     const newFilter = (place) => openFilterEditor({
-        model: MODEL, scope: SCOPE, place, items: ITEMS,
+        model: MODEL, scope: SCOPE, place, items: ITEMS, layouts: true,
         rowLabel: (i) => ({ id: i.ref, title: i.title, status: i.statusLabel, dot: i.type }),
         onSaved: openFilter,
     });
@@ -2472,7 +2487,7 @@ export function mountBacklogRail(host, ctx) {
             case 'edit':
                 // Builtins have no editor path — they are duplicated instead.
                 if (custom) openFilterEditor({
-                    model: MODEL, scope: SCOPE, filter: f, items: ITEMS,
+                    model: MODEL, scope: SCOPE, filter: f, items: ITEMS, layouts: true,
                     rowLabel: (i) => ({ id: i.ref, title: i.title, status: i.statusLabel, dot: i.type }),
                     onSaved: openFilter,
                 });
@@ -2480,7 +2495,7 @@ export function mountBacklogRail(host, ctx) {
             case 'duplicate': {
                 const draft = duplicateFilter(key);  // id-less draft → editor opens as "New filter"
                 if (draft) openFilterEditor({
-                    model: MODEL, scope: SCOPE, filter: draft, items: ITEMS,
+                    model: MODEL, scope: SCOPE, filter: draft, items: ITEMS, layouts: true,
                     rowLabel: (i) => ({ id: i.ref, title: i.title, status: i.statusLabel, dot: i.type }),
                     onSaved: openFilter,
                 });

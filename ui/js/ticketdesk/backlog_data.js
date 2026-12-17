@@ -558,9 +558,26 @@ export async function loadBacklog() {
     const [listRes, metaRes] = await Promise.all([apiGet('/backlog'), apiGet('/backlog/meta')]);
     const raw = Array.isArray(listRes.items) ? listRes.items : [];
     const byId = new Map(raw.map((i) => [Number(i.id), i]));
-    ITEMS = markFinished(raw.map((i) => mapItem(i, byId)));
+    ITEMS = attachDetails(markFinished(raw.map((i) => mapItem(i, byId))));
     PHASES = Array.isArray(metaRes.phases) ? metaRes.phases : [];
     return { count: ITEMS.length };
+}
+
+/**
+ * `details` — the records with no lifecycle of their own (allocations,
+ * bookings: STORY-0083) filed DIRECTLY under each item, so a filter can ask
+ * about them from the record they plan ("has an allocation with a Booking
+ * ID") — see detailFilterFields in ./backlog_filters.js. Every item gets the
+ * list, empty where nothing hangs under it.
+ */
+function attachDetails(items) {
+    const byParent = new Map();
+    for (const i of items) {
+        const p = Number(i.parent);
+        if (p > 0 && !isWork(i)) { if (!byParent.has(p)) byParent.set(p, []); byParent.get(p).push(i); }
+    }
+    for (const i of items) i.details = byParent.get(Number(i.id)) || [];
+    return items;
 }
 
 /**
@@ -625,8 +642,8 @@ export function markFinished(items) {
  * Row shape is treeRows()'s, so the table's cell renderer draws these without
  * knowing which one it got: depth 0, no guides, no caret, nothing for context.
  */
-export function flatRows(match) {
-    return ITEMS.filter((i) => isWork(i) && match(i)).map((item) => ({
+export function flatRows(match, asked = NO_DETAILS) {
+    return ITEMS.filter((i) => listed(i, asked) && match(i)).map((item) => ({
         ...item,
         depth: 0,
         ancestorsLast: [],
@@ -644,6 +661,15 @@ export function flatRows(match) {
  * shows it, and no list or board does, whatever filter matches it.
  */
 export const isWork = (item) => hasLifecycle('backlog', item?.type);
+
+const NO_DETAILS = new Set();
+/**
+ * Does a view list this record? Work always; an allocation or booking only
+ * where the view ASKS for its type by name (`Type is Allocation`, see
+ * detailTypesAsked in ./backlog_filters.js) — "every allocation with a
+ * Booking ID" is a list of allocations, and the rule above would empty it.
+ */
+export const listed = (item, asked = NO_DETAILS) => isWork(item) || asked.has(item?.type);
 
 /** Ancestor ids of one item, nearest first. Guards a cycle from a hand edit. */
 function ancestorIds(item, byId) {
@@ -665,6 +691,8 @@ function ancestorIds(item, byId) {
  *
  * @param {(item) => boolean} match      the compiled filter predicate
  * @param {Set<number>}       collapsed  ids whose children are folded away
+ * @param {Function}         [compare]  orders siblings (a column sort)
+ * @param {Set<string>}       [asked]    detail types the view asks for by name (see listed)
  * @returns {Array} rows carrying:
  *    depth          how far to indent
  *    ancestorsLast  per ancestor level, whether it was the last of its siblings
@@ -675,9 +703,9 @@ function ancestorIds(item, byId) {
  *    hidden         descendants folded away, for the "(3 hidden)" hint
  *    context        kept as an ancestor, did not match
  */
-export function treeRows(match, collapsed = new Set(), compare = null) {
+export function treeRows(match, collapsed = new Set(), compare = null, asked = NO_DETAILS) {
     const byId = new Map(ITEMS.map((i) => [Number(i.id), i]));
-    const matched = ITEMS.filter((i) => isWork(i) && match(i));
+    const matched = ITEMS.filter((i) => listed(i, asked) && match(i));
 
     const keep = new Set(matched.map((i) => i.id));
     for (const item of matched) {

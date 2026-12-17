@@ -33,8 +33,8 @@
 import { emptyFilter } from '@flexdesk/widgets';
 import { createFilterModel } from './filter_engine.js';
 import {
-    customFilterFields, isSnoozed, markHiddenFilterFields, offeredTypes, recordTypes, resolutionCatalogue, snoozeConfigured,
-    statusOptions,
+    customFields, customFilterFields, detailTypes, isSnoozed, markHiddenFilterFields, offeredTypes, recordTypes, resolutionCatalogue, snoozeConfigured,
+    statusOptions, typeInfo,
 } from './schema.js';
 import {
     copyFilter as storeCopy, deleteFilter as storeDelete, duplicateFilter as storeDuplicate,
@@ -64,7 +64,9 @@ export const FILTER_FIELDS = [
         // status and resolution enums below are.
         key: 'type', label: 'Type', type: 'enum',
         get options() {
-            const offered = offeredTypes('backlog').map((t) => t.name);
+            // An allocation or booking is never offered under New, but a view
+            // may list them (`Type is Allocation`: see detailTypesAsked).
+            const offered = [...offeredTypes('backlog').map((t) => t.name), ...detailTypes('backlog')];
             return recordTypes('backlog').filter((t) => offered.includes(t.name) || t.retired)
                 .map((t) => ({ value: t.name, label: t.retired ? `${typeLabelOf(t.name)} (retired)` : typeLabelOf(t.name) }));
         },
@@ -171,8 +173,60 @@ export const FILTER_FIELDS = [
     },
     // The project's own fields — see ./schema.js.
     ...customFilterFields('backlog'),
+    // The same fields read off the allocations and bookings under a record.
+    ...detailFilterFields(),
 ];
 markHiddenFilterFields('backlog', FILTER_FIELDS);
+
+/**
+ * A record's allocations and bookings, by their own fields (STORY-0083): for
+ * every field the project gave the Allocation type (or Booking, or any type
+ * with no lifecycle), "Allocation › Booking ID" on the record they sit
+ * DIRECTLY under — the values its allocations hold there, as a set. So
+ * `Allocation › Booking ID has a value` is every story with at least one
+ * allocation carrying one, and `contains 4711` the one that carries 4711.
+ * The planning fields (commitment, grain, start…) are left out only where the
+ * project removed them; they are fields like the others.
+ */
+function detailFilterFields() {
+    const out = [];
+    for (const type of detailTypes('backlog')) {
+        const info = typeInfo('backlog', type);
+        const label = info?.label || type;
+        for (const f of customFields('backlog', type)) {
+            out.push({
+                key: `detail.${type}.${f.name}`,
+                label: `${label} › ${f.label || f.name}`,
+                type: 'set',
+                group: info?.plural || `${label}s`,
+                get: (i) => (i.details || [])
+                    .filter((d) => d.type === type)
+                    .map((d) => String(d.fields?.[f.name] ?? '').trim())
+                    .filter(Boolean),
+            });
+        }
+    }
+    return out;
+}
+
+/**
+ * The types with no lifecycle (allocations, bookings) a view asks for BY NAME:
+ * a `Type is` or `Type is one of` condition naming one, outside a negated
+ * group. Those are the views that list such records; every other view leaves
+ * them out, as before (see `listed` in ./backlog_data.js).
+ */
+export function detailTypesAsked(expr) {
+    const details = new Set(detailTypes('backlog'));
+    const out = new Set();
+    const walk = (n) => {
+        if (!n || typeof n !== 'object') return;
+        if (n.kind === 'group') { if (!n.negate) (n.children || []).forEach(walk); return; }
+        if (n.kind !== 'clause' || n.field !== 'type' || !['is', 'one_of'].includes(n.op)) return;
+        for (const v of Array.isArray(n.value) ? n.value : [n.value]) if (details.has(v)) out.add(v);
+    };
+    walk(expr);
+    return out;
+}
 
 // The value box of a text or labels condition offers what the items hold (live search).
 export const MODEL = createFilterModel({ fields: FILTER_FIELDS, noun: 'item', rows: () => ITEMS });
@@ -340,9 +394,12 @@ export function resolveFilter(key) {
         label: f.label,
         icon: f.icon || 'filter_alt',
         expr: f.expr,
+        // 'flat' lists the matches alone; anything else is the tree.
+        layout: f.layout === 'flat' ? 'flat' : 'tree',
         builtin: !!f.builtin,
         adhoc: false,
         match: matcherFor(f.expr),
+        asked: detailTypesAsked(f.expr),
     };
 }
 
@@ -353,7 +410,8 @@ export function adhocFilter(expr, label) {
         key: null,
         label: label || describeFilter(expr) || 'Ad-hoc filter',
         icon: 'filter_alt',
-        expr, builtin: false, adhoc: true, match: matcherFor(expr),
+        expr, layout: 'tree', builtin: false, adhoc: true, match: matcherFor(expr),
+        asked: detailTypesAsked(expr),
     };
 }
 

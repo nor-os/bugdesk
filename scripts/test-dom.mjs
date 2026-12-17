@@ -2472,26 +2472,49 @@ await t('Settings › Workflow ties a refusal to a type of the project\'s own wh
     assert.equal(typeActionAt(undefined), null);
 });
 
-await t('Team: the roster on the page, saved with its own Save', async () => {
+await t('Team: tabs, and the people as a table edited in its cells, saved with its own Save', async () => {
     const realFetchLocal = globalThis.fetch;
     const posts = fakeApi({
-        'GET /api/project': { ok: true, path: '.bugdesk/project.json', config: { collaborators: [{ name: 'bob', agent: 'bob_agent' }] } },
+        'GET /api/project': { ok: true, path: '.bugdesk/project.json', config: { collaborators: [{ name: 'bob', agent: 'bob_agent', added: '2026-01-02' }] } },
+        'GET /api/project/team': { ok: true, team: { fields: [{ name: 'capacity', label: 'Capacity', type: 'number', dated: true }],
+            roles: [{ name: 'dev', label: 'Developer', fields: { capacity: [{ value: '15' }] } }], teams: [] } },
         'POST /api/project/collaborators': (b) => ({ ok: true, collaborators: b.collaborators }),
     });
+    localStorage.removeItem('bugdesk.team.tab');
     const { mountTeam } = await import(pathToFileURL(join(UI, 'ticketdesk', 'collaborators.js')).href);
     const el = document.createElement('div');
+    document.body.append(el);
     mountTeam(el);
-    await tick(); await tick();
+    await tick(); await tick(); await tick();
     assert.equal(document.querySelector('.twm-managed-window'), null, 'it opened a window');
-    assert.equal(el.querySelector('[data-name="0"]').value, 'bob');
+    assert.deepEqual([...el.querySelectorAll('.td-tab')].map((b) => b.dataset.tab), ['fields', 'roles', 'teams', 'people']);
+    assert.ok(el.querySelector('.td-tab--on[data-tab="people"]'));
+    const cell = (r, label) => {
+        const c = [...el.querySelectorAll('.bd-sheet thead th')].findIndex((th) => th.textContent.trim() === label);
+        return el.querySelector(`.bd-sheet__c[data-r="${r}"][data-c="${c}"]`);
+    };
+    assert.match(cell(0, 'Name').textContent, /bob/);
     assert.ok(el.querySelector('[data-act="save"]').disabled);
-    const add = el.querySelector('[data-slot="newname"]');
-    add.value = 'carol';
-    add.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    const down = (node) => node.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true }));
+    const key = (k) => document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: k, bubbles: true }));
+    // The open last line: a name typed there is a person.
+    down(el.querySelector('.bd-sheet__open .bd-sheet__c'));
+    el.querySelector('.bd-sheet__ed').value = 'carol';
+    key('Enter');
     assert.ok(!el.querySelector('[data-act="save"]').disabled);
+    // A value typed into a dated field's cell; one not set reads from the role.
+    down(cell(0, 'Capacity'));
+    key('1');
+    el.querySelector('.bd-sheet__ed').value = '12';
+    key('Enter');
+    assert.equal(cell(0, 'Capacity').textContent.trim(), '12');
     el.querySelector('[data-act="save"]').click();
     await tick(); await tick(); await tick();
-    assert.deepEqual(posts[0].body.collaborators.map((c) => c.name), ['bob', 'carol']);
+    const sent = posts.find((p) => p.path.endsWith('/collaborators')).body.collaborators;
+    assert.deepEqual(sent.map((c) => c.name), ['bob', 'carol']);
+    assert.deepEqual(sent[0].fields, { capacity: [{ value: '12' }] });
+    assert.equal(sent[0].added, '2026-01-02', 'a key the page does not edit was lost');
+    el.remove();
     put('fetch', realFetchLocal);
 });
 
@@ -2500,7 +2523,9 @@ await t('Team follows a roster change live, and never over unsaved edits (STORY-
     let people = [{ name: 'bob', agent: 'bob_agent' }];
     fakeApi({
         'GET /api/project': () => ({ ok: true, path: '.bugdesk/project.json', config: { collaborators: people } }),
+        'GET /api/project/team': { ok: true, team: { fields: [], roles: [], teams: [] } },
     });
+    const names = (el) => [...el.querySelectorAll('.bd-sheet tbody tr:not(.bd-sheet__open) .bd-sheet__nm')].map((n) => n.textContent);
     const handlers = new Map();
     const bus = {
         on: (name, fn) => {
@@ -2523,27 +2548,30 @@ await t('Team follows a roster change live, and never over unsaved edits (STORY-
     assert.ok(data.COLLABORATORS.some((c) => c.name === 'dana'));
 
     const el = document.createElement('div');
+    document.body.append(el);
+    localStorage.removeItem('bugdesk.team.tab');
     const cleanup = mountTeam(el, { eventBus: bus });
-    await tick(); await tick();
-    assert.equal(el.querySelectorAll('[data-name]').length, 1);
+    await tick(); await tick(); await tick();
+    assert.equal(names(el).length, 1);
 
     // Nothing unsaved: the editor reloads and shows the new person.
     people = [...people, { name: 'dana', added: '2026-12-15' }];
     bus.emit(ev('team:changed'), { newNames: ['dana'] });
-    await tick(); await tick();
-    assert.deepEqual([...el.querySelectorAll('[data-name]')].map((i) => i.value), ['bob', 'dana']);
+    await tick(); await tick(); await tick();
+    assert.deepEqual(names(el), ['bob', 'dana']);
     assert.ok(el.querySelector('[data-slot="notice"]').hidden);
 
     // Unsaved edits: they stay. A person BugDesk added because a record was
     // assigned to them joins the unsaved list too, or Save (which sends the
     // whole roster) would take them off again; the notice says so.
-    const name = el.querySelector('[data-name="0"]');
-    name.value = 'bobby';
-    name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    el.querySelector('.bd-sheet__c[data-r="0"][data-c="0"]').dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true }));
+    document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'F2', bubbles: true }));
+    el.querySelector('.bd-sheet__ed').value = 'bobby';
+    document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     people = [...people, { name: 'erin', added: '2026-12-15' }];
     bus.emit(ev('team:changed'), { added: 'erin', collaborators: people, newNames: ['erin'] });
     await tick(); await tick();
-    assert.deepEqual([...el.querySelectorAll('[data-name]')].map((i) => i.value), ['bobby', 'dana', 'erin'],
+    assert.deepEqual(names(el), ['bobby', 'dana', 'erin'],
         'the edit was overwritten, or erin was left out of the list Save sends');
     const notice = el.querySelector('[data-slot="notice"]');
     assert.ok(!notice.hidden, 'no notice');
@@ -2556,11 +2584,13 @@ await t('Team follows a roster change live, and never over unsaved edits (STORY-
     people = [{ name: 'bob', agent: 'bob_agent' }];
     bus.emit(ev('team:changed'), { collaborators: people, newNames: [] });
     await tick(); await tick();
-    assert.deepEqual([...el.querySelectorAll('[data-name]')].map((i) => i.value), ['bobby', 'dana', 'erin']);
-    assert.match(notice.textContent, /not updated\. Saving now replaces the team with your list\. To see the new list, discard your changes\./);
+    assert.deepEqual(names(el), ['bobby', 'dana', 'erin']);
+    const notice2 = el.querySelector('[data-slot="notice"]');
+    assert.match(notice2.textContent, /not updated\. Saving now replaces the team with your list\. To see the new list, discard your changes\./);
 
     // Leaving the page stops following.
     cleanup();
+    el.remove();
     assert.equal((handlers.get(ev('team:changed')) || []).length, 0);
     put('fetch', realFetchLocal);
 });

@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Views over allocations.** A backlog view can ask about the allocations under a record: every field of the Allocation type is also a filter field **Allocation › <field>** on the record it sits under, so `Allocation › Booking ID is not empty` lists the tickets with an allocation that has one. A view that names the type (`Type is Allocation`) lists the allocations themselves. The view editor has **Show as: Tree / Flat list**, kept with the view; a flat list has no folding and shows a **Parent** column (hidden in the tree, offered in the column chooser).
+- **Settings › Team in tabs.** Team fields, Roles, Teams and People, in that order. Roles, teams and people are tables edited in their cells like the allocation table: a column per team field, roles and teams ticked in the cell, dated values typed in place or as periods, paste from a spreadsheet (a column of names adds people), find and sort for large teams.
+- **Capacity for large teams.** The page is a table that scrolls with its header, team total and names in view: find a person, group by team or role (folding, with group totals), sort by load or free room, show only those over capacity, with work or with room. Cells are shaded by how full the month is; the allocations behind a cell or a person open in a side panel instead of below the table. Figures on top: days planned of capacity, people over capacity, days free.
 - **Allocation table columns.** The allocation's own fields are columns between Status and the periods, and **+** adds one (a field on the type, with its field type) from the table. A fill dragged past the last period adds periods; the table keeps its scroll while you type.
 - **Planning: allocations, effort and cost (EPIC-0080).** Settings › Planning
   sets a currency and an effort unit. **Turn planning on** adds:
@@ -52,6 +55,7 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **No typing hint under the allocation table and Book effort.** The unit sits in the toolbar ("days per month") and the Total header instead; the keys are in docs/planning.md.
 - **"My filters" are personal views, and dashboards copy instead of moving.** The
   rail's sections are **Views** (the builtins), **Project views** and **Personal
   views**, the same three places dashboards have. A personal dashboard is copied

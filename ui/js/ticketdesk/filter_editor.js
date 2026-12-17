@@ -58,6 +58,9 @@ const hitHtml = (r) => `
  * @param {string?} o.place     where a NEW view is kept: 'personal' (the
  *                               default) or 'project'. An existing one stays
  *                               where it is (its own `place`).
+ * @param {boolean?} o.layouts  offer "Show as: tree / flat list" (a backlog
+ *                               view); the choice is the view's `layout`.
+ * @param {string?}  o.layout   the layout a new view starts with.
  * @param {Function?} o.onPick   a CONDITION for something else (an alert rule):
  *                               Save hands back `{label, expr}` and stores nothing
  *                               in the user's filters.
@@ -65,6 +68,7 @@ const hitHtml = (r) => `
 export async function openFilterEditor({
     model, scope = 'bugs', filter = null, seedExpr = null, items = [], place = null,
     rowLabel = bugRowLabel, onSaved = null, onDeleted = null, onPick = null,
+    layouts = false, layout = null,
 } = {}) {
     if (!model) throw new Error('openFilterEditor needs a filter model');
     const id = filter && !filter.builtin ? (filter.id || null) : null;
@@ -73,6 +77,20 @@ export async function openFilterEditor({
     const what = onPick ? 'filter' : (where === 'project' ? 'project view' : 'personal view');
     const noun = model.noun;
     let saved = null;
+
+    // Tree or flat list: the head row above the conditions, for a backlog view.
+    let chosenLayout = (filter?.layout || layout) === 'flat' ? 'flat' : 'tree';
+    let head = null;
+    if (layouts && !onPick) {
+        head = document.createElement('div');
+        head.className = 'bd-flayout';
+        head.innerHTML = `<span class="bd-flayout__label">Show as</span>
+            <label><input type="radio" name="bd-flayout" value="tree"${chosenLayout === 'tree' ? ' checked' : ''}>
+                Tree <span class="td-dim">— matches under what they belong to, folding</span></label>
+            <label><input type="radio" name="bd-flayout" value="flat"${chosenLayout === 'flat' ? ' checked' : ''}>
+                Flat list <span class="td-dim">— the matches alone, with a Parent column</span></label>`;
+        head.addEventListener('change', (e) => { if (e.target.name === 'bd-flayout') chosenLayout = e.target.value; });
+    }
 
     const preview = (host, { expr }) => {
         const match = model.matcherFor(expr);
@@ -94,7 +112,10 @@ export async function openFilterEditor({
     const onSubmit = async ({ name, icon, expr }) => {
         if (onPick) return;
         try {
-            saved = await saveFilter({ id, scope, place: where, label: name, icon, expr, builtin: false }, scope);
+            saved = await saveFilter({
+                id, scope, place: where, label: name, icon, expr, builtin: false,
+                ...(layouts ? { layout: chosenLayout } : (filter?.layout ? { layout: filter.layout } : {})),
+            }, scope);
         } catch (err) {
             throw new Error(`Save failed: ${err?.message ?? err}`);
         }
@@ -112,6 +133,7 @@ export async function openFilterEditor({
         model,
         value: filter ? filter.expr : seedExpr,
         title: `${id ? 'Edit' : 'New'} ${what}`,
+        head,
         name: { value: label, placeholder: 'e.g. Crashers on me' },
         iconChoice: { value: filter?.icon || FILTER_ICONS[0], options: FILTER_ICONS },
         confirmDiscard: true,

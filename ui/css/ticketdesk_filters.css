@@ -139,3 +139,12 @@
 .td-nav__action:hover { color: var(--ea-text, #d4d4d4); background: rgba(255, 255, 255, 0.08); }
 .td-nav__action:focus-visible { outline: 1px solid var(--ea-accent, #1177b3); outline-offset: -1px; }
 .td-nav__action--danger:hover { color: var(--color-danger, #c74e4e); background: rgba(199, 78, 78, 0.12); }
+
+/* A backlog view's "Show as": tree or flat list (filter_editor.js `layouts`). */
+.bd-flayout {
+    display: flex; align-items: center; gap: 14px;
+    padding: 2px 0 8px;
+    font-size: 11px;
+}
+.bd-flayout__label { color: var(--text-muted, #888); }
+.bd-flayout label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
